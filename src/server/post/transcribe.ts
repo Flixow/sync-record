@@ -2,11 +2,12 @@ import { mkdir, open, rm } from "node:fs/promises";
 import path from "node:path";
 import { EMPTY_TRANSCRIPT, type JobRecord, type ProjectSource } from "../../shared/project.js";
 import { TRANSCRIPT_SCHEMA_VERSION, dedupeBleed, wordKey, type TranscriptFile, type TranscriptWord } from "../../shared/transcript.js";
+import { dropNoiseSegments, referenceDb } from "../../shared/mic-balance.js";
 import { DEFAULT_VAD, chunkTimeToTrack, detectSpeech, packChunks, type Chunk } from "../../shared/vad.js";
 import type { Config } from "../config.js";
 import { ASR_SAMPLE_RATE, writeWav, type AsrEngine } from "./asr.js";
 import { ffmpeg } from "./exec.js";
-import { microphoneLevels } from "./mic-levels.js";
+import { boostFilter, microphoneLevels } from "./mic-levels.js";
 import type { JobContext } from "./jobs.js";
 import { writeJson, type ProjectStore } from "./projects.js";
 
@@ -23,6 +24,9 @@ const BATCH = 16;
 const BYTES_PER_MS = (ASR_SAMPLE_RATE / 1000) * 2;
 
 const LANG = /^(auto|[a-z]{2,3})$/;
+
+/** The same lift the mix gets, so the engine hears a quiet microphone at the level the voice detection saw it. */
+const liftArgs = (boost: number): string[] => (boost > 0 ? ["-af", boostFilter(boost)] : []);
 
 /** Cuts the packed chunk (speech parts separated by silence) out of a raw PCM file. */
 async function chunkPcm(handle: Awaited<ReturnType<typeof open>>, chunk: Chunk, pad: number): Promise<Buffer> {
@@ -60,13 +64,17 @@ export function transcribeHandler(deps: TranscribeDeps) {
       ctx.progress(0.01, "model");
       await deps.engine.ensureModel(ctx);
 
-      const { levels } = await microphoneLevels(project, dir);
+      const { levels, boosts } = await microphoneLevels(project, dir);
 
       // plan: speech chunks per source
       const plans = sources.map((source) => {
         const own = levels.get(source.id) as Int8Array;
         const others = sources.filter((other) => other.participantId !== source.participantId).map((other) => levels.get(other.id) as Int8Array);
-        const chunks = packChunks(detectSpeech(own, DEFAULT_VAD, others));
+        let segments = detectSpeech(own, DEFAULT_VAD, others);
+        // a lifted microphone has its noise lifted too: segments that stay far under its speech are not sent to the engine
+        const reference = (boosts.get(source.id) ?? 0) > 0 ? referenceDb(own) : null;
+        if (reference !== null) segments = dropNoiseSegments(segments, own, reference);
+        const chunks = packChunks(segments);
         return { source, chunks, speechMs: chunks.reduce((sum, chunk) => sum + chunk.parts.reduce((s, part) => s + (part.endMs - part.startMs), 0), 0) };
       });
       const totalChunks = plans.reduce((sum, plan) => sum + plan.chunks.length, 0);
@@ -82,7 +90,7 @@ export function transcribeHandler(deps: TranscribeDeps) {
         if (plan.chunks.length === 0) continue;
         const { source, chunks } = plan;
         const pcmFile = path.join(work, `${source.id}.pcm`);
-        await ffmpeg(ctx, { ffmpegPath: deps.config.ffmpegPath, threads: ctx.threads }, ["-i", path.join(dir, source.audio.file), "-ac", "1", "-ar", String(ASR_SAMPLE_RATE), "-f", "s16le", "-threads", String(ctx.threads), pcmFile]);
+        await ffmpeg(ctx, { ffmpegPath: deps.config.ffmpegPath, threads: ctx.threads }, ["-i", path.join(dir, source.audio.file), ...liftArgs(boosts.get(source.id) ?? 0), "-ac", "1", "-ar", String(ASR_SAMPLE_RATE), "-f", "s16le", "-threads", String(ctx.threads), pcmFile]);
         const handle = await open(pcmFile, "r");
         try {
           for (let from = 0; from < chunks.length; from += BATCH) {

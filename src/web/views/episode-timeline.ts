@@ -53,7 +53,10 @@ export interface SceneBoard {
 }
 
 export interface EpisodeTimeline {
+  /** The toolbar, the position slider and the lanes: the part that is docked under the player. */
   el: HTMLElement;
+  /** What the timeline says about the selected stretch (how it works, the editor of the stretch): it belongs in the inspector beside the player. */
+  inspector: HTMLElement;
   dispose(): void;
 }
 
@@ -182,10 +185,12 @@ export function episodeTimeline(api: ProjectApi, stg: Stage, project: ProjectFil
     state ? redoButton : null,
     state ? allAuto : null,
     state ? saveStatus : null,
+    scrub,
     readout,
   );
   const body = h("div", { class: "etl-body" }, labels, scroller);
-  const el = h("div", { class: "etl stack", "data-testid": "pj-tl" }, h("p", { class: "hint" }, t("tl.guide")), toolbar, scrub, body, selectionHint, editor);
+  const el = h("div", { class: "etl stack", "data-testid": "pj-tl" }, toolbar, body);
+  const inspector = h("div", { class: "etl-inspector stack", "data-testid": "pj-tl-inspector" }, editor, selectionHint, h("p", { class: "hint" }, t("tl.guide")));
 
   const xOf = (ms: number): number => msToPx(ms, pps);
   const msAtClient = (clientX: number): number => Math.min(durationMs, Math.max(0, pxToMs(clientX - content.getBoundingClientRect().left, pps)));
@@ -536,6 +541,7 @@ export function episodeTimeline(api: ProjectApi, stg: Stage, project: ProjectFil
 
   return {
     el,
+    inspector,
     dispose() {
       disposed = true;
       cancelAnimationFrame(frame);
@@ -545,6 +551,7 @@ export function episodeTimeline(api: ProjectApi, stg: Stage, project: ProjectFil
       stopEdit();
       stopState?.();
       el.replaceChildren();
+      inspector.replaceChildren();
     },
   };
 }

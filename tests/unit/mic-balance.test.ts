@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { boostLevels, boostsDb, MAX_BOOST_DB } from "../../src/shared/mic-balance.js";
+import { boostLevels, boostsDb, dropNoiseSegments, MAX_BOOST_DB, referenceDb } from "../../src/shared/mic-balance.js";
+import { detectSpeech } from "../../src/shared/vad.js";
 import { planScenes, DEFAULT_SCENE_PARAMS } from "../../src/shared/scenes.js";
 
 const FRAMES = 50 * 60;
@@ -25,5 +26,17 @@ describe("mic balance", () => {
     expect(main(daniel, michal)).not.toContain("card");
     const [, boost] = boostsDb([daniel, michal]);
     expect(main(daniel, boostLevels(michal, boost as number))).toContain("card");
+  });
+
+  it("keeps the speech of a lifted microphone and drops the bursts of its noise that the lift brought above the voice threshold", () => {
+    // Michal: noise at -88 with bursts at -69 (11 dB under his speech at -58), speech at -58, all raw
+    const raw = track([[8, 14], [20, 26]], -58, -88);
+    for (const second of [2, 4, 30]) raw.fill(-69, second * 50, second * 50 + 40);
+    const [, boost] = boostsDb([daniel, raw]);
+    const lifted = boostLevels(raw, boost as number);
+    const segments = detectSpeech(lifted);
+    expect(segments.length).toBe(5); // the voice detection alone sends the three noise bursts as well
+    const kept = dropNoiseSegments(segments, lifted, referenceDb(lifted) as number);
+    expect(kept.map((segment) => Math.round(segment.startMs / 1000))).toEqual([8, 20]);
   });
 });

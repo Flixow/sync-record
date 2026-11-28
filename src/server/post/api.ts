@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { buildCues, toSrt, toTxt, toVtt, validateSrt, validateVtt, type TranscriptFile } from "../../shared/transcript.js";
 import type { PostProduction } from "./index.js";
+import { mixIsStale } from "./conform.js";
 import { freeBytes } from "./jobs.js";
 import { TRANSCRIPT_FILE } from "./transcribe.js";
 import { layoutSources, resolveScenes } from "./layout-plan.js";
@@ -95,8 +96,10 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
   if (rest.length === 0 && method === "GET") {
     const project = await post.store.require(sid);
     const free = await freeBytes(post.config.post.dir).catch(() => null);
+    const mixStale = await mixIsStale(project, post.store.dir(sid)).catch(() => false);
     http.json(res, 200, {
       project,
+      mixStale,
       jobs: post.jobs.list(sid).slice(0, 30),
       disk: { freeBytes: free, minFreeBytes: post.config.post.minFreeBytes },
       settings: { loudnessLufs: post.config.post.loudnessLufs, truePeakDb: post.config.post.truePeakDb, retention: post.config.post.retention, llm: post.config.post.llm !== null, llmRemote: post.config.post.llm !== null && llmTransport(post.config.post.llm.url ?? "")?.local !== true },
