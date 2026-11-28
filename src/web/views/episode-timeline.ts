@@ -157,7 +157,7 @@ export function episodeTimeline(api: ProjectApi, stg: Stage, project: ProjectFil
   const zoomOut = button("pj-tl-zoom-out", t("tl.zoom.out"), () => zoomBy(1 / BUTTON_ZOOM));
   const zoomIn = button("pj-tl-zoom-in", t("tl.zoom.in"), () => zoomBy(BUTTON_ZOOM));
   const zoomFit = button("pj-tl-zoom-fit", t("tl.zoom.fit"), () => setZoom(fitPxPerSec(durationMs, viewport), stg.audio.currentTime * 1000));
-  const follow = h("input", { type: "checkbox", checked: true, "data-testid": "pj-tl-follow" });
+  const follow = h("input", { type: "checkbox", checked: stg.follow.enabled, "data-testid": "pj-tl-follow", onchange: () => stg.follow.set(follow.checked) });
   const state = board?.state ?? null;
   const undoButton = button("pj-tl-undo", t("pj.lay.undo"), () => state?.undo());
   const redoButton = button("pj-tl-redo", t("pj.lay.redo"), () => state?.redo());
@@ -422,7 +422,7 @@ export function episodeTimeline(api: ProjectApi, stg: Stage, project: ProjectFil
     const x = xOf(ms);
     const margin = viewport * FOLLOW_MARGIN;
     if (x >= scroller.scrollLeft + margin && x <= scroller.scrollLeft + viewport - margin) return;
-    if (!always && !follow.checked) return;
+    if (!always && !stg.follow.enabled) return;
     scroller.scrollLeft = Math.max(0, x - viewport * FOLLOW_LANDING);
   }
 
