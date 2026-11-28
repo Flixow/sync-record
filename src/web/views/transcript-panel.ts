@@ -2,7 +2,7 @@ import { isRemoved, keepOnly, removeRange, restoreRange, wordSpanRange, type Ran
 import type { JobRecord, ProjectFile } from "../../shared/project.js";
 import { searchWords, type TranscriptFile } from "../../shared/transcript.js";
 import { h } from "../lib/dom.js";
-import { FollowState, followTarget, scrollTopFor, type ScrollBox } from "../lib/follow-scroll.js";
+import { FollowState, followTarget, scrollTopFor, startedAt, type ScrollBox } from "../lib/follow-scroll.js";
 import { isTyping } from "../lib/keys.js";
 import type { ProjectApi } from "../lib/project-api.js";
 import { formatDuration } from "../lib/storage-math.js";
@@ -21,23 +21,6 @@ const SCROLLBAR_ZONE_PX = 18;
 const FOLLOW_BUTTON_ROOM_PX = 16;
 /** A word found by a search is put in the middle of the column. */
 const CENTER = 0.5;
-
-/** Index of the last word that starts at or before `ms` (-1 before the first). */
-export function wordAt(starts: number[], ms: number): number {
-  let low = 0;
-  let high = starts.length - 1;
-  let found = -1;
-  while (low <= high) {
-    const mid = (low + high) >> 1;
-    if ((starts[mid] as number) <= ms) {
-      found = mid;
-      low = mid + 1;
-    } else {
-      high = mid - 1;
-    }
-  }
-  return found;
-}
 
 export interface PanelHooks {
   /** Runs a call that changes the project: shows its error and refreshes the page's state. */
@@ -75,6 +58,9 @@ export function transcriptPanel(api: ProjectApi, stg: Stage, project: ProjectFil
 
   // ---- transcript text -------------------------------------------------------------------------------------------
   const spans: HTMLElement[] = [];
+  /** The lines of the transcript (a speaker's turn) and where each starts, for marking the one being played and for a click on it. */
+  const turns: HTMLElement[] = [];
+  const turnStarts: number[] = [];
   const body = h("div", { class: "transcript", "data-testid": "pj-transcript", lang: transcript.lang });
   let turn: HTMLElement | null = null;
   let lastPid = "";
@@ -83,6 +69,8 @@ export function transcriptPanel(api: ProjectApi, stg: Stage, project: ProjectFil
     if (!turn || word.pid !== lastPid || word.s - lastEnd > TURN_GAP_MS) {
       const turnHead = h("button", { type: "button", class: "turn-head", onclick: () => seekFromWord(word.s) }, `${names.get(word.pid) ?? word.pid} · ${formatDuration(word.s / 1000)}`);
       turn = h("p", { class: "turn" }, turnHead);
+      turns.push(turn);
+      turnStarts.push(word.s);
       body.append(turn);
     }
     const span = h("span", { class: "w", "data-i": index }, word.t);
@@ -101,7 +89,7 @@ export function transcriptPanel(api: ProjectApi, stg: Stage, project: ProjectFil
   let ownTop = 0;
   const followButton = h("button", { type: "button", class: "btn btn-small btn-primary tr-follow", "data-testid": "pj-tr-follow", hidden: true, onclick: () => resumeFollowing() }, t("prev.tr.follow"));
   const syncFollowButton = (): void => {
-    followButton.hidden = follow.active || audio.paused;
+    followButton.hidden = follow.active || audio.paused || !stg.follow.enabled;
   };
 
   /** Scrolls the column so that word `index` sits where `pick` says (null: leave it). */
@@ -122,7 +110,10 @@ export function transcriptPanel(api: ProjectApi, stg: Stage, project: ProjectFil
     el.scrollTop = target;
     ownTop = el.scrollTop;
   }
-  const followWord = (index: number): void => scrollWord(index, followTarget);
+  // with the "Follow playback" checkbox off nothing here scrolls by itself
+  const followWord = (index: number): void => {
+    if (stg.follow.enabled) scrollWord(index, followTarget);
+  };
 
   function resumeFollowing(): void {
     follow.resume();
@@ -132,8 +123,15 @@ export function transcriptPanel(api: ProjectApi, stg: Stage, project: ProjectFil
 
   // the word being played is marked, and followed while the user has not scrolled the column away
   let current = -1;
+  let currentTurn = -1;
   const markPlaying = (ms: number): void => {
-    nearest = wordAt(starts, ms);
+    const turnNow = startedAt(turnStarts, ms);
+    if (turnNow !== currentTurn) {
+      turns[currentTurn]?.classList.remove("now");
+      currentTurn = turnNow;
+      turns[currentTurn]?.classList.add("now");
+    }
+    nearest = startedAt(starts, ms);
     const inside = nearest >= 0 && ms <= (words[nearest]?.e ?? 0) + 400 ? nearest : -1;
     if (inside === current) return;
     spans[current]?.classList.remove("now");
@@ -149,6 +147,11 @@ export function transcriptPanel(api: ProjectApi, stg: Stage, project: ProjectFil
     follow.resume();
     syncFollowButton();
     if (!quietSeek) followWord(nearest);
+  });
+  // the checkbox turned on: the column goes to the playhead again; turned off: the button that would bring it back is not needed
+  const stopSwitch = stg.follow.subscribe((on) => {
+    if (on) resumeFollowing();
+    else syncFollowButton();
   });
   const onPlay = (): void => {
     follow.played(performance.now());
@@ -227,6 +230,13 @@ export function transcriptPanel(api: ProjectApi, stg: Stage, project: ProjectFil
     if (selFirst >= 0) seekFromWord(words[selFirst]?.s ?? 0);
   };
   window.addEventListener("mouseup", onMouseUp);
+  // a click on the line itself (its margin, the space between words), not on a word or its heading, plays from the start of that line
+  body.addEventListener("click", (event) => {
+    if (!(event.target instanceof Element) || event.target.closest(".w, .turn-head")) return;
+    const line = event.target.closest(".turn");
+    const at = line ? turnStarts[turns.indexOf(line as HTMLElement)] : undefined;
+    if (at !== undefined) seekFromWord(at);
+  });
 
   // ---- cutting -------------------------------------------------------------------------------------------------------------
   function deleteSelection(): void {
@@ -379,6 +389,7 @@ export function transcriptPanel(api: ProjectApi, stg: Stage, project: ProjectFil
       document.removeEventListener("keydown", onKey);
       stopFollowing();
       stopSeekWatch();
+      stopSwitch();
       audio.removeEventListener("play", onPlay);
       audio.removeEventListener("pause", onPause);
       unsubscribe();

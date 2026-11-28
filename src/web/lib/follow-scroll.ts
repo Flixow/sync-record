@@ -5,6 +5,48 @@ export const FOLLOW_ANCHOR = 1 / 3;
 /** A followed word that stays inside this band of the visible height (top share, bottom share) is left where it is. */
 export const FOLLOW_BAND = { top: 0.08, bottom: 0.55 } as const;
 
+/** Index of the last item that starts at or before `ms` in `starts` (ascending), -1 before the first: the word or the line being played. */
+export function startedAt(starts: readonly number[], ms: number): number {
+  let low = 0;
+  let high = starts.length - 1;
+  let found = -1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if ((starts[mid] as number) <= ms) {
+      found = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return found;
+}
+
+/**
+ * The "Follow playback" checkbox of the episode step, as one switch that the timeline and the transcript share: with it
+ * off nothing scrolls by itself. It starts on.
+ */
+export class FollowSwitch {
+  private on = true;
+  private readonly listeners = new Set<(on: boolean) => void>();
+
+  get enabled(): boolean {
+    return this.on;
+  }
+
+  set(on: boolean): void {
+    if (on === this.on) return;
+    this.on = on;
+    for (const listener of [...this.listeners]) listener(on);
+  }
+
+  /** Called with the new state whenever it changes. */
+  subscribe(listener: (on: boolean) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+}
+
 /** What the scroll container looks like: its scroll position and sizes, plus the strips on top and bottom that other elements cover. */
 export interface ScrollBox {
   scrollTop: number;

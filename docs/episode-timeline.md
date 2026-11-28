@@ -23,7 +23,7 @@ Removed ranges (the cut list of the transcript editor) are hatched over all lane
 - Click anywhere on the lanes: the player jumps there (`Stage.seek`). The transcript, the layout preview and the old overview strip follow, as they do for every seek.
 - Click a word in the transcript: `Stage.seek` is already called; the timeline follows through `Stage.onSeek` and scrolls the playhead into view.
 - A range slider over the whole episode scrubs the playhead (`aria-valuetext` is the clock). Arrow keys on the lanes move by 1 s, with Shift by 10 s; Home/End jump to the ends.
-- Zoom: buttons, Ctrl/Cmd + wheel (around the pointer), Fit. The lanes scroll horizontally. While playing the view follows the playhead (option "Follow").
+- Zoom: buttons, Ctrl/Cmd + wheel (around the pointer), Fit. The lanes scroll horizontally. While playing the view follows the playhead (option "Follow playback"). The same option governs the transcript column: on, it scrolls to the line and word being played (also after a seek) until the user scrolls it by hand; off, neither the timeline nor the transcript scrolls by itself.
 
 ## Editing the canvas
 

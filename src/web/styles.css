@@ -298,7 +298,8 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, input[ty
 }
 /* Post-production: transcript that follows the player */
 .transcript { padding: 0.75rem 1rem; border: 1px solid var(--input-border); border-radius: var(--r-control); background: rgb(255 255 255 / 88%); line-height: 1.7; overflow-wrap: anywhere; }
-.transcript .turn { margin: 0 0 0.9rem; }
+.transcript .turn { margin: 0 0 0.9rem; padding-left: 0.5rem; border-left: 3px solid transparent; border-radius: 3px; }
+.transcript .turn.now { border-left-color: var(--brand); background: rgb(30 64 175 / 6%); }
 .transcript .turn-head { display: block; font: inherit; font-size: 0.78rem; font-weight: 700; color: var(--brand-text); background: none; border: 0; padding: 0.2rem 0; min-height: 24px; cursor: pointer; }
 .transcript .w { cursor: pointer; border-radius: 3px; user-select: none; -webkit-user-select: none; }
 .transcript .w:hover { background: var(--brand-soft); }
@@ -462,8 +463,15 @@ canvas.timeline { display: block; width: 100%; height: 76px; border: 1px solid v
   .shell-nle .ws { flex: 1 1 auto; min-height: 0; gap: 0.5rem; align-items: stretch; --dock-h: clamp(15rem, 42vh, 30rem); grid-template-columns: minmax(15rem, 0.9fr) minmax(0, 2.2fr) minmax(18rem, 1.1fr); grid-template-rows: minmax(0, 1fr) auto; }
   .shell-nle .ws-main { display: contents; }
   .shell-nle .ws-main > .card, .shell-nle .ws > .card { margin-bottom: 0; min-height: 0; overflow: auto; padding: 0.6rem 0.75rem; box-sizing: border-box; }
-  .shell-nle .ws-transcript { grid-column: 1; grid-row: 1; position: static; display: flex; flex-direction: column; --tr-height: none; }
+  /* The card is a <details>: its content sits in the ::details-content box, not directly in the card's flex column, so that box
+     must carry the height down to the column. Without it the column grows with its words, never scrolls and the card scrolls
+     instead (the following then moves nothing). A browser that lacks ::details-content gets a column bounded by the window. */
+  .shell-nle .ws-transcript { grid-column: 1; grid-row: 1; position: static; display: flex; flex-direction: column; --tr-height: calc(100dvh - 16rem); }
   .shell-nle .ws-transcript > div { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  @supports selector(::details-content) {
+    .shell-nle .ws-transcript { --tr-height: none; }
+    .shell-nle .ws-transcript::details-content { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  }
   .shell-nle .ws-transcript .tr-column { flex: 1 1 auto; min-height: 0; max-height: none; }
   /* the words need the room: the how-to line of the column shows in the plain flow only */
   .shell-nle .ws-transcript .tr-column > p.hint { display: none; }
