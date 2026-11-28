@@ -2,6 +2,8 @@
 // given, even when it is not the order of the recording. Synthetic recording: a tone and a flash every 11 s from 3 s, and a
 // barcode in the picture that says which source frame each output frame came from.
 
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { issueToken } from "../../src/server/tokens.js";
 import { api, hasFfmpeg, SECRET, startServer, type TestServer } from "./helpers.js";
@@ -105,4 +107,34 @@ describe.runIf(hasFfmpeg())("shorts in the order of the model", () => {
     expect((await post("/jobs", { kind: "short-preview", params: { clip: "clip-c3-order", segments: [] } })).status).toBe(400);
     expect((await post("/jobs", { kind: "short-preview", params: { segments: SEGMENTS } })).status).toBe(400);
   });
+
+  it("renders a compilation over an episode cut with captions on the short's own timeline, and the cut comes out of the excerpt", async () => {
+    // a cut in the middle of the first excerpt (24 s to 27 s): the excerpt plays as 24-25 s and 26-27 s
+    expect((await api(server, "PUT", url("/edl"), { token, json: { baseRev: 0, removed: [{ s: 25_000, e: 26_000 }] } })).status).toBe(200);
+    const words = [["late", 24_200, 24_600], ["gone", 25_200, 25_600], ["tail", 26_300, 26_700], ["early", 2200, 2600], ["last", 36_000, 36_400]].map(([text, s, e]) => ({ t: text as string, s: s as number, e: e as number, src: "p1-anna-audio", pid: "p1-anna" }));
+    await writeFile(path.join(server.dir, "post", SID, "transcript.json"), JSON.stringify({ schemaVersion: 1, lang: "en", engine: "test", model: "test", createdAtMs: 0, speakers: [{ pid: "p1-anna", name: "Anna" }], words, bleedDropped: 0, stats: { engineWallSec: 0, speechSec: 0, audioSec: 0 } }));
+    const before = ((await api(server, "GET", url("/exports"), { token })).body as { exports: { id: string }[] }).exports.map((item) => item.id);
+    expect((await post("/jobs", { kind: "render", params: { preset: "youtube-1080p30", segments: SEGMENTS, captions: { style: "clean" }, clip: "clip-c3-cut" } })).status).toBe(202);
+    await server.app.post.idle();
+    const exports = ((await api(server, "GET", url("/exports"), { token })).body as { exports: { id: string; file: string; durationMs: number }[] }).exports;
+    const record = exports.find((item) => !before.includes(item.id)) as { file: string; durationMs: number };
+    // 1 s + 1 s + 3 s + 3 s of what is left of the three excerpts
+    expect(Math.abs(record.durationMs - 8000)).toBeLessThanOrEqual(1000 / 30 + 1);
+    const file = `${server.dir}/post/${SID}/${record.file}`;
+    const srt = await readFile(file.replace(/\.mp4$/, ".srt"), "utf8");
+    expect(srt).not.toContain("gone");
+    expect(srt.indexOf("late")).toBeGreaterThanOrEqual(0);
+    expect(srt.indexOf("late")).toBeLessThan(srt.indexOf("tail"));
+    expect(srt.indexOf("tail")).toBeLessThan(srt.indexOf("early"));
+    expect(srt.indexOf("early")).toBeLessThan(srt.indexOf("last"));
+    // the words sit on the short's own timeline: "late" 0.2 s in, "early" ends at 2.6 s (0.6 s into the second excerpt, which starts at 2 s), "last" 1 s into the third excerpt that starts at 5 s
+    expect(srt).toMatch(/00:00:00,200 --> 00:00:02,600\nAnna: late tail early/u);
+    expect(srt).toMatch(/00:00:06,000 --> 00:00:06,400\nlast/u);
+    // the rough cut follows the cut too
+    expect((await post("/jobs", { kind: "short-preview", params: { clip: "clip-c3-cut", segments: SEGMENTS } })).status).toBe(202);
+    await server.app.post.idle();
+    const job = (await jobs()).find((item) => item.kind === "short-preview" && (item.result as { file?: string } | undefined)?.file === "previews/clip-c3-cut.mp4");
+    expect(job?.status, job?.error).toBe("done");
+    expect(Math.abs((job?.result as { durationMs: number }).durationMs - 8000)).toBeLessThanOrEqual(1000 / 30 + 1);
+  }, 180_000);
 });

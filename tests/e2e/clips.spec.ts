@@ -237,6 +237,14 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await expect(saved).toContainText("2 excerpts");
     await expect(saved.getByTestId("pj-cl-row-hook")).toContainText("Nobody expected it.");
     await expect(saved.getByTestId("pj-cl-row-play")).toHaveCount(0);
+    // the approved row shows the same rough cut, and changing the row (here its format) does not replace the video: a cut that plays goes on playing
+    await expect(saved.getByTestId("pj-cl-cut-media")).toBeVisible();
+    await saved.getByTestId("pj-cl-cut-media").evaluate((element) => element.setAttribute("data-mark", "kept"));
+    await saved.getByTestId("pj-cl-preset").selectOption("youtube-1080p30");
+    await expect(saved.getByTestId("pj-cl-preset")).toHaveValue("youtube-1080p30");
+    await expect(saved.getByTestId("pj-cl-cut-media")).toHaveAttribute("data-mark", "kept");
+    await saved.getByTestId("pj-cl-preset").selectOption("vertical-1080p30");
+    await expect(saved.getByTestId("pj-cl-preset")).toHaveValue("vertical-1080p30");
     const stored: { clips: { id: string; segments?: { s: number; e: number }[]; hook?: string }[] } = JSON.parse(await readFile(path.join(projectDir, "clips.json"), "utf8"));
     const kept = stored.clips.find((clip) => clip.id === (cutBody.params.clip));
     expect(kept?.hook).toBe("Nobody expected it.");
@@ -270,7 +278,7 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await expect(row.getByTestId("pj-cl-captions")).toHaveValue("clean");
     await page.reload();
     await expect(page.getByTestId("pj-cl-row")).toHaveCount(1);
-    await expect(page.getByTestId("pj-cl-saved-empty")).toHaveCount(0);
+    await expect(page.getByTestId("pj-cl-saved-empty")).toBeHidden();
   });
 
   await test.step("audio cleanup and captions choices reach the render job; a missing denoise model offers its download", async () => {

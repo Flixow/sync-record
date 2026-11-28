@@ -9,7 +9,7 @@
 import { DEFAULT_MAX_CLIP_MS, DEFAULT_MIN_CLIP_MS, normalizeWords, splitSentences, type ClipSuggestion, type Sentence } from "./clips.js";
 import type { Range } from "./edl.js";
 import { isBackchannel, trimTo } from "./lexicon.js";
-import { MAX_SEGMENTS, segmentsBounds, segmentsId, segmentsLengthMs } from "./segments.js";
+import { MAX_SEGMENTS, segmentsAfterEdl, segmentsBounds, segmentsId, segmentsLengthMs } from "./segments.js";
 import type { TranscriptWord } from "./transcript.js";
 
 /** Shorts asked for, at most; the model is asked for two to this many. */
@@ -52,8 +52,10 @@ export interface ShortsInput {
   /** Moments flagged while recording ("M"). */
   highlights?: { tMs: number }[];
   durationMs: number;
-  /** Reels asked for, at most. 5 */
+  /** Shorts asked for, at most. 4 */
   count?: number;
+  /** Stretches the episode edit removed: a short plays without them, so its length is measured with them taken out. */
+  removed?: Range[];
   /** 20000 */
   minMs?: number;
   /** 90000 */
@@ -361,6 +363,9 @@ export function validateShorts(answer: unknown, input: ShortsInput): ShortsValid
       if (fitted.some((segment) => segment.e - segment.s < MIN_SEGMENT_MS)) return void rejected++;
       segments = fitted;
     }
+
+    // the episode edit's cuts come out of the short when it is rendered: what is left must still be long enough
+    if (input.removed !== undefined && input.removed.length > 0 && segmentsLengthMs(segmentsAfterEdl(segments, { removed: input.removed })) < minMs) return void rejected++;
 
     // enough speech, and no long silence inside
     const spoken = segments.map((segment) => inside(segment.s, segment.e));

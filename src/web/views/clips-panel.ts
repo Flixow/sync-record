@@ -72,7 +72,6 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
   let stopWatching: (() => void) | null = null;
   let initialised = false;
   let disposed = false;
-  let savedSignature = "";
   /** The captions style chosen for each approved short; it is a choice of the next render, not part of the short. */
   const captionChoice = new Map<string, string>();
 
@@ -83,16 +82,19 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
   const suggestButton = h("button", { type: "button", class: "btn btn-primary", "data-testid": "pj-cl-suggest", onclick: () => suggest() }, t("pj.cl.suggest"));
   const transcribeButton = h("button", { type: "button", class: "btn btn-primary", "data-testid": "pj-cl-transcribe", onclick: () => hooks.transcribe() }, t("pj.cl.transcribe"));
   const transcribeStatus = h("div", { class: "stack", "data-testid": "pj-cl-tr-status" });
+  const langHost = h("div", {}, hooks.languageField("pj-cl-tr-lang"));
   const needTranscript = h(
     "div",
     { class: "stack", "data-testid": "pj-cl-need-transcript", hidden: true },
     h("p", { class: "ws-guide" }, t("pj.cl.needTranscript")),
-    h("div", { class: "row" }, hooks.languageField("pj-cl-tr-lang"), transcribeButton),
+    h("div", { class: "row" }, langHost, transcribeButton),
     transcribeStatus,
   );
   const suggestionsHost = h("div", { class: "stack", "data-testid": "pj-cl-suggestions" });
   const conflictHost = h("div");
-  const savedHost = h("div", { class: "stack", "data-testid": "pj-cl-saved" });
+  const savedEmpty = h("p", { class: "hint", "data-testid": "pj-cl-saved-empty" }, t("pj.cl.savedEmpty"));
+  const savedList = h("ul", { class: "clip-list" });
+  const savedHost = h("div", { class: "stack", "data-testid": "pj-cl-saved" }, h("h4", {}, t("pj.cl.savedTitle")), h("p", { class: "hint", "data-testid": "pj-cl-handoff" }, t("pj.cl.handoff")), savedEmpty, savedList);
   /** What a short is and what the preview shows; only for a recording with picture, where the clips become vertical videos. */
   const explain = h("p", { class: "clip-explain", "data-testid": "pj-cl-explain", hidden: true }, t("prev.cl.explain"));
 
@@ -177,7 +179,8 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
       // the editing copies (and with them the rough cuts) are gone after an export under the default retention
       body = h("p", { class: "hint", "data-testid": "pj-cl-cut-nomedia" }, t("pj.cl.noMedia"));
     } else if (job?.status === "done" && file !== null) {
-      const src = api.mediaUrl(file);
+      // the file name is the short's id, so a new cut gets a new address and is not taken from the cache
+      const src = `${api.mediaUrl(file)}&v=${encodeURIComponent(job.id)}`;
       body = job.result?.kind === "audio" ? h("audio", { controls: true, preload: "metadata", src, "data-testid": "pj-cl-cut-media" }) : h("video", { class: "clip-cut-video", controls: true, playsinline: true, preload: "metadata", src, "data-testid": "pj-cl-cut-media" });
     } else if (job?.status === "failed") body = failureBanner("pj.cl.cut.failed", job.error, "pj-cl-cut-failed");
     else if (job?.status === "canceled") body = h("p", { class: "hint", "data-testid": "pj-cl-cut-canceled" }, t("pj.cl.cut.canceled"));
@@ -272,6 +275,12 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     return [where, speakers].filter(Boolean).join(" · ");
   }
 
+  /** What a card shows of the approved list: whether this proposal is approved, and with which format. */
+  const savedMark = (id: string): string => {
+    const found = saved.clips.find((item) => item.id === id);
+    return found ? `${found.id}|${found.preset}` : "";
+  };
+
   function buildCard(index: number): HTMLElement {
     const clip = suggestions[index] as ClipSuggestion;
     const names = new Map((state?.project.participants ?? []).map((participant) => [participant.id, participant.name]));
@@ -304,7 +313,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     };
     const el = h(
       "article",
-      { class: "clip-card", "data-testid": "pj-cl-card", "data-id": clip.id, "data-start": String(clip.s), "data-end": String(clip.e), "data-segments": String(parts.length) },
+      { class: "clip-card", "data-testid": "pj-cl-card", "data-id": clip.id, "data-start": String(clip.s), "data-end": String(clip.e), "data-segments": String(parts.length), "data-saved": savedMark(clip.id) },
       h("h4", {}, clip.title),
       clip.hook ? h("p", { class: "clip-hook", "data-testid": "pj-cl-hook" }, `“${clip.hook}”`) : null,
       clip.why ? h("p", { class: "hint", "data-testid": "pj-cl-why" }, clip.why) : null,
@@ -342,6 +351,15 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     syncCardRenders();
   }
 
+  /** After the approved list changed: redraws the cards whose approved state changed and leaves the others alone, so a rough cut that plays in one of them goes on playing. */
+  function refreshCards(): void {
+    suggestions.forEach((clip, index) => {
+      const old = cards[index];
+      if (old && old.dataset.saved !== savedMark(clip.id)) old.replaceWith(buildCard(index));
+    });
+    syncCardRenders();
+  }
+
   /** Takes a proposal off the list; nothing is saved or deleted anywhere. */
   function discard(id: string): void {
     suggestions = suggestions.filter((item) => item.id !== id);
@@ -360,7 +378,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     } finally {
       if (!disposed) {
         renderSaved();
-        renderSuggestions();
+        refreshCards();
       }
     }
   }
@@ -374,12 +392,21 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     );
   }
 
-  function savedRow(clip: ClipProject): HTMLElement {
+  /** One row of the approved list: its controls (redrawn when they change), the rough cut host (kept, so a playing video is not interrupted) and the render status (redrawn on every tick). */
+  interface RowEntry {
+    li: HTMLElement;
+    head: HTMLElement;
+    status: HTMLElement;
+    headSignature: string;
+    statusSignature: string;
+  }
+  const rowEntries = new Map<string, RowEntry>();
+
+  function rowControls(clip: ClipProject): (Node | null)[] {
     const jobs = state?.jobs ?? [];
     const video = presetById(clip.preset)?.kind === "video";
     const transcriptReady = state?.project.transcript.status === "done";
     const rendering = jobs.some((job) => job.kind === "render" && ACTIVE.has(job.status));
-    const job = clipJob(jobs, clip.id);
     const several = (clip.segments?.length ?? 0) > 1;
 
     const preset = formatSelect("pj-cl-preset", t("pj.cl.preset"));
@@ -391,25 +418,8 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     captions.disabled = !video || !transcriptReady;
     captions.addEventListener("change", () => captionChoice.set(clip.id, captions.value));
 
-    let status: Node | null = null;
-    if (job && ACTIVE.has(job.status)) {
-      const percent = Math.round(job.progress * 100);
-      const stage = stageLabel(job.stage);
-      status = h(
-        "div",
-        { class: "stack" },
-        progressBar(percent, t("pj.cl.render"), job.stage),
-        h("p", { class: "hint", "data-testid": "pj-cl-progress", "data-status": job.status }, t("pj.cl.progress", { percent, stage })),
-        h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-cl-cancel", onclick: () => void hooks.run(() => api.cancelJob(job.id)) }, t("pj.cancel")),
-      );
-    } else if (job?.status === "done") status = h("p", { class: "hint", "data-testid": "pj-cl-done" }, t("pj.cl.done"));
-    else if (job?.status === "failed") status = failureBanner("pj.cl.failed", job.error, "pj-cl-failed");
-    else if (job?.status === "canceled") status = h("p", { class: "hint", "data-testid": "pj-cl-canceled" }, t("pj.cl.canceled"));
-
     const length = several ? t("pj.cl.compilation", { count: clip.segments?.length ?? 0, length: formatClock(clipLengthMs(clip)) }) : t("pj.cl.range", { start: formatClock(clip.s), end: formatClock(clip.e), length: formatClock(clip.e - clip.s) });
-    return h(
-      "li",
-      { class: "clip-row stack", "data-testid": "pj-cl-row", "data-id": clip.id },
+    return [
       h("div", { class: "row" }, h("strong", {}, clip.name), h("span", { class: "hint" }, length)),
       clip.hook ? h("p", { class: "clip-hook", "data-testid": "pj-cl-row-hook" }, `“${clip.hook}”`) : null,
       h(
@@ -442,32 +452,60 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
           t("pj.cl.delete"),
         ),
       ),
-      cutHost(clip),
-      status,
-    );
+    ];
   }
 
-  /** What the saved list depends on besides the clips: the clips' render jobs and the state of the media and the transcript. */
-  function signature(): string {
+  function rowStatus(job: JobRecord | undefined): Node | null {
+    if (job && ACTIVE.has(job.status)) {
+      const percent = Math.round(job.progress * 100);
+      const stage = stageLabel(job.stage);
+      return h(
+        "div",
+        { class: "stack" },
+        progressBar(percent, t("pj.cl.render"), job.stage),
+        h("p", { class: "hint", "data-testid": "pj-cl-progress", "data-status": job.status }, t("pj.cl.progress", { percent, stage })),
+        h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-cl-cancel", onclick: () => void hooks.run(() => api.cancelJob(job.id)) }, t("pj.cancel")),
+      );
+    }
+    if (job?.status === "done") return h("p", { class: "hint", "data-testid": "pj-cl-done" }, t("pj.cl.done"));
+    if (job?.status === "failed") return failureBanner("pj.cl.failed", job.error, "pj-cl-failed");
+    if (job?.status === "canceled") return h("p", { class: "hint", "data-testid": "pj-cl-canceled" }, t("pj.cl.canceled"));
+    return null;
+  }
+
+  /** The row of a saved clip, made once and brought up to date: only the part that changed is redrawn. */
+  function paintRow(clip: ClipProject): HTMLElement {
+    let entry = rowEntries.get(clip.id);
+    if (!entry) {
+      const head = h("div", { class: "stack" });
+      const status = h("div");
+      entry = { li: h("li", { class: "clip-row stack", "data-testid": "pj-cl-row", "data-id": clip.id }, head, cutHost(clip), status), head, status, headSignature: "", statusSignature: "" };
+      rowEntries.set(clip.id, entry);
+    }
     const jobs = state?.jobs ?? [];
-    return JSON.stringify([
-      saved.rev,
-      jobs.filter((job) => job.kind === "render" && typeof job.params.clip === "string").map((job) => [job.id, job.status, Math.round(job.progress * 100), job.stage]),
-      jobs.some((job) => job.kind === "render" && ACTIVE.has(job.status)),
-      hasVideo(),
-      playable,
-      state?.project.transcript.status,
-    ]);
+    const headSignature = JSON.stringify([clip, jobs.some((job) => job.kind === "render" && ACTIVE.has(job.status)), hasVideo(), playable, state?.project.transcript.status]);
+    if (entry.headSignature !== headSignature) {
+      entry.headSignature = headSignature;
+      setChildren(entry.head, ...rowControls(clip));
+    }
+    const job = clipJob(jobs, clip.id);
+    const statusSignature = job ? JSON.stringify([job.id, job.status, Math.round(job.progress * 100), job.stage, job.error]) : "none";
+    if (entry.statusSignature !== statusSignature) {
+      entry.statusSignature = statusSignature;
+      setChildren(entry.status, rowStatus(job));
+    }
+    return entry.li;
   }
 
+  /** Brings the approved list up to date without rebuilding the rows that did not change: a rough cut that plays in one of them goes on playing. */
   function renderSaved(): void {
-    savedSignature = signature();
-    setChildren(
-      savedHost,
-      h("h4", {}, t("pj.cl.savedTitle")),
-      h("p", { class: "hint", "data-testid": "pj-cl-handoff" }, t("pj.cl.handoff")),
-      saved.clips.length === 0 ? h("p", { class: "hint", "data-testid": "pj-cl-saved-empty" }, t("pj.cl.savedEmpty")) : h("ul", { class: "clip-list" }, ...saved.clips.map(savedRow)),
-    );
+    const wanted = saved.clips.map(paintRow);
+    for (const id of [...rowEntries.keys()]) if (!saved.clips.some((clip) => clip.id === id)) rowEntries.delete(id);
+    for (const child of [...savedList.children]) if (!wanted.includes(child as HTMLElement)) child.remove();
+    wanted.forEach((li, index) => {
+      if (savedList.children[index] !== li) savedList.insertBefore(li, savedList.children[index] ?? null);
+    });
+    savedEmpty.hidden = saved.clips.length > 0;
   }
 
   /** Where the transcript stands: the button that writes it from this step, its progress, or what went wrong. */
@@ -493,7 +531,13 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     const transcriptReady = next.project.transcript.status === "done";
     suggestButton.disabled = searching || !transcriptReady;
     needTranscript.hidden = transcriptReady;
-    if (!transcriptReady) paintTranscript(next);
+    if (!transcriptReady) {
+      paintTranscript(next);
+      // the language is chosen once for the whole page: show the current choice, unless the field is in use
+      const fresh = hooks.languageField("pj-cl-tr-lang");
+      const current = langHost.querySelector("select");
+      if (current && !langHost.contains(document.activeElement) && current.value !== fresh.querySelector("select")?.value) setChildren(langHost, fresh);
+    }
     // a server without a model says so before anyone clicks: the proposals then come from the built-in rules (single moments only)
     llmOff.hidden = next.settings.llm;
     llmToggle.disabled = !next.settings.llm;
@@ -515,11 +559,10 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     paintPreviews();
     syncCardRenders();
     paintCuts();
-    if (signature() !== savedSignature) renderSaved();
+    renderSaved();
   }
 
   renderSuggestions();
-  renderSaved();
 
   const el = h(
     "div",

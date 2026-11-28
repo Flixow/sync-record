@@ -409,4 +409,17 @@ describe("compilations: excerpts from different places, in the order the model c
     const answer = { shorts: [{ title: "Silence", segments: [{ startMs: (all[0] as { s: number }).s, endMs: (all[0] as { e: number }).e }, gapOnly] }] };
     expect(validateShorts(answer, { words: quiet.words, durationMs: quiet.endMs + 10_000 }).clips).toEqual([]);
   });
+
+  it("measures the length after the episode edit's cuts: a short that the cuts make too short is refused, a small cut is fine", () => {
+    const moment = ofSentences(10, 16);
+    const answer = { shorts: [reel(moment.s, moment.e)] };
+    expect(validateShorts(answer, input).clips).toHaveLength(1);
+    const middle = { s: moment.s + 3000, e: moment.s + 8000 };
+    expect(validateShorts(answer, { ...input, removed: [middle] }).clips).toHaveLength(1);
+    const big = validateShorts(answer, { ...input, removed: [{ s: moment.s + 1000, e: moment.e - 500 }] });
+    expect(big).toMatchObject({ clips: [], rejected: 1 });
+    // a compilation is measured the same way
+    const parts = [ofSentences(40, 42), ofSentences(5, 7)];
+    expect(validateShorts({ shorts: [compilation(parts)] }, { ...input, removed: [{ s: parts[0]!.s + 1000, e: parts[0]!.e - 500 }] }).clips).toEqual([]);
+  });
 });

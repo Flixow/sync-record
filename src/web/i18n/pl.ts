@@ -524,7 +524,7 @@ export const pl: Record<MessageKey, string> = {
   "pj.ex.thumbnail.video": "Miniatura 16:9",
   "pj.ex.thumbnail.short": "Miniatura 9:16",
   "pj.cl.title": "Shorty",
-  "pj.cl.lead": "Proponuje shorty do feedu: jeden mocny moment albo kompilację fragmentów z całego odcinka, po której chce się usłyszeć resztę. Każda propozycja ma haczyk otwierający i powód wyboru. Obejrzyj wstępny montaż, dopasuj końce słowo po słowie, zatwierdź te, które Ci się podobają, i wyrenderuj je jako pionowe wideo.",
+  "pj.cl.lead": "Proponuje shorty do feedu: jeden mocny moment albo kompilację fragmentów z całego odcinka, po której chce się usłyszeć resztę. Propozycja modelu ma haczyk otwierający i powód wyboru. Obejrzyj wstępny montaż, dopasuj końce słowo po słowie, zatwierdź te, które Ci się podobają, i wyrenderuj je jako pionowe wideo.",
   "pj.cl.needTranscript": "Najpierw utwórz transkrypcję: shorty są znajdowane w transkrypcji. Możesz ją uruchomić tutaj; trwa kilka minut.",
   "pj.cl.suggest": "Zaproponuj shorty",
   "pj.cl.suggesting": "Szukanie shortów…",

@@ -21,7 +21,7 @@ flowchart LR
 2. **Model.** `POST /api/sessions/:sid/project/clips/suggest` with `llm: true` makes one request (`src/server/post/shorts-agent.ts`).
    The model gets the transcript text and timings (speakers anonymised, flagged moments, the length), never audio or video.
    Stretches the episode edit removed are left out.
-3. **Validation** (`validateShorts`, `src/shared/shorts.ts`): see the README section "The shorts agent". Anything invalid is dropped
+3. **Validation** (`validateShorts`, `src/shared/shorts.ts`): see the README section "The shorts agent". The length is measured after the episode edit's cuts. Anything invalid is dropped
    whole; if nothing is left, the built-in rules answer and the reason is in `llmFailure`.
 4. **Rough cut** (`short-preview` job, `src/server/post/short-preview.ts`): ffmpeg joins the segments in the short's order
    from the editing copies (480p pictures and the mixed audio) into one 540x960 H.264/AAC file (`previews/<id>.mp4`, `.m4a` for an

@@ -193,10 +193,10 @@ export class ProjectStore {
     return target;
   }
 
-  /** Deletes proxies, conformed audio and peaks (everything the conform job can rebuild). Exports and the project file stay. */
+  /** Deletes proxies, conformed audio and peaks (everything the conform job can rebuild), and the rough cuts of shorts that are made from the proxies. Exports and the project file stay. */
   async dropIntermediates(sid: string, only: "proxies" | "all"): Promise<void> {
     const base = this.dir(sid);
-    for (const name of only === "proxies" ? ["proxies"] : ["proxies", "conformed", "peaks", "levels", "src", "previews"]) {
+    for (const name of only === "proxies" ? ["proxies", "previews"] : ["proxies", "conformed", "peaks", "levels", "src", "previews"]) {
       await rm(path.join(base, name), { recursive: true, force: true });
     }
     await this.update(sid, (project) => {

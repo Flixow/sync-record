@@ -139,7 +139,7 @@ export async function handlePublishRoutes(post: PostProduction, sid: string, res
     // the model is shown, and may pick from, what the episode edit keeps: words inside a removed range stay out of its sight
     const edl = llm.enabled ? await readEdl(dir) : null;
     const agent = llm.enabled
-      ? await agentClips(llm, { words: edl ? transcript.words.filter((word) => !isRemoved(edl, (word.s + word.e) / 2)) : transcript.words, highlights, durationMs: project.durationMs, count: body.count === undefined ? SHORTS_DEFAULT_COUNT : v.nonNegativeInt(body.count, "count"), timeoutMs: post.config.post.llm?.shortsTimeoutMs ?? DEFAULT_SHORTS_TIMEOUT_MS })
+      ? await agentClips(llm, { words: edl ? transcript.words.filter((word) => !isRemoved(edl, (word.s + word.e) / 2)) : transcript.words, highlights, durationMs: project.durationMs, ...(edl ? { removed: edl.removed } : {}), count: body.count === undefined ? SHORTS_DEFAULT_COUNT : v.nonNegativeInt(body.count, "count"), timeoutMs: post.config.post.llm?.shortsTimeoutMs ?? DEFAULT_SHORTS_TIMEOUT_MS })
       : null;
     // no usable answer from the model: the rules cut the clips, as they always did, and the reason is in `llmFailure`
     const llmUsed = agent !== null && agent.failure === null;

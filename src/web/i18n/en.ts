@@ -524,7 +524,7 @@ export const en = {
   "pj.ex.thumbnail.video": "Thumbnail 16:9",
   "pj.ex.thumbnail.short": "Thumbnail 9:16",
   "pj.cl.title": "Shorts",
-  "pj.cl.lead": "Proposes shorts for the feed: one strong moment, or a compilation of excerpts from the whole episode that makes people want to hear the rest. Every proposal comes with a hook and the reason it was picked. Watch a rough cut, adjust the ends word by word, approve the ones you like and render them as vertical videos.",
+  "pj.cl.lead": "Proposes shorts for the feed: one strong moment, or a compilation of excerpts from the whole episode that makes people want to hear the rest. A proposal from the model comes with a hook and the reason it was picked. Watch a rough cut, adjust the ends word by word, approve the ones you like and render them as vertical videos.",
   "pj.cl.needTranscript": "First create the transcript: shorts are found in the transcript. You can start it here; it takes a few minutes.",
   "pj.cl.suggest": "Suggest shorts",
   "pj.cl.suggesting": "Looking for shorts…",

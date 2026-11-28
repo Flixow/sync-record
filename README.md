@@ -371,10 +371,11 @@ has no model. One click is one request; nothing is called automatically. The mod
 (`count`, at most 4). A short is a list of 1 to 6 **segments** that play one after another in the order given: one concrete moment, or a
 compilation of excerpts from the whole episode (a hook from late in the recording first, then the story). Each short has a title, a
 hook (the opening line), a reason, a score and its segments (`startMs`, `endMs`). The code never trusts the answer: every segment is
-snapped to sentence boundaries, segments that follow each other within 1.5 s are one excerpt, segments of one short may not overlap,
-the segments added up must be 20-90 seconds (the last segment is shortened or grown by whole sentences; a single moment may be padded
-with silence up to but never over the neighbouring words), a segment of a compilation is at least 3 seconds, and a short is refused as a
-whole (nothing is repaired) when any segment lies outside the recording, it has no title, fewer than 6 words or 5 seconds of speech, or
+snapped to sentence boundaries, segments that follow each other in the recording within 1.5 s are joined into one excerpt, any other
+overlap makes the short invalid, the segments added up must be 20-90 seconds (the last segment is shortened or grown by whole sentences; a
+single moment may be padded with silence up to but never over the neighbouring words; the length is measured after the episode edit's cuts),
+a segment of a compilation is at least 3 seconds, and a short that cannot be made valid is refused as a
+whole (a wrong segment is never patched) when, for example, a segment lies outside the recording, it has no title, fewer than 6 words or 5 seconds of speech, or
 a silence of 10 seconds. Shorts that share more than 20 % of their material or a title are dropped; the best by score stay. The cards say
 **Assembled by the model** or **Cut by rule**. Stretches the episode edit removed are not shown to the model.
 
