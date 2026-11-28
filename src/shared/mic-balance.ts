@@ -2,8 +2,8 @@
 // lifted to the level of the loudest, so voice activity, scene planning, silence detection and the mix all see them
 // through the same static boost per track.
 
-import { LEVEL_FLOOR_DB } from "./project.js";
-import { DEFAULT_VAD, noiseFloorDb } from "./vad.js";
+import { LEVEL_FLOOR_DB, LEVEL_FRAME_MS } from "./project.js";
+import { DEFAULT_VAD, noiseFloorDb, type Segment } from "./vad.js";
 
 /** Percentile of the frame levels that stands for how loud the track is when its owner talks. */
 export const REFERENCE_PERCENTILE = 99;
@@ -42,4 +42,32 @@ export function boostLevels(levels: Int8Array, boost: number): Int8Array {
     out[frame] = level <= LEVEL_FLOOR_DB ? level : Math.min(0, Math.round(level + boost));
   }
   return out;
+}
+
+/**
+ * A speech segment of a lifted track must reach within this many dB of the track's loud end (see `dropNoiseSegments`).
+ * The lift makes the noise of a quiet microphone as loud as the speech of the others, and the margin over the noise floor
+ * alone then lets the louder bursts of that noise through.
+ */
+export const NOISE_GUARD_DB = 10;
+
+/** ...and its loud and quiet frames (90th and 10th percentile) are less than this far (dB) apart: noise is flat, speech rises and falls with the syllables. */
+export const NOISE_FLAT_DB = 6;
+
+/**
+ * Drops the segments of a lifted track that are noise, not speech: a segment that is both quiet (its loud part, the 90th percentile of its
+ * frames, stays more than `NOISE_GUARD_DB` under the loud end of the track, `reference` from `referenceDb`) and flat (see `NOISE_FLAT_DB`)
+ * is never sent to the speech engine, which would write words for it. A quiet segment that rises and falls is kept: it is a soft word,
+ * not noise. `levels` is the lifted level track the segments were found in.
+ */
+export function dropNoiseSegments(segments: Segment[], levels: Int8Array, reference: number): Segment[] {
+  return segments.filter((segment) => {
+    // the segment is padded on both sides by the voice detection: the padding is the floor, not part of what is judged
+    const from = Math.max(0, Math.ceil((segment.startMs + DEFAULT_VAD.padMs) / LEVEL_FRAME_MS));
+    const to = Math.min(levels.length, Math.floor((segment.endMs - DEFAULT_VAD.padMs) / LEVEL_FRAME_MS));
+    if (to <= from) return false;
+    const frames = levels.subarray(from, to);
+    const loud = noiseFloorDb(frames, 90);
+    return loud >= reference - NOISE_GUARD_DB || loud - noiseFloorDb(frames, 10) >= NOISE_FLAT_DB;
+  });
 }

@@ -54,3 +54,13 @@ A microphone recorded far under the others (project 786efff994197fc56c3c: one tr
 before anything compares tracks: a static boost per microphone toward the loudest one (the 99th percentile of its level frames), 0 for a track within 10 dB of it, at most 48 dB.
 Voice activity, scene planning, silence detection, the transcript, the sound lane, the preview mix (`proxies/mix.m4a`, signature includes the boosts) and the export all use the same boost.
 Without it a quiet speaker is never "speaking" (the detector needs -50 dBFS), is never the main picture and is inaudible next to a loud track.
+The speech engine gets the same lift: the PCM of a lifted microphone is extracted with the boost, and a speech segment of a lifted track whose loud part
+(90th percentile of its frames) stays more than 10 dB under that track's loud end is dropped as noise (`dropNoiseSegments`), since the lift brings the noise of a quiet
+microphone up to the level of the other voices. A project prepared before the lift has a preview mix without it: the project state reports `mixStale`
+(the mix has no signature, or one with other boosts) and the page offers **Rebuild the sound**, which runs the conform job again (it keeps every output that is still valid). Opening a project never starts a job.
+A transcript written before the lift is not redone by that button: use **Transcribe again** in the Details step.
+
+## Editor layout
+
+The Episode step is an editor in windows of at least 1000 x 600 px: the transcript, the player and the inspector (what the timeline says about the selected stretch, the layout and the export settings)
+side by side on top, the timeline docked under them across the whole width, and the page itself does not scroll (each part scrolls inside). Smaller windows keep the plain flow of cards.

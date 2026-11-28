@@ -36,9 +36,10 @@ export interface StepTabs {
 
 /**
  * An accessible tab bar: a tablist with a number, a label and a state mark per tab, arrow keys, Home and End. The tab of
- * a step is `data-testid=pj-step-<id>` and its panel `pj-panel-<id>`. `onSelect` is called when the user picks a step.
+ * a step is `data-testid=pj-step-<id>` and its panel `pj-panel-<id>`. `onSelect` is called when the user picks a step;
+ * `onShow` whenever a step is shown, by the user or by the page.
  */
-export function stepTabs(initial: StepId, onSelect: (id: StepId) => void): StepTabs {
+export function stepTabs(initial: StepId, onSelect: (id: StepId) => void, onShow: (id: StepId) => void = () => undefined): StepTabs {
   let selected = initial;
   const tabs = new Map<StepId, HTMLButtonElement>();
   const marks = new Map<StepId, HTMLElement>();
@@ -82,6 +83,7 @@ export function stepTabs(initial: StepId, onSelect: (id: StepId) => void): StepT
       tab.tabIndex = on ? 0 : -1;
       (panels.get(id) as HTMLElement).hidden = !on;
     }
+    onShow(selected);
   }
 
   function select(id: StepId, focus = false): void {

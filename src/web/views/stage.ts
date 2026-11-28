@@ -199,10 +199,9 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
     previewSlot,
     audio,
     noMedia,
-    h("div", { class: "row editor-status" }, position, kept, saveStatus),
+    h("div", { class: "row editor-status" }, position, kept, h("div", { class: "row editor-toolbar", role: "toolbar", "aria-label": t("pj.ed.title") }, undoButton, redoButton), saveStatus),
     tl.el,
     conflictHost,
-    h("div", { class: "row editor-toolbar", role: "toolbar", "aria-label": t("pj.ed.title") }, undoButton, redoButton),
   );
 
   onEdit();

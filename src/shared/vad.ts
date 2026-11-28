@@ -143,10 +143,23 @@ export function packChunks(segments: Segment[], limitMs = 28_000, padMs = 600): 
   return chunks;
 }
 
-/** Maps a time inside a packed chunk back to the track. Times in the silence between parts land on the nearest part. */
-export function chunkTimeToTrack(chunk: Chunk, chunkMs: number): number {
+/** The part of a packed chunk a time inside the chunk belongs to: times in the silence between parts belong to the nearest part. */
+function partAt(chunk: Chunk, chunkMs: number): ChunkPart | undefined {
   let best = chunk.parts[0];
   for (const part of chunk.parts) if (chunkMs >= part.atMs - 300) best = part;
-  if (!best) return chunkMs;
-  return Math.min(best.endMs, Math.max(best.startMs, best.startMs + (chunkMs - best.atMs)));
+  return best;
+}
+
+const clampToPart = (part: ChunkPart, chunkMs: number): number => Math.min(part.endMs, Math.max(part.startMs, part.startMs + (chunkMs - part.atMs)));
+
+/**
+ * Maps a word (start and end inside a packed chunk) back to the track. A word is one piece of speech: its end is placed in the part its start
+ * belongs to. Mapping the two times alone sends the end of a word that touches the boundary of two parts into the next part, which can lie
+ * minutes later in the track, and the word becomes minutes long.
+ */
+export function chunkSpanToTrack(chunk: Chunk, startMs: number, endMs: number): { startMs: number; endMs: number } {
+  const part = partAt(chunk, startMs);
+  if (!part) return { startMs, endMs };
+  const start = clampToPart(part, startMs);
+  return { startMs: start, endMs: Math.max(start, clampToPart(part, endMs)) };
 }

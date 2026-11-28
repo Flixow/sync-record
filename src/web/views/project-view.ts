@@ -100,10 +100,20 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
   const storedStep = recall(stepKey);
   /** The user picked a step (now or earlier in this tab): from then on the page no longer moves on by itself. */
   let stepChosen = isStepId(storedStep);
-  const tabs = stepTabs(isStepId(storedStep) ? storedStep : "prepare", (id) => {
-    stepChosen = true;
-    remember(stepKey, id);
-  });
+  /** The step on show, and whether the page below is built yet (the tab bar reports its first step while it is being made). */
+  let shownStep: StepId = isStepId(storedStep) ? storedStep : "prepare";
+  let built = false;
+  const tabs = stepTabs(
+    shownStep,
+    (id) => {
+      stepChosen = true;
+      remember(stepKey, id);
+    },
+    (id) => {
+      shownStep = id;
+      if (built) syncEditor();
+    },
+  );
   /** The language of the conversation: Polish on a Polish screen, otherwise detected. Remembered per project in this tab. */
   const storedLang = recall(langKey);
   let trLang: AsrLang = isAsrLang(storedLang) ? storedLang : getLang() === "pl" ? "pl" : "auto";
@@ -213,8 +223,13 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
   // step 1
   const prepHost = h("div", { class: "stack" });
   // step 2
+  // the timeline is docked under the player and the inspector (see `syncEditor`); what it says about the selected stretch goes into the inspector
   const tlHost = h("div");
-  const tlSection = h("details", { class: "ws-fold", open: true, hidden: true, "data-testid": "pj-tl-section" }, h("summary", {}, t("tl.title")), tlHost);
+  const tlDock = h("section", { class: "card ws-dock", hidden: true, "aria-label": t("nle.timeline"), "data-testid": "pj-tl-section" }, tlHost);
+  const tlInspectHost = h("div");
+  const tlHelpHost = h("div");
+  /** There is a timeline to show (the project has sound); the dock is only shown with the episode step. */
+  let timelineReady = false;
   const layHost = h("div");
   const laySection = h("details", { class: "ws-fold", hidden: true, "data-testid": "pj-lay-section" }, h("summary", {}, t("flow.ep.layout")), layHost);
   const exHost = h("div");
@@ -245,10 +260,11 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     h("div", { class: "row ws-actions" }, playButton, exportButton, prepareAgain),
     epNotes,
     epNoPicture,
+    tlInspectHost,
     filesHost,
-    tlSection,
     laySection,
     exSection,
+    tlHelpHost,
   );
   // step 3 and 4
   const clHost = h("div");
@@ -324,7 +340,9 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     setChildren(trHost);
     setChildren(layHost);
     setChildren(tlHost);
-    tlSection.hidden = true;
+    setChildren(tlInspectHost);
+    setChildren(tlHelpHost);
+    setTimelineReady(false);
     stageSection.hidden = true;
     void (async () => {
       // the new stage reads the saved cut list: let the old one finish saving it first
@@ -345,6 +363,22 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
         setChildren(notice, banner("error", errorText(error), "pj-error"));
       }
     })();
+  }
+
+  function setTimelineReady(ready: boolean): void {
+    timelineReady = ready;
+    syncEditor();
+  }
+
+  /**
+   * The episode step is an editor: the player and the inspector side by side on top, the timeline docked full width under
+   * them, the page itself not scrolling. The other steps are ordinary pages. Narrow or low windows keep the plain flow.
+   */
+  function syncEditor(): void {
+    const editing = shownStep === "episode" && timelineReady;
+    tlDock.hidden = !editing;
+    workspace.classList.toggle("ws-nle", editing);
+    el.classList.toggle("shell-nle", editing);
   }
 
   function syncTranscript(current: ProjectState): void {
@@ -383,6 +417,8 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     lay = null;
     setChildren(layHost);
     setChildren(tlHost);
+    setChildren(tlInspectHost);
+    setChildren(tlHelpHost);
     if (!key || !stg) {
       disposeBoard(old);
       return;
@@ -402,7 +438,9 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
         lay = board;
         setChildren(layHost, panel.el);
         setChildren(tlHost, board.timeline.el);
-        tlSection.hidden = false;
+        setChildren(tlInspectHost, board.timeline.inspector);
+        setChildren(tlHelpHost, board.timeline.help);
+        setTimelineReady(true);
       } catch (error) {
         setChildren(layHost, banner("error", errorText(error), "pj-lay-error"));
       }
@@ -416,10 +454,14 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     audioTimeline?.dispose();
     audioTimeline = null;
     setChildren(tlHost);
-    tlSection.hidden = key === "";
+    setChildren(tlInspectHost);
+    setChildren(tlHelpHost);
+    setTimelineReady(key !== "");
     if (!key || !stg) return;
     audioTimeline = episodeTimeline(api, stg, project, null);
     setChildren(tlHost, audioTimeline.el);
+    setChildren(tlInspectHost, audioTimeline.inspector);
+    setChildren(tlHelpHost, audioTimeline.help);
   }
 
   function syncExport(current: ProjectState): void {
@@ -670,9 +712,30 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     "div",
     { class: "ws", hidden: true },
     trSection,
-    h("div", { class: "ws-main" }, stageSection, h("section", { class: "card ws-body" }, tabs.panels)),
+    h("div", { class: "ws-main" }, stageSection, h("section", { class: "card ws-body", "aria-label": t("nle.inspector"), "data-testid": "pj-inspector" }, tabs.panels)),
+    tlDock,
   );
+  // the sound of the player was mixed from other levels than the project has now: one click rebuilds it (opening a page never starts a job)
+  const staleHost = h("div", { class: "ws-notice" });
   const stepBar = h("div", { class: "card ws-steps", hidden: true }, tabs.bar);
+
+  function renderStale(current: ProjectState): void {
+    const rebuilding = current.jobs.some((job) => ACTIVE.has(job.status) && job.kind === "conform");
+    const lowDisk = current.disk.freeBytes !== null && current.disk.freeBytes < current.disk.minFreeBytes;
+    if (!current.mixStale || rebuilding) {
+      setChildren(staleHost);
+      return;
+    }
+    setChildren(
+      staleHost,
+      h(
+        "div",
+        { class: "banner banner-warn row", role: "status", "data-testid": "pj-mix-stale" },
+        h("span", {}, t("pj.mixStale")),
+        h("button", { type: "button", class: "btn btn-small", disabled: lowDisk, "data-testid": "pj-mix-rebuild", onclick: () => void run(() => api.startJob("conform")) }, t("pj.mixStale.rebuild")),
+      ),
+    );
+  }
 
   function render(): void {
     if (!state) {
@@ -705,6 +768,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     needCover.hidden = available;
     coverBody.hidden = !available;
 
+    renderStale(state);
     renderPrepare(state);
     renderDetails(state);
     syncStage(project);
@@ -720,9 +784,12 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     lead,
     stepBar,
     notice,
+    staleHost,
     noneCard,
     workspace,
   );
+  built = true;
+  syncEditor();
   void refresh();
   return {
     el,

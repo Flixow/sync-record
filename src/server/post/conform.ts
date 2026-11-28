@@ -299,6 +299,35 @@ export function conformHandler(deps: ConformDeps) {
   };
 }
 
+const MIX_SIGNATURE_FILE = path.join("proxies", "mix.sources");
+
+/** What the mixed audio proxy is made from: the conformed tracks and the boost of each. A mix made from anything else is stale. */
+function mixSignature(project: ProjectFile, boosts: Map<string, number>): string {
+  return project.sources
+    .filter((source) => source.audio !== null)
+    .map((source) => `${source.audio?.file ?? ""} ${boosts.get(source.id) ?? 0}`)
+    .sort()
+    .join("\n");
+}
+
+/**
+ * Whether the preview mix of a prepared project was made from other tracks or other levels than the project has now (a
+ * mix from before the quiet microphones were lifted has no signature at all). The page offers to rebuild it; opening a
+ * project never starts a job by itself.
+ */
+export async function mixIsStale(project: ProjectFile, dir: string): Promise<boolean> {
+  if (project.conform.status !== "done" || project.mixProxy === null) return false;
+  if (!project.sources.some((source) => source.audio !== null)) return false;
+  const { boosts } = await microphoneLevels(project, dir);
+  const recorded = await readFile(path.join(dir, MIX_SIGNATURE_FILE), "utf8").catch(() => null);
+  if (recorded === mixSignature(project, boosts)) return false;
+  // nothing is lifted, and the mix is made from these very files or has no record at all (an older version recorded no boosts): it is what a new one would be
+  const files = (text: string): string => text.split("\n").map((line) => line.split(" ")[0]).sort().join("\n");
+  const unlifted = [...boosts.values()].every((boost) => boost === 0);
+  const current = files(mixSignature(project, boosts));
+  return !(unlifted && (recorded === null || files(recorded) === current));
+}
+
 /** One mixed audio file for the browser player. Returns the duration check, or null when no source has audio. */
 async function buildMix(ctx: JobContext, deps: ConformDeps, project: ProjectFile, dir: string, onProgress: (fraction: number) => void): Promise<ConformCheck | null> {
   const inputs = project.sources.filter((source) => source.audio !== null);
@@ -309,10 +338,10 @@ async function buildMix(ctx: JobContext, deps: ConformDeps, project: ProjectFile
   const tolerance = 1 / project.fps + MIX_ENCODER_DELAY_SEC;
   // the mix is kept only when it was made from exactly these tracks: a file made before a late track arrived has the right length and
   // would otherwise be kept, so the participant of that track is missing from the preview
-  const signatureFile = path.join(dir, "proxies", "mix.sources");
+  const signatureFile = path.join(dir, MIX_SIGNATURE_FILE);
   const { boosts } = await microphoneLevels(project, dir);
   const boostOf = (source: ProjectSource): number => boosts.get(source.id) ?? 0;
-  const signature = inputs.map((source) => `${source.audio?.file ?? ""} ${boostOf(source)}`).sort().join("\n");
+  const signature = mixSignature(project, boosts);
   if ((await readFile(signatureFile, "utf8").catch(() => null)) !== signature) await rm(absolute, { force: true });
   if (!(await keepExisting(absolute, () => durationOf(deps.config.ffprobePath, absolute), projectSec, tolerance))) {
     await mkdir(path.dirname(absolute), { recursive: true });

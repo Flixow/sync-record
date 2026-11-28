@@ -12,6 +12,8 @@ import { ApiError } from "./api.js";
 
 export interface ProjectState {
   project: ProjectFile;
+  /** The preview sound was mixed from other tracks or levels than the project has now: preparing the recordings again rebuilds it. */
+  mixStale: boolean;
   jobs: JobRecord[];
   disk: { freeBytes: number | null; minFreeBytes: number };
   settings: { loudnessLufs: number; truePeakDb: number; retention: string; llm: boolean; llmRemote: boolean };

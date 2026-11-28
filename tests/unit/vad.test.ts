@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chunkTimeToTrack, detectSpeech, packChunks, speechFrames } from "../../src/shared/vad.js";
+import { chunkSpanToTrack, detectSpeech, packChunks, speechFrames } from "../../src/shared/vad.js";
 
 const frames = (parts: [number, number][], total: number, quiet = -60): Int8Array => {
   const levels = new Int8Array(total).fill(quiet);
@@ -51,8 +51,19 @@ describe("chunk packing", () => {
     expect(chunks[1]?.parts).toEqual([{ startMs: 40_000, endMs: 50_000, atMs: 0 }]);
     const first = chunks[0];
     if (!first) throw new Error("chunk missing");
-    expect(chunkTimeToTrack(first, 500)).toBe(1500);
-    expect(chunkTimeToTrack(first, 10_600 + 2000)).toBe(22_000);
-    expect(chunkTimeToTrack(first, 10_100)).toBe(11_000); // in the pad: clamps to the end of the previous part
+    expect(chunkSpanToTrack(first, 500, 900)).toEqual({ startMs: 1500, endMs: 1900 });
+    expect(chunkSpanToTrack(first, 10_600 + 2000, 10_600 + 2400)).toEqual({ startMs: 22_000, endMs: 22_400 });
+    expect(chunkSpanToTrack(first, 10_100, 10_300)).toEqual({ startMs: 11_000, endMs: 11_000 }); // in the pad: clamps to the end of the previous part
+  });
+
+  it("keeps a word that touches the boundary of two parts in the part it starts in, not minutes later", () => {
+    // two pieces of the track 14 minutes apart, packed one after the other with 600 ms of silence between them
+    const chunks = packChunks([{ startMs: 10_000, endMs: 20_000 }, { startMs: 857_000, endMs: 867_000 }], 28_000, 600);
+    const chunk = chunks[0];
+    if (!chunk) throw new Error("chunk missing");
+    // the engine says a word starts 100 ms before the end of the first piece and ends in the silence 250 ms before the second one
+    expect(chunkSpanToTrack(chunk, 9_900, 10_350)).toEqual({ startMs: 19_900, endMs: 20_000 });
+    // a word that starts in the silence just before the second piece belongs to it
+    expect(chunkSpanToTrack(chunk, 10_400, 10_900)).toEqual({ startMs: 857_000, endMs: 857_300 });
   });
 });
