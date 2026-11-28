@@ -3,6 +3,7 @@ import type { Aspect } from "../../shared/layout.js";
 import type { ProjectFile } from "../../shared/project.js";
 import { h, setChildren } from "../lib/dom.js";
 import { EditState } from "../lib/edit-state.js";
+import { FollowSwitch } from "../lib/follow-scroll.js";
 import { historyKey } from "../lib/keys.js";
 import type { EdlFile, ProjectApi } from "../lib/project-api.js";
 import { attachSkipPlayer, type SkipPlayer } from "../lib/skip-player.js";
@@ -19,6 +20,8 @@ export interface Stage {
   player: SkipPlayer;
   edit: EditState;
   tl: Timeline;
+  /** The "Follow playback" checkbox: with it off the timeline and the transcript stay where the user left them. */
+  follow: FollowSwitch;
   durationMs: number;
   /** Moves the playhead (a position inside a removed range lands after it) and refreshes everything that follows it. Ends a clip preview. */
   seek(ms: number): void;
@@ -213,6 +216,7 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
     player,
     edit,
     tl,
+    follow: new FollowSwitch(),
     durationMs,
     seek,
     onSeek(listener) {

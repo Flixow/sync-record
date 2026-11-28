@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FollowState, followTarget, RESUME_AFTER_PAUSE_MS, scrollTopFor, type ScrollBox } from "../../src/web/lib/follow-scroll.js";
+import { FollowState, FollowSwitch, followTarget, RESUME_AFTER_PAUSE_MS, scrollTopFor, startedAt, type ScrollBox } from "../../src/web/lib/follow-scroll.js";
 
 /** A 600 px tall column with a 100 px sticky header, holding 5000 px of content. */
 const box = (scrollTop: number, overrides: Partial<ScrollBox> = {}): ScrollBox => ({ scrollTop, clientHeight: 600, scrollHeight: 5000, topInset: 100, bottomInset: 0, ...overrides });
@@ -99,5 +99,39 @@ describe("FollowState", () => {
     follow.userScrolled();
     follow.played(60_000);
     expect(follow.active).toBe(true);
+  });
+});
+
+describe("startedAt", () => {
+  const starts = [1000, 4500, 9000];
+
+  it("is -1 before the first start and the last started item from then on, also in the pauses between them", () => {
+    expect(startedAt(starts, 0)).toBe(-1);
+    expect(startedAt(starts, 999)).toBe(-1);
+    expect(startedAt(starts, 1000)).toBe(0);
+    expect(startedAt(starts, 4499)).toBe(0);
+    expect(startedAt(starts, 4500)).toBe(1);
+    expect(startedAt(starts, 600_000)).toBe(2);
+  });
+
+  it("finds nothing in an empty list", () => {
+    expect(startedAt([], 5000)).toBe(-1);
+  });
+});
+
+describe("FollowSwitch", () => {
+  it("starts on and tells its listeners about a real change only", () => {
+    const toggle = new FollowSwitch();
+    const seen: boolean[] = [];
+    const stop = toggle.subscribe((on) => seen.push(on));
+    expect(toggle.enabled).toBe(true);
+    toggle.set(true);
+    toggle.set(false);
+    toggle.set(false);
+    toggle.set(true);
+    stop();
+    toggle.set(false);
+    expect(seen).toEqual([false, true]);
+    expect(toggle.enabled).toBe(false);
   });
 });
