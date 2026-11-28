@@ -96,7 +96,7 @@ export interface ClipSuggestions {
   llmUsed: boolean;
   /** The host configured a language model. */
   llmAvailable: boolean;
-  /** Why the model's answer was not used ("http_401", "timeout", "not_json", "no_valid_reels", ...); null when it was used or not asked. */
+  /** Why the model's answer was not used ("http_401", "timeout", "not_json", "no_valid_shorts", ...); null when it was used or not asked. */
   llmFailure: string | null;
 }
 

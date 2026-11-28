@@ -177,7 +177,7 @@ under the step.
    the other, with a progress bar. Nothing else is needed before the episode can be played.
 2. **Episode**: the picture that cuts to whoever is speaking, **Play the preview**, **Export video** (or audio) and the list
    of exports. The scenes and layout and the settings of the export are in folded sections.
-3. **Shorts**: clip suggestions, each with a **Preview in 9:16** on the player, then saving and rendering.
+3. **Shorts**: up to four shorts proposed from the whole episode (one strong moment, or a compilation of excerpts in the order that works best), a rough cut to watch, **Approve**, then rendering with captions. Without a transcript the step offers to create it. See [docs/shorts.md](docs/shorts.md).
 4. **Cover and text**: chapters, a title and description draft, and thumbnails.
 5. **Details**: the tracks with their offsets and clock differences, the working files (prepare again, delete) and the
    one-time link for another browser.
@@ -304,9 +304,11 @@ with the same renderer, captions included. **Publish** drafts chapters (checked 
 and makes thumbnails (3840x2160, or 2160x3840 for a Short, under 50 MB; see [Thumbnails](#thumbnails)). All of it works
 without a language model; the optional one is described under [Optional language model](#optional-language-model).
 
-On the project page the **Clips** panel lists the suggestions with their reasons and a text excerpt; play a range, move its
-start or end one word at a time, save it, then render the saved clip (vertical 1080x1920 with captions by default) and
-find the file in the exports list. The **Export** panel gains burned-in captions in four styles (with captions on, .srt and
+On the project page the **Shorts** panel lists the proposals with their reasons, hook and text excerpts; a single moment can be
+played as **Preview in 9:16**, any proposal can get a **rough cut** (a small vertical file made by ffmpeg that plays the excerpts in the
+short's order), every excerpt's start and end move one word at a time, **Approve** saves the short (excerpts, title, hook), and
+the approved short is rendered (vertical 1080x1920 with captions by default; a compilation plays its excerpts in its own order) and
+the file is in the exports list. The **Export** panel gains burned-in captions in four styles (with captions on, .srt and
 .vtt files are also written next to a video) and audio cleanup (level the speakers, reduce bleed between microphones, reduce
 background noise); every option is off by default, and the noise model is downloaded only when you ask for it. The
 **Publish** panel shows the chapters with YouTube's rules checked and a copy button, the title and description draft, and the
@@ -346,7 +348,7 @@ the former `GET .../project/thumbnails` is gone.
 ### Optional language model
 
 Off unless a model is configured: `LLM_URL` is set, or `LLM_PROVIDER=anthropic` with a key. It is then used only for the
-request whose box is ticked (all boxes start ticked; an API request that omits `llm` uses the model too, `llm: false` opts out). Five things use it, each with a built-in fallback: **cutting the clips** (the shorts agent,
+request whose box is ticked (all boxes start ticked; an API request that omits `llm` uses the model too, `llm: false` opts out). Five things use it, each with a built-in fallback: **assembling the shorts** (the shorts agent,
 below), retitling the chapters (start times and count never change), the title and description draft, the three
 **headline ideas** of a thumbnail, and a **scene-plan suggestion** (layout per stretch of the recording). Any failure (refused, timeout, overload, an answer that
 does not validate) returns the built-in result and a short reason; nothing is retried.
@@ -361,21 +363,26 @@ in one undoable step, so the plan stays hand-editable. Highlights and cut sugges
 Transition types are not part of the editor (the renderer makes hard cuts), so none are suggested. Without a model the
 same button gives no layout changes and lists long silences as cut candidates and the clip suggestions as highlights.
 
-#### The shorts agent (clips cut by the model)
+#### The shorts agent (shorts assembled by the model)
 
-With a model configured, the **Clips** panel's "Let the language model cut the clips" box makes **Suggest clips** ask the
-model to cut the clips instead of the built-in rules (`suggestClips`). One click is one request; nothing is called
-automatically. The model reads the transcript and proposes up to 5 reels (`count`, at most 10), each with a start, an end, a
-title, a hook (the opening line), a reason and a score. The code never trusts the answer: every reel is snapped to sentence
-boundaries (its start to the nearest sentence start, its end to the nearest sentence end), clamped to 20-90 seconds
-(a longer one ends at the last sentence that fits, a shorter one grows by whole sentences; when the recording has none
-such, as in a recording with little speech, it is padded with silence up to but never over the neighbouring words), refused when it lies outside the
-recording, has no title, has fewer than 6 words or 5 seconds of speech, or holds a silence of 10 seconds; overlapping reels (more than 20 % of the shorter), repeated ranges and repeated titles are dropped and the best
-by the model's score stay. The cards say **Cut by model** or **Cut by rule** and show the hook and reason of a model clip.
+With a model configured, the **Shorts** panel's "Let the language model assemble the shorts" box makes **Suggest shorts** ask the
+model for the shorts instead of the built-in rules (`suggestClips`, single moments only). The panel says so up front when the server
+has no model. One click is one request; nothing is called automatically. The model reads the transcript and proposes 2 to 4 shorts
+(`count`, at most 4). A short is a list of 1 to 6 **segments** that play one after another in the order given: one concrete moment, or a
+compilation of excerpts from the whole episode (a hook from late in the recording first, then the story). Each short has a title, a
+hook (the opening line), a reason, a score and its segments (`startMs`, `endMs`). The code never trusts the answer: every segment is
+snapped to sentence boundaries, segments that follow each other in the recording within 1.5 s are joined into one excerpt, any other
+overlap makes the short invalid, the segments added up must be 20-90 seconds (the last segment is shortened or grown by whole sentences; a
+single moment may be padded with silence up to but never over the neighbouring words; the length is measured after the episode edit's cuts),
+a segment of a compilation is at least 3 seconds, and a short that cannot be made valid is refused as a
+whole (a wrong segment is never patched) when, for example, a segment lies outside the recording, it has no title, fewer than 6 words or 5 seconds of speech, or
+a silence of 10 seconds. Shorts that share more than 20 % of their material or a title are dropped; the best by score stay. The cards say
+**Assembled by the model** or **Cut by rule**. Stretches the episode edit removed are not shown to the model.
 
-If the model fails, answers with something that is not JSON, or none of its reels is valid, the rules cut the clips as
+If the model fails, answers with something that is not JSON, or none of its shorts is valid, the rules cut the clips as
 before; the page says so and the response carries `source: "rule"` and the reason in `llmFailure` (`http_401`, `timeout`,
-`not_json`, `bad_shape`, `no_valid_reels`, ...). Without a model or a key, no request is made and the rule path runs unchanged.
+`not_json`, `bad_shape`, `no_valid_shorts`, ...). Without a model or a key, no request is made and the rule path runs unchanged.
+The full contract, the rough cut and the hand-off to the captions stage are in [docs/shorts.md](docs/shorts.md).
 
 What the model receives for the shorts: the transcript **text** and its timings only, one line per sentence
 (`startMs-endMs S1: text`, speakers anonymised as S1, S2, never names), the moments flagged while recording (`M @ ms`), the

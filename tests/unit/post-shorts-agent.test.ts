@@ -1,5 +1,5 @@
 // The Suggest clips route with the shorts agent, end to end against a local mock of the Anthropic Messages API: provider and key
-// from the environment, one request per click, the model's reels validated, the rule list as the fallback with the reason, and
+// from the environment, one request per click, the model's shorts validated, the rule list as the fallback with the reason, and
 // the key nowhere in what the browser gets back, in any file the server wrote, or in what it logged. No real model.
 
 import { createServer, type Server } from "node:http";
@@ -33,9 +33,11 @@ function talk(): Line[] {
 
 const { words } = script(talk());
 const sentences = splitSentences(words);
-const reels = [
-  { startMs: (sentences[0] as { s: number }).s, endMs: (sentences[6] as { e: number }).e, title: "The garden needs water", hook: "Every morning, without fail.", reason: "A clear claim with a reason.", score: 8 },
-  { startMs: (sentences[9] as { s: number }).s + 500, endMs: (sentences[16] as { e: number }).e - 300, title: "A migration in one weekend", hook: "Every customer table moves.", reason: "A small story with a deadline.", score: 9 },
+const span = (from: number, to: number) => ({ startMs: (sentences[from] as { s: number }).s, endMs: (sentences[to] as { e: number }).e });
+/** What the recorded model answers: one concrete moment and one compilation in an order that is not the recording's. */
+const shorts = [
+  { title: "A migration in one weekend", hook: "Every customer table moves.", reason: "A small story with a deadline.", score: 9, segments: [{ startMs: (sentences[9] as { s: number }).s + 500, endMs: (sentences[16] as { e: number }).e - 300 }] },
+  { title: "The garden after the migration", hook: "Every morning, without fail.", reason: "Opens on the payoff, then the claim behind it.", score: 8, segments: [span(17, 20), span(0, 3)] },
 ];
 
 interface Call {
@@ -66,7 +68,7 @@ async function mockAnthropic(): Promise<Mock> {
         response.end(JSON.stringify({ type: "error", error: { type: "authentication_error", message: `invalid x-api-key: ${String(request.headers["x-api-key"])}` } }));
         return;
       }
-      const text = mode.value === "garbage" ? "Here are my favourite moments, in prose." : JSON.stringify({ reels: mode.value === "empty" ? [] : reels });
+      const text = mode.value === "garbage" ? "Here are my favourite moments, in prose." : JSON.stringify({ shorts: mode.value === "empty" ? [] : shorts });
       response.end(JSON.stringify({ type: "message", role: "assistant", content: [{ type: "thinking", thinking: "..." }, { type: "text", text }], stop_reason: "end_turn" }));
     });
   });
@@ -98,6 +100,7 @@ interface Suggestion {
   hook?: string;
   why?: string;
   reasons: string[];
+  segments?: { s: number; e: number }[];
 }
 interface SuggestBody {
   suggestions: Suggestion[];
@@ -154,18 +157,25 @@ describe.runIf(hasFfmpeg())("Suggest clips with the shorts agent", () => {
     await mock.close();
   });
 
-  it("cuts the clips with the model: valid, snapped reels with the hook and reason, source agent, one request", async () => {
+  it("cuts the shorts with the model: a moment and a compilation, snapped, with the hook and reason, source agent, one request", async () => {
     mock.calls.length = 0;
     const body = await suggest(server, { limit: 10, llm: true });
     expect(mock.calls).toHaveLength(1);
     expect(body).toMatchObject({ source: "agent", llmUsed: true, llmAvailable: true, llmFailure: null });
-    expect(body.suggestions.map((clip) => clip.title)).toEqual(["A migration in one weekend", "The garden needs water"]);
+    expect(body.suggestions.map((clip) => clip.title)).toEqual(["A migration in one weekend", "The garden after the migration"]);
     const starts = new Set(sentences.map((sentence) => sentence.s));
     const ends = new Set(sentences.map((sentence) => sentence.e));
+    const [moment, compilation] = body.suggestions as [Suggestion, Suggestion];
+    expect(moment.segments).toBeUndefined();
+    expect(compilation.reasons).toEqual(["agent", "compilation"]);
+    // the compilation plays the late excerpt first, then the opening one; its bounds cover both
+    expect(compilation.segments?.map((segment) => segment.s)).toEqual([span(17, 20).startMs, span(0, 3).startMs]);
+    expect(compilation).toMatchObject({ s: span(0, 3).startMs, e: span(17, 20).endMs });
     for (const clip of body.suggestions) {
-      expect(starts.has(clip.s) && ends.has(clip.e)).toBe(true);
-      expect(clip.e - clip.s).toBeGreaterThanOrEqual(20_000);
-      expect(clip.e - clip.s).toBeLessThanOrEqual(90_000);
+      for (const part of clip.segments ?? [{ s: clip.s, e: clip.e }]) expect(starts.has(part.s) && ends.has(part.e)).toBe(true);
+      const played = (clip.segments ?? [{ s: clip.s, e: clip.e }]).reduce((sum, part) => sum + part.e - part.s, 0);
+      expect(played).toBeGreaterThanOrEqual(20_000);
+      expect(played).toBeLessThanOrEqual(90_000);
       expect(clip).toMatchObject({ source: "agent", reasons: expect.arrayContaining(["agent"]) });
       expect(clip.hook).toBeTruthy();
       expect(clip.why).toBeTruthy();
@@ -180,12 +190,14 @@ describe.runIf(hasFfmpeg())("Suggest clips with the shorts agent", () => {
     expect(prompt).not.toContain(SPEAKERS.A);
   });
 
-  it("asks for at most `count` reels (5 unless told otherwise)", async () => {
+  it("asks for at most `count` shorts (4 unless told otherwise, and never more)", async () => {
     mock.calls.length = 0;
     await suggest(server, { llm: true });
     await suggest(server, { llm: true, count: 2 });
-    expect(mock.calls[0]?.body.system).toContain("up to 5 stretches");
-    expect(mock.calls[1]?.body.system).toContain("up to 2 stretches");
+    await suggest(server, { llm: true, count: 20 });
+    expect(mock.calls[0]?.body.system).toContain("Make 2 to 4 shorts");
+    expect(mock.calls[1]?.body.system).toContain("Make 2 to 2 shorts");
+    expect(mock.calls[2]?.body.system).toContain("Make 2 to 4 shorts");
   });
 
   it("makes no request when the request opts out with llm: false, and gives the rule-based list", async () => {
@@ -216,7 +228,7 @@ describe.runIf(hasFfmpeg())("Suggest clips with the shorts agent", () => {
 
   it("falls back to the rules, with the failure code, when the model refuses, rambles or has nothing", async () => {
     const rule = (await suggest(off, { limit: 5 })).suggestions;
-    for (const [mode, code] of [["unauthorized", "http_401"], ["garbage", "not_json"], ["empty", "no_valid_reels"]] as const) {
+    for (const [mode, code] of [["unauthorized", "http_401"], ["garbage", "not_json"], ["empty", "no_valid_shorts"]] as const) {
       mock.mode.value = mode;
       mock.calls.length = 0;
       const body = await suggest(server, { limit: 5, llm: true });
@@ -262,4 +274,15 @@ describe.runIf(hasFfmpeg())("Suggest clips with the shorts agent", () => {
       if (/\.(json|jsonl|log|txt|md)$/u.test(file)) expect(await readFile(file, "utf8"), file).not.toContain(KEY);
     }
   }, 120_000);
+
+  it("does not show the model what the episode edit removed", async () => {
+    const gone = { s: (sentences[10] as { s: number }).s - 100, e: (sentences[13] as { e: number }).e + 100 };
+    expect((await api(server, "PUT", url("/edl"), { token, json: { baseRev: 0, removed: [gone] } })).status).toBe(200);
+    mock.calls.length = 0;
+    await suggest(server, { llm: true });
+    const prompt = mock.calls[0]?.body.messages[0]?.content ?? "";
+    expect(prompt).toContain(`${(sentences[9] as { s: number }).s}-${(sentences[9] as { e: number }).e} `);
+    for (const index of [10, 11, 12, 13]) expect(prompt).not.toContain(`${(sentences[index] as { s: number }).s}-${(sentences[index] as { e: number }).e} `);
+    expect(prompt).toContain(`${(sentences[14] as { s: number }).s}-${(sentences[14] as { e: number }).e} `);
+  });
 });

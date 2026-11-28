@@ -9,6 +9,7 @@ import { thumbnailHandler } from "./thumbnail.js";
 import { thumbnailPreviewsHandler } from "./thumbnail-previews.js";
 import { renderHandler } from "./render.js";
 import { cutPreviewHandler } from "./render-audio.js";
+import { shortPreviewHandler } from "./short-preview.js";
 import { transcribeHandler } from "./transcribe.js";
 
 /** Everything post-production owns: the project store and the job queue with its handlers. */
@@ -33,6 +34,7 @@ export class PostProduction {
       "thumbnail-previews": thumbnailPreviewsHandler({ config, store: this.store }),
       render: renderHandler({ config, store: this.store }),
       "cut-preview": cutPreviewHandler({ config, store: this.store }),
+      "short-preview": shortPreviewHandler({ config, store: this.store }),
       transcribe: transcribeHandler({ config, store: this.store, engine: this.asr, cpus: count }),
     };
     this.jobs = new JobRunner(config.post, handlers, count);

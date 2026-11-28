@@ -367,6 +367,10 @@ canvas.timeline { display: block; width: 100%; height: 76px; border: 1px solid v
 .clip-reasons { margin: 0; padding-left: 1.1rem; font-size: 0.88rem; color: var(--muted); }
 .clip-text { margin: 0; padding-left: 0.75rem; border-left: 3px solid var(--hairline); white-space: pre-line; font-size: 0.9rem; }
 .clip-nudge { gap: 0.4rem; }
+.clip-segs { list-style: none; margin: 0; padding: 0; }
+.clip-seg { padding-top: 0.4rem; border-top: 1px solid var(--hairline); }
+.clip-seg:first-child { padding-top: 0; border-top: 0; }
+.clip-cut-video { width: 100%; max-width: 270px; aspect-ratio: 9 / 16; background: #000; border-radius: var(--r-base); }
 .clip-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.75rem; }
 .clip-row { padding: 0.75rem 0; border-top: 1px solid var(--hairline); }
 .clip-row .field { flex-direction: row; align-items: center; gap: 0.4rem; }

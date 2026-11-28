@@ -246,7 +246,7 @@ export function sameScene(a: Scene, b: Scene): boolean {
 }
 
 /** Joins neighbours that show the same thing. */
-function mergeScenes(scenes: Scene[]): Scene[] {
+export function mergeScenes(scenes: Scene[]): Scene[] {
   const out: Scene[] = [];
   for (const scene of scenes) {
     const last = out[out.length - 1];

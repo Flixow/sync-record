@@ -10,7 +10,7 @@ import { makeSyntheticSession } from "../support/synthetic.js";
 import { openFold, openStep } from "../support/project-page.js";
 import { script } from "../support/talk.js";
 
-// Clips and publishing on a prepared one-camera session: clip suggestions with their reasons, in and out points that move by
+// Shorts and publishing on a prepared one-camera session: clip suggestions with their reasons, in and out points that move by
 // words, saving a clip and rendering it on its own (vertical, with captions), the captions and audio cleanup choices of the
 // export reaching the render job, chapters, a title and description draft, and a thumbnail with a picture to download.
 const SID = "clips-fixture-0001";
@@ -107,10 +107,11 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await openStep(page, "shorts");
     await expect(page.getByTestId("pj-cl-suggest")).toBeDisabled();
     await expect(page.getByTestId("pj-cl-need-transcript")).toBeVisible();
-    await openStep(page, "details");
-    await page.getByTestId("pj-tr-lang-again").selectOption("en");
-    await page.getByTestId("pj-tr-start").click();
-    await expect(page.getByTestId("pj-tr-status")).toHaveAttribute("data-status", "done", { timeout: 120_000 });
+    // no transcript: the step offers to write it from there, and the proposals unlock when it is done
+    await expect(page.getByTestId("pj-cl-transcribe")).toBeEnabled();
+    await page.getByTestId("pj-cl-tr-lang").selectOption("en");
+    await page.getByTestId("pj-cl-transcribe").click();
+    await expect(page.getByTestId("pj-cl-need-transcript")).toBeHidden({ timeout: 120_000 });
     const file = path.join(projectDir, "transcript.json");
     const stub: TranscriptFile = JSON.parse(await readFile(file, "utf8"));
     const first = stub.words[0];
@@ -145,12 +146,10 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await expect(card.locator("li[data-reason]").first()).toBeVisible();
     await expect(card.getByTestId("pj-cl-text")).toContainText("The new model reads the whole file");
     await expect(card.getByTestId("pj-cl-range")).toContainText("Ala");
-    // ticking the box on a server without a model: a note, and the rule-based list stays
-    await page.getByTestId("pj-cl-llm").check();
-    await page.getByTestId("pj-cl-suggest").click();
-    await expect(page.getByTestId("pj-cl-llm-note")).toHaveAttribute("data-state", "unavailable");
-    await expect(card).toBeVisible();
-    await page.getByTestId("pj-cl-llm").uncheck();
+    // a server without a model says so up front: the toggle is off and cannot be ticked, the rule-based list stays
+    await expect(page.getByTestId("pj-cl-llm-off")).toBeVisible();
+    await expect(page.getByTestId("pj-cl-llm")).toBeDisabled();
+    await expect(page.getByTestId("pj-cl-source")).toHaveAttribute("data-source", "rule");
   });
 
   await test.step("the in and out points move one word at a time", async () => {
@@ -188,7 +187,89 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     expect((await audio()).at).toBeGreaterThanOrEqual(end / 1000 - 0.5);
   });
 
-  await test.step("save the suggestion as a clip; it survives a reload with the vertical preset", async () => {
+  await test.step("a rough cut of the proposal is made by ffmpeg and can be watched before approving", async () => {
+    await card.getByTestId("pj-cl-cut").click();
+    await expect(card.getByTestId("pj-cl-cut-media")).toBeVisible({ timeout: 120_000 });
+    expect(await card.getByTestId("pj-cl-cut-media").getAttribute("src")).toMatch(/previews\/clip-\d+-\d+\.mp4/);
+    await expect(card.getByTestId("pj-cl-cut")).toHaveText("Make it again");
+  });
+
+  await test.step("a compilation in the model's order: excerpts, hook, rough cut, approve with the excerpts in order, hand-off to the render", async () => {
+    // the stand-in server has no model, so the answer of the shorts agent is recorded: two excerpts, the later one first
+    const ms = (index: number): { s: number; e: number } => ({ s: Math.round((SPOKEN_SEC[index]?.[0] ?? 0) * 1000), e: Math.round((SPOKEN_SEC[index]?.[1] ?? 0) * 1000) });
+    const parts = [ms(6), ms(1)];
+    const recorded = {
+      source: "agent",
+      llmUsed: true,
+      llmAvailable: true,
+      llmFailure: null,
+      suggestions: [{ id: "clip-c2-recorded", s: Math.min(parts[0]?.s ?? 0, parts[1]?.s ?? 0), e: Math.max(parts[0]?.e ?? 0, parts[1]?.e ?? 0), score: 9, reasons: ["agent", "compilation"], title: "The cache story, backwards", hook: "Nobody expected it.", why: "Opens on the payoff.", speakers: [PID], source: "agent", segments: parts }],
+    };
+    await page.route("**/project/clips/suggest", (route) => route.fulfill({ json: recorded }));
+    await page.getByTestId("pj-cl-suggest").click();
+    const compilation = page.getByTestId("pj-cl-card").first();
+    await expect(compilation).toHaveAttribute("data-segments", "2");
+    await expect(compilation.getByTestId("pj-cl-hook")).toContainText("Nobody expected it.");
+    await expect(compilation.getByTestId("pj-cl-range")).toContainText("2 excerpts");
+    await expect(compilation.getByTestId("pj-cl-seg")).toHaveCount(2);
+    await expect(compilation.getByTestId("pj-cl-seg").first()).toContainText("Our biggest customer");
+    await expect(compilation.getByTestId("pj-cl-seg").nth(1)).toContainText("Most of the time the slow part");
+    // the live preview plays one stretch only: a compilation has the rough cut instead
+    await expect(compilation.getByTestId("pj-cl-play")).toHaveCount(0);
+    // each excerpt has its own in and out points
+    await expect(compilation.getByTestId("pj-cl-in-later")).toHaveCount(2);
+    const before = await compilation.getByTestId("pj-cl-seg").nth(1).getAttribute("data-start");
+    await compilation.locator('[data-testid="pj-cl-in-later"][data-seg="1"]').click();
+    expect(Number(await compilation.getByTestId("pj-cl-seg").nth(1).getAttribute("data-start"))).toBeGreaterThan(Number(before));
+    expect(await compilation.getByTestId("pj-cl-seg").first().getAttribute("data-start")).toBe(String(parts[0]?.s));
+    // the rough cut: ffmpeg joins the excerpts in the order of the short
+    const cutRequest = jobRequest();
+    await compilation.getByTestId("pj-cl-cut").click();
+    const cutBody: { kind: string; params: { segments: { s: number; e: number }[]; clip: string } } = (await cutRequest).postDataJSON();
+    expect(cutBody.kind).toBe("short-preview");
+    expect(cutBody.params.segments).toHaveLength(2);
+    expect(cutBody.params.segments[0]?.s).toBe(parts[0]?.s);
+    await expect(compilation.getByTestId("pj-cl-cut-media")).toBeVisible({ timeout: 120_000 });
+    // approve: the saved short keeps the excerpts in order and the hook
+    await compilation.getByTestId("pj-cl-save").click();
+    const saved = page.locator('[data-testid="pj-cl-row"]').filter({ hasText: "The cache story, backwards" });
+    await expect(saved).toHaveCount(1);
+    await expect(saved).toContainText("2 excerpts");
+    await expect(saved.getByTestId("pj-cl-row-hook")).toContainText("Nobody expected it.");
+    await expect(saved.getByTestId("pj-cl-row-play")).toHaveCount(0);
+    // the approved row shows the same rough cut, and changing the row (here its format) does not replace the video: a cut that plays goes on playing
+    await expect(saved.getByTestId("pj-cl-cut-media")).toBeVisible();
+    await saved.getByTestId("pj-cl-cut-media").evaluate((element) => element.setAttribute("data-mark", "kept"));
+    await saved.getByTestId("pj-cl-preset").selectOption("youtube-1080p30");
+    await expect(saved.getByTestId("pj-cl-preset")).toHaveValue("youtube-1080p30");
+    await expect(saved.getByTestId("pj-cl-cut-media")).toHaveAttribute("data-mark", "kept");
+    await saved.getByTestId("pj-cl-preset").selectOption("vertical-1080p30");
+    await expect(saved.getByTestId("pj-cl-preset")).toHaveValue("vertical-1080p30");
+    const stored: { clips: { id: string; segments?: { s: number; e: number }[]; hook?: string }[] } = JSON.parse(await readFile(path.join(projectDir, "clips.json"), "utf8"));
+    const kept = stored.clips.find((clip) => clip.id === (cutBody.params.clip));
+    expect(kept?.hook).toBe("Nobody expected it.");
+    expect(kept?.segments?.[0]?.s).toBe(parts[0]?.s);
+    // the hand-off: rendering it sends the excerpts in order (the request is stopped here; the render itself is tested on the server)
+    await page.route("**/project/jobs", (route) => route.abort());
+    const renderRequest = jobRequest();
+    await saved.getByTestId("pj-cl-render").click();
+    const renderBody: { kind: string; params: { segments: { s: number; e: number }[]; range?: unknown; clip: string; preset: string } } = (await renderRequest).postDataJSON();
+    expect(renderBody.kind).toBe("render");
+    expect(renderBody.params).toMatchObject({ preset: "vertical-1080p30", clip: cutBody.params.clip });
+    expect(renderBody.params.segments[0]?.s).toBe(parts[0]?.s);
+    expect(renderBody.params.range).toBeUndefined();
+    await page.unroute("**/project/jobs");
+    await page.unroute("**/project/clips/suggest");
+    await saved.getByTestId("pj-cl-delete").click();
+    await expect(saved).toHaveCount(0);
+    await expect(page.getByTestId("pj-cl-row")).toHaveCount(0);
+    // back to the rule-based list for the steps that follow
+    await page.getByTestId("pj-cl-suggest").click();
+    await expect(page.getByTestId("pj-cl-card").first()).toHaveAttribute("data-segments", "1");
+    await expect(page.getByTestId("pj-cl-card").first().getByTestId("pj-cl-text")).toContainText("The new model reads the whole file");
+  });
+
+  await test.step("approve the proposal; it survives a reload with the vertical preset", async () => {
     await card.getByTestId("pj-cl-save").click();
     const row = page.getByTestId("pj-cl-row");
     await expect(row).toHaveCount(1);
@@ -197,7 +278,7 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await expect(row.getByTestId("pj-cl-captions")).toHaveValue("clean");
     await page.reload();
     await expect(page.getByTestId("pj-cl-row")).toHaveCount(1);
-    await expect(page.getByTestId("pj-cl-saved-empty")).toHaveCount(0);
+    await expect(page.getByTestId("pj-cl-saved-empty")).toBeHidden();
   });
 
   await test.step("audio cleanup and captions choices reach the render job; a missing denoise model offers its download", async () => {
@@ -267,6 +348,7 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     expect(id).toMatch(/^clip-\d+-\d+$/);
     // the preview copies were removed after the first export (the default retention): the clip can no longer be played
     await expect(row.getByTestId("pj-cl-row-play")).toBeDisabled();
+    await expect(row.getByTestId("pj-cl-cut-nomedia")).toBeVisible();
     await row.getByTestId("pj-cl-captions").selectOption("bold-box");
     const request = jobRequest();
     await row.getByTestId("pj-cl-render").click();
@@ -355,7 +437,7 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
 
   await test.step("the screen follows the language", async () => {
     await page.getByTestId("lang-pl").click();
-    await expect(page.getByTestId("pj-cl-suggest")).toHaveText("Zaproponuj klipy");
+    await expect(page.getByTestId("pj-cl-suggest")).toHaveText("Zaproponuj shorty");
     await expect(page.getByTestId("pj-pub-draft")).toHaveText("Przygotuj tytuł i opis");
     await expect(page.getByTestId("pj-ex-clean-note")).toContainText("domyślnie wyłączone");
   });

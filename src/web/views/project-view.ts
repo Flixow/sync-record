@@ -492,7 +492,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     pubSection.hidden = !available;
     if (!available) return;
     if (!clPanel) {
-      clPanel = clipsPanel(api, { run, play, stop: () => stg?.stopClip(), onPlaying: (listener) => stg?.onClip(listener) ?? (() => undefined) });
+      clPanel = clipsPanel(api, { run, play, stop: () => stg?.stopClip(), onPlaying: (listener) => stg?.onClip(listener) ?? (() => undefined), transcribe: prepare, languageField });
       setChildren(clHost, clPanel.el);
     }
     if (!pubPanel) {

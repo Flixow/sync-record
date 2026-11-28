@@ -19,7 +19,9 @@ const STATEMENTS = [
 const { words, endMs } = script(Array.from({ length: 100 }, (_, index): Line => ({ pid: index % 2 === 0 ? SPEAKERS.A : SPEAKERS.B, text: STATEMENTS[index % STATEMENTS.length] as string })));
 const durationMs = endMs + 3000;
 const sentences = splitSentences(words);
-const range = (from: number, to: number) => ({ startMs: (sentences[from] as { s: number }).s, endMs: (sentences[to] as { e: number }).e });
+const span = (from: number, to: number) => ({ startMs: (sentences[from] as { s: number }).s, endMs: (sentences[to] as { e: number }).e });
+/** The model's answer for one moment: a list with one segment. */
+const range = (from: number, to: number) => ({ segments: [span(from, to)] });
 
 interface Seen {
   url: string | undefined;
@@ -58,9 +60,9 @@ afterEach(async () => {
 });
 
 describe("agentClips", () => {
-  it("sends the transcript text and its timings with the key in x-api-key, and returns the validated reels", async () => {
-    const reels = [{ ...range(10, 17), title: "Why the migration finished overnight", hook: "Nobody expected it.", reason: "A complete story.", score: 9 }, { ...range(40, 47), title: "The slow part is the disk", hook: "It is not the network.", reason: "A clear claim.", score: 7 }];
-    const server = await mock(says("```json\n" + JSON.stringify({ reels }) + "\n```"));
+  it("sends the transcript text and its timings with the key in x-api-key, and returns the validated shorts", async () => {
+    const shorts = [{ ...range(10, 17), title: "Why the migration finished overnight", hook: "Nobody expected it.", reason: "A complete story.", score: 9 }, { ...range(40, 47), title: "The slow part is the disk", hook: "It is not the network.", reason: "A clear claim.", score: 7 }];
+    const server = await mock(says("```json\n" + JSON.stringify({ shorts }) + "\n```"));
     const result = await agentClips(llmAt(server.url), { words, durationMs, highlights: [{ tMs: (sentences[12] as { s: number }).s }], timeoutMs: 5000 });
     expect(result.failure).toBeNull();
     expect(result.compression).toBe("none");
@@ -83,6 +85,21 @@ describe("agentClips", () => {
     expect(JSON.stringify(result)).not.toContain(KEY);
   });
 
+  it("returns a compilation in the model's order, and a short with any bad segment is dropped whole", async () => {
+    const compilation = { title: "The night we moved the database", hook: "It finished in one night.", reason: "Opens on the payoff, then the story.", score: 9, segments: [span(40, 42), span(10, 12), span(70, 71)] };
+    const broken = { title: "One bad excerpt", score: 8, segments: [span(20, 22), { startMs: 5, endMs: 5 }] };
+    const server = await mock(says({ shorts: [compilation, broken, { ...range(55, 62), title: "A single moment", score: 6 }] }));
+    const result = await agentClips(llmAt(server.url), { words, durationMs });
+    expect(result.failure).toBeNull();
+    expect(result.clips.map((clip) => clip.title)).toEqual(["The night we moved the database", "A single moment"]);
+    const first = result.clips[0];
+    expect(first?.reasons).toEqual(["agent", "compilation"]);
+    expect(first?.segments).toHaveLength(3);
+    expect(first?.segments?.map((segment) => segment.s)).toEqual([span(40, 42).startMs, span(10, 12).startMs, span(70, 71).startMs]);
+    expect(result.clips[1]?.segments).toBeUndefined();
+    expect(server.seen).toHaveLength(1);
+  });
+
   it("uses the shorts timeout for the call, not the general one", async () => {
     const server = await mock(() => undefined);
     const started = performance.now();
@@ -97,10 +114,10 @@ describe("agentClips", () => {
       ["http_529", (response) => { response.statusCode = 529; response.end("{}"); }],
       ["not_json", says("I would pick the part about the cache.")],
       ["bad_shape", (response) => response.end(JSON.stringify({ content: [] }))],
-      ["bad_shape", says({ answer: "no reels here" })],
-      ["no_valid_reels", says({ reels: [] })],
-      ["no_valid_reels", says({ reels: [{ startMs: -50_000, endMs: -1, title: "x" }, { ...range(5, 12), title: "" }, { startMs: "1", endMs: "2", title: "x" }] })],
-      ["no_valid_reels", says({ reels: [{ startMs: range(5, 12).startMs, endMs: durationMs + 500_000, title: "Past the end" }] })],
+      ["bad_shape", says({ answer: "no shorts here" })],
+      ["no_valid_shorts", says({ shorts: [] })],
+      ["no_valid_shorts", says({ shorts: [{ segments: [{ startMs: -50_000, endMs: -1 }], title: "x" }, { ...range(5, 12), title: "" }, { segments: [{ startMs: "1", endMs: "2" }], title: "x" }] })],
+      ["no_valid_shorts", says({ shorts: [{ segments: [{ startMs: span(5, 12).startMs, endMs: durationMs + 500_000 }], title: "Past the end" }] })],
     ];
     for (const [code, answer] of cases) {
       const server = await mock(answer);
@@ -115,7 +132,7 @@ describe("agentClips", () => {
     const spy = vi.spyOn(globalThis, "fetch");
     expect((await agentClips(createLlmClient(null), { words, durationMs })).failure).toBe("disabled");
     expect((await agentClips(createLlmClient({ provider: "anthropic", apiKey: null, url: null }), { words, durationMs })).failure).toBe("disabled");
-    const server = await mock(says({ reels: [] }));
+    const server = await mock(says({ shorts: [] }));
     expect((await agentClips(llmAt(server.url), { words: [], durationMs: 60_000 })).failure).toBe("no_speech");
     expect(server.seen).toHaveLength(0);
     expect(spy).not.toHaveBeenCalled();
@@ -129,7 +146,7 @@ describe("agentClips", () => {
   it("works with any provider, since the prompt asks for JSON only", async () => {
     const server = await mock((response) => {
       response.setHeader("content-type", "application/json");
-      response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ reels: [{ ...range(10, 17), title: "Through a chat-completions server", score: 6 }] }) } }] }));
+      response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ shorts: [{ ...range(10, 17), title: "Through a chat-completions server", score: 6 }] }) } }] }));
     });
     const result = await agentClips(createLlmClient({ url: server.url, model: "local", timeoutMs: 2000 }), { words, durationMs });
     expect(result.clips.map((clip) => clip.title)).toEqual(["Through a chat-completions server"]);
