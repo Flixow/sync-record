@@ -114,13 +114,18 @@ describe.runIf(hasFfmpeg())("a microphone recorded about 45 dB under the other o
     expect(await peakNear(file, BARTEK_HZ)).toBeGreaterThan((await peakNear(file, ANNA_HZ)) - 6);
   }, 240_000);
 
-  it("is lifted for the speech engine too, which is given his chunks as loud as hers", async () => {
+  it("is lifted for the speech engine too (modestly: the engine copes with a quiet voice)", async () => {
     await api(server, "POST", url("/jobs"), { token, json: { kind: "transcribe", params: { lang: "en" } } });
     await server.app.post.idle();
     const project = await server.app.post.store.require(SID);
-    const [anna, bartek] = project.sources.filter((source) => source.kind === "audio").map((source) => Math.max(...(engine.peaks.get(source.id) ?? [Number.NEGATIVE_INFINITY])));
-    expect(bartek).toBeGreaterThan(-30); // unlifted he is at about -70
-    expect(bartek).toBeGreaterThan((anna ?? 0) - 10);
+    const dir = server.app.post.store.dir(SID);
+    const tracks = project.sources.filter((source) => source.kind === "audio");
+    const bartek = tracks[1];
+    if (!bartek?.audio) throw new Error("no track");
+    const fromEngine = Math.max(...(engine.peaks.get(bartek.id) ?? [Number.NEGATIVE_INFINITY]));
+    const raw = await peakOf(path.join(dir, bartek.audio.file));
+    expect(fromEngine - raw).toBeGreaterThan(15); // lifted by the engine's 20 dB
+    expect(fromEngine - raw).toBeLessThan(25); // and not by the 45 dB of the mix
   }, 240_000);
 
   it("a preview mix made before the lift is reported as stale and rebuilt by preparing the recordings again", async () => {

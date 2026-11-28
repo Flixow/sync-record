@@ -33,3 +33,13 @@ export async function microphoneLevels(project: ProjectFile, dir: string): Promi
 
 /** The ffmpeg filter that lifts a track by `boost` dB (floating point, so a large boost does not wrap). */
 export const boostFilter = (boost: number): string => `volume=${boost}dB:precision=float`;
+
+/** The most a track is lifted for the speech engine (dB): the engine copes with a quiet voice, so the lift only has to bring it into its comfortable range. */
+export const ASR_MAX_LIFT_DB = 20;
+
+/**
+ * The lift of a quiet microphone for the speech engine: at most `ASR_MAX_LIFT_DB`, in floating point, then a limiter so a loud burst in a
+ * quiet track (a cough, a knock) is not hard-clipped when it is written as 16 bit. The limiter reads 5 ms ahead and delays the audio by as
+ * much, which the trim takes back: times in the PCM stay times on the track.
+ */
+export const asrLiftFilter = (boost: number): string => `volume=${Math.min(boost, ASR_MAX_LIFT_DB)}dB:precision=float,alimiter=limit=0.95:level=disabled:attack=5,atrim=start=0.005,asetpts=PTS-STARTPTS`;

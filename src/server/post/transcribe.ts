@@ -3,11 +3,11 @@ import path from "node:path";
 import { EMPTY_TRANSCRIPT, type JobRecord, type ProjectSource } from "../../shared/project.js";
 import { TRANSCRIPT_SCHEMA_VERSION, dedupeBleed, wordKey, type TranscriptFile, type TranscriptWord } from "../../shared/transcript.js";
 import { dropNoiseSegments, referenceDb } from "../../shared/mic-balance.js";
-import { DEFAULT_VAD, chunkTimeToTrack, detectSpeech, packChunks, type Chunk } from "../../shared/vad.js";
+import { DEFAULT_VAD, chunkSpanToTrack, detectSpeech, packChunks, type Chunk } from "../../shared/vad.js";
 import type { Config } from "../config.js";
 import { ASR_SAMPLE_RATE, writeWav, type AsrEngine } from "./asr.js";
 import { ffmpeg } from "./exec.js";
-import { boostFilter, microphoneLevels } from "./mic-levels.js";
+import { asrLiftFilter, microphoneLevels } from "./mic-levels.js";
 import type { JobContext } from "./jobs.js";
 import { writeJson, type ProjectStore } from "./projects.js";
 
@@ -25,8 +25,8 @@ const BYTES_PER_MS = (ASR_SAMPLE_RATE / 1000) * 2;
 
 const LANG = /^(auto|[a-z]{2,3})$/;
 
-/** The same lift the mix gets, so the engine hears a quiet microphone at the level the voice detection saw it. */
-const liftArgs = (boost: number): string[] => (boost > 0 ? ["-af", boostFilter(boost)] : []);
+/** A quiet microphone is lifted for the engine too (modestly and without clipping: see `asrLiftFilter`). */
+const liftArgs = (boost: number): string[] => (boost > 0 ? ["-af", asrLiftFilter(boost)] : []);
 
 /** Cuts the packed chunk (speech parts separated by silence) out of a raw PCM file. */
 async function chunkPcm(handle: Awaited<ReturnType<typeof open>>, chunk: Chunk, pad: number): Promise<Buffer> {
@@ -112,8 +112,9 @@ export function transcribeHandler(deps: TranscribeDeps) {
               if (!chunk) continue;
               for (const word of result) {
                 if (wordKey(word.w) === "") continue;
-                const start = chunkTimeToTrack(chunk, word.s * 1000);
-                const end = Math.max(start + 20, chunkTimeToTrack(chunk, word.e * 1000));
+                const span = chunkSpanToTrack(chunk, word.s * 1000, word.e * 1000);
+                const start = span.startMs;
+                const end = Math.max(start + 20, span.endMs);
                 words.push({ t: word.w, s: Math.round(start), e: Math.round(end), src: source.id, pid: source.participantId });
               }
             }
