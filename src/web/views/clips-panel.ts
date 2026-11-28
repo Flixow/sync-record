@@ -146,7 +146,10 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
 
   function paintCut(host: HTMLElement): void {
     const clipId = host.dataset.clip ?? "";
-    const job = cutJob(state?.jobs ?? [], clipId);
+    // a rough cut made before the editing copies were last rebuilt may have been deleted with them: it is not shown, and can be made again
+    const rebuilt = state?.project.conform.atMs ?? 0;
+    const found = cutJob(state?.jobs ?? [], clipId);
+    const job = found && found.createdAtMs >= rebuilt ? found : undefined;
     const signature = cutSignature(job);
     if (host.dataset.signature === signature) return;
     host.dataset.signature = signature;
