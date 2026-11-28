@@ -3,8 +3,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { chaptersForYoutube, formatChapters, topKeywords, validateChapters, wordsThroughEdl, type Chapter } from "../../shared/chapters.js";
 import { adjustRange, DEFAULT_CLIP_LIMIT, suggestClips, type ClipProject } from "../../shared/clips.js";
+import { isRemoved } from "../../shared/edl.js";
 import { presetById } from "../../shared/presets.js";
 import type { ProjectFile } from "../../shared/project.js";
+import { parseSegments, segmentsBounds } from "../../shared/segments.js";
 import { SHORTS_DEFAULT_COUNT } from "../../shared/shorts.js";
 import { draftTitleAndDescription, type ThumbnailKind } from "../../shared/publish.js";
 import { fallbackHooks, mergeHooks } from "../../shared/thumb-hooks.js";
@@ -85,12 +87,25 @@ function parseClips(value: unknown, sid: string, durationMs: number): ClipProjec
     const id = v.id(o.id, "clips");
     if (seen.has(id)) throw new HttpError(400, "invalid_field", { field: "clips" });
     seen.add(id);
+    const preset = v.str(o.preset, "clips", 64);
+    if (!presetById(preset)) throw new HttpError(400, "invalid_field", { field: "clips" });
+    const hook = o.hook === undefined ? null : v.str(o.hook, "clips", 120);
+    // a compilation names its excerpts in playing order; the clip's own start and end are then where it lies in the recording
+    if (o.segments !== undefined) {
+      let segments;
+      try {
+        segments = parseSegments(o.segments, durationMs);
+      } catch {
+        throw new HttpError(400, "invalid_field", { field: "clips" });
+      }
+      if (segments.length < 2) throw new HttpError(400, "invalid_field", { field: "clips" });
+      const bounds = segmentsBounds(segments);
+      return { id, parentSid: sid, s: bounds.s, e: bounds.e, preset, name: v.str(o.name, "clips", 120), ...(hook ? { hook } : {}), segments };
+    }
     const s = Math.round(v.num(o.s, "clips"));
     const e = Math.round(v.num(o.e, "clips"));
     if (s < 0 || e <= s || e > durationMs) throw new HttpError(400, "invalid_field", { field: "clips" });
-    const preset = v.str(o.preset, "clips", 64);
-    if (!presetById(preset)) throw new HttpError(400, "invalid_field", { field: "clips" });
-    return { id, parentSid: sid, s, e, preset, name: v.str(o.name, "clips", 120) };
+    return { id, parentSid: sid, s, e, preset, name: v.str(o.name, "clips", 120), ...(hook ? { hook } : {}) };
   });
 }
 
@@ -119,10 +134,12 @@ export async function handlePublishRoutes(post: PostProduction, sid: string, res
     const transcript = await transcriptOf(post, sid);
     const limit = body.limit === undefined ? DEFAULT_CLIP_LIMIT : Math.min(50, v.nonNegativeInt(body.limit, "limit"));
     const highlights = project.highlights.map((h) => ({ tMs: h.atMs }));
-    // the language model cuts the clips (one request, transcript text only): it is used whenever the host configured one, unless the request says `llm: false`; the rules answer when it does not
+    // the language model assembles the shorts (one request, transcript text only): it is used whenever the host configured one, unless the request says `llm: false`; the rules answer when it does not
     const llm = createLlmClient(body.llm !== false ? post.config.post.llm : null);
+    // the model is shown, and may pick from, what the episode edit keeps: words inside a removed range stay out of its sight
+    const edl = llm.enabled ? await readEdl(dir) : null;
     const agent = llm.enabled
-      ? await agentClips(llm, { words: transcript.words, highlights, durationMs: project.durationMs, count: body.count === undefined ? SHORTS_DEFAULT_COUNT : v.nonNegativeInt(body.count, "count"), timeoutMs: post.config.post.llm?.shortsTimeoutMs ?? DEFAULT_SHORTS_TIMEOUT_MS })
+      ? await agentClips(llm, { words: edl ? transcript.words.filter((word) => !isRemoved(edl, (word.s + word.e) / 2)) : transcript.words, highlights, durationMs: project.durationMs, count: body.count === undefined ? SHORTS_DEFAULT_COUNT : v.nonNegativeInt(body.count, "count"), timeoutMs: post.config.post.llm?.shortsTimeoutMs ?? DEFAULT_SHORTS_TIMEOUT_MS })
       : null;
     // no usable answer from the model: the rules cut the clips, as they always did, and the reason is in `llmFailure`
     const llmUsed = agent !== null && agent.failure === null;

@@ -5,6 +5,7 @@ import { captionFilter, captionSidecars, captionStyleById, layoutCaptions, toAss
 import { complement, keptRanges, normalize, type Edl, type Range } from "../../shared/edl.js";
 import type { Background } from "../../shared/layout.js";
 import { remapScenes, type Scene } from "../../shared/scenes.js";
+import { parseSegments, scenesOnSegments, segmentsAfterEdl, snapSegments, wordsOnSegments } from "../../shared/segments.js";
 import { gopFrames, presetAspect, presetById, type AudioPreset, type Preset, type VideoPreset } from "../../shared/presets.js";
 import type { JobRecord, ProjectFile, ProjectSource } from "../../shared/project.js";
 import { frameMs } from "../../shared/project.js";
@@ -142,7 +143,7 @@ function audioEncodeArgs(preset: AudioPreset): string[] {
  * Scenes of the program on the output timeline. A render that names one source shows only that picture; otherwise the
  * saved scene plan decides (automatic active-speaker switching plus the manual overrides).
  */
-export async function programScenes(project: ProjectFile, dir: string, kept: Range[], wanted: unknown): Promise<Scene[]> {
+export async function programScenes(project: ProjectFile, dir: string, kept: Range[], wanted: unknown, ordered = false): Promise<Scene[]> {
   let scenes: Scene[];
   if (typeof wanted === "string") {
     if (!layoutSources(project).some((source) => source.id === wanted)) throw new Error("that source has no video");
@@ -151,7 +152,8 @@ export async function programScenes(project: ProjectFile, dir: string, kept: Ran
     scenes = await resolveScenes(project, dir, (await readScenes(dir)).plan);
   }
   if (scenes.length === 0) throw new Error("this project has no video: pick an audio preset");
-  return remapScenes(scenes, { removed: complement(kept, 0, project.durationMs) });
+  // a short of several excerpts plays them in its own order: the scenes follow the excerpts, not the cuts of the episode
+  return ordered ? scenesOnSegments(scenes, kept) : remapScenes(scenes, { removed: complement(kept, 0, project.durationMs) });
 }
 
 /**
@@ -169,10 +171,11 @@ export function renderHandler(deps: RenderDeps) {
     if (audioSources.length === 0) throw new Error("no conformed audio: run the conform job first");
     const edl: Edl & { rev: number } = await readEdl(dir);
     const fps = preset.kind === "video" ? preset.fps : 30;
-    // A clip renders only its range of the (cut) recording.
-    const range = parseRenderRange(job.params.range, project.durationMs);
+    // A clip renders only its range of the (cut) recording; a short of several excerpts renders them in its own order, with the cuts of the episode taken out of each.
+    const segments = job.params.segments === undefined ? null : parseSegments(job.params.segments, project.durationMs);
+    const range = segments ? null : parseRenderRange(job.params.range, project.durationMs);
     const effective: Edl = range ? { removed: normalize([...edl.removed, { s: 0, e: range.s }, { s: range.e, e: project.durationMs }], project.durationMs) } : edl;
-    const kept = snapRanges(keptRanges(effective, project.durationMs), fps);
+    const kept = segments ? snapSegments(segmentsAfterEdl(segments, edl), fps) : snapRanges(keptRanges(effective, project.durationMs), fps);
     if (kept.length === 0) throw new Error("everything is removed");
     const keptMs = kept.reduce((sum, range) => sum + (range.e - range.s), 0);
     const target: Loudness = {
@@ -224,9 +227,11 @@ export function renderHandler(deps: RenderDeps) {
     let args: string[];
     let videoLabel: string;
     const cleanup: string[] = [];
-    const removed = complement(kept, 0, project.durationMs);
+    // the words of the program: those of the kept ranges moved to where they play
+    const removed = segments ? [] : complement(kept, 0, project.durationMs);
+    const programWords = (all: TranscriptFile["words"]): TranscriptFile["words"] => (segments ? wordsOnSegments(all, kept) : all);
     if (preset.kind === "video") {
-      const scenes = await programScenes(project, dir, kept, job.params.source);
+      const scenes = await programScenes(project, dir, kept, job.params.source, segments !== null);
       const used = new Set(scenes.flatMap((scene) => scene.sources));
       const videoInputs: { source: ProjectSource; input: number }[] = [];
       for (const source of project.sources.filter((item) => item.hasVideo && used.has(item.id))) {
@@ -246,7 +251,7 @@ export function renderHandler(deps: RenderDeps) {
         if (!style) throw new Error(`unknown caption style ${styleId}`);
         const transcript = await readTranscript(dir);
         const canvas = { width: preset.width, height: preset.height };
-        const events = layoutCaptions(transcript.words, canvas, style, { removed });
+        const events = layoutCaptions(programWords(transcript.words), canvas, style, { removed });
         const ass = path.join(dir, "tmp", `${job.id}-captions.ass`);
         await writeFile(ass, toAss(events, canvas, style));
         graph += `;\n${videoLabel}${captionFilter(ass, FONTS_DIR)}[vcap]`;
@@ -277,7 +282,7 @@ export function renderHandler(deps: RenderDeps) {
     if (job.params.captions !== undefined && job.params.captions !== false && preset.kind === "video" && job.params.sidecars !== false) {
       const transcript = await readTranscript(dir);
       const names = new Map(transcript.speakers.map((speaker) => [speaker.pid, speaker.name]));
-      const sidecars = captionSidecars(transcript.words, { removed, speakers: true, nameOf: (pid) => names.get(pid) ?? pid });
+      const sidecars = captionSidecars(programWords(transcript.words), { removed, speakers: true, nameOf: (pid) => names.get(pid) ?? pid });
       await writeFile(path.join(outDir, `export-${preset.id}${clipTag}.srt`), sidecars.srt);
       await writeFile(path.join(outDir, `export-${preset.id}${clipTag}.vtt`), sidecars.vtt);
     }

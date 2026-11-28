@@ -3,8 +3,9 @@
 // is configured or the shorts agent fails (src/shared/shorts.ts, src/server/post/shorts-agent.ts, which lets a model cut the
 // clips and validates what it says). Every clip starts on the first word of a sentence and ends on the last word of one.
 
-import { keepOnly, type Edl } from "./edl.js";
+import { keepOnly, type Edl, type Range } from "./edl.js";
 import { isBackchannel, ABBREVIATION_SOFT, ABBREVIATION_TITLES, capitalize, detectLanguage, joinWords, startsWithConnective, trimTo, type Lang } from "./lexicon.js";
+import { segmentsBounds, segmentsId, segmentsLengthMs } from "./segments.js";
 import { meanLevelDb, sentenceEnd, wordKey, type TranscriptWord } from "./transcript.js";
 
 export const DEFAULT_MIN_CLIP_MS = 20_000;
@@ -174,8 +175,16 @@ export function clipWords(words: TranscriptWord[], clip: { s: number; e: number 
   return normalizeWords(words).filter((word) => word.s >= clip.s && word.s < clip.e);
 }
 
-/** The text of a clip, one line per speaker turn ("Anna: …"); `nameOf` turns a participant id into a name. */
-export function clipText(words: TranscriptWord[], clip: { s: number; e: number }, nameOf: (pid: string) => string = (pid) => pid): string {
+/** The excerpts a clip plays, in order: its `segments`, or the one stretch from `s` to `e`. */
+export function clipSegments(clip: { s: number; e: number; segments?: Range[] }): Range[] {
+  return clip.segments !== undefined && clip.segments.length > 0 ? clip.segments : [{ s: clip.s, e: clip.e }];
+}
+
+/** How long a clip plays, in ms: the sum of its excerpts. */
+export const clipLengthMs = (clip: { s: number; e: number; segments?: Range[] }): number => segmentsLengthMs(clipSegments(clip));
+
+/** The text of one stretch, one line per speaker turn ("Anna: …"); `nameOf` turns a participant id into a name. */
+export function segmentText(words: TranscriptWord[], range: Range, nameOf: (pid: string) => string = (pid) => pid): string {
   const lines: string[] = [];
   let turn: TranscriptWord[] = [];
   const flush = (): void => {
@@ -183,12 +192,19 @@ export function clipText(words: TranscriptWord[], clip: { s: number; e: number }
     if (first) lines.push(`${nameOf(first.pid)}: ${joinWords(turn)}`);
     turn = [];
   };
-  for (const word of clipWords(words, clip)) {
+  for (const word of clipWords(words, range)) {
     if (turn.length > 0 && (turn[0] as TranscriptWord).pid !== word.pid) flush();
     turn.push(word);
   }
   flush();
   return lines.join("\n");
+}
+
+/** The text of a clip in playing order; the excerpts of a compilation are told apart by a line with an ellipsis. */
+export function clipText(words: TranscriptWord[], clip: { s: number; e: number; segments?: Range[] }, nameOf: (pid: string) => string = (pid) => pid): string {
+  return clipSegments(clip)
+    .map((segment) => segmentText(words, segment, nameOf))
+    .join("\n…\n");
 }
 
 // ---- reasons ------------------------------------------------------------------------------------------------------------
@@ -204,6 +220,7 @@ export const REASON_TEXT: Record<string, { en: string; pl: string }> = {
   "complete-thought": { en: "Starts and ends on a complete thought.", pl: "Zaczyna się i kończy pełną myślą." },
   "good-length": { en: "A good length for a short clip.", pl: "Dobra długość na krótki klip." },
   agent: { en: "Cut by the language model: a strong opening and a story that stands on its own.", pl: "Wycięte przez model językowy: mocne otwarcie i zamknięta historia." },
+  compilation: { en: "A compilation: excerpts from several places of the episode, played in the order that works best.", pl: "Kompilacja: fragmenty z różnych miejsc odcinka, w kolejności, która działa najlepiej." },
 };
 
 export interface ClipSuggestion {
@@ -225,6 +242,11 @@ export interface ClipSuggestion {
   hook?: string;
   /** One sentence from the model on why this stretch works as a short (agent clips only), at most 200 characters. */
   why?: string;
+  /**
+   * The excerpts the short plays, in playing order (a compilation; at least two, not necessarily in the order of the recording).
+   * Absent: the short is the one stretch from `s` to `e`. When present, `s` and `e` are the earliest start and the latest end.
+   */
+  segments?: Range[];
 }
 
 /** A clip as its own project: it has an EDL of its own (keep only the clip range) and is exported on its own. */
@@ -236,9 +258,13 @@ export interface ClipProject {
   e: number;
   preset: string;
   name: string;
+  /** The opening line of the short, in the model's words, when it wrote one. */
+  hook?: string;
+  /** The excerpts of a compilation in playing order, as `ClipSuggestion.segments`; absent for one stretch. */
+  segments?: Range[];
 }
 
-/** The EDL of a clip: everything outside the clip range is removed. */
+/** The EDL of a clip: everything outside the clip range is removed. Only for a clip of one stretch: a compilation plays out of order and is rendered from its `segments`. */
 export function clipToEdl(clip: { s: number; e: number }, durationMs: number): Edl {
   return keepOnly([{ s: clip.s, e: clip.e }], durationMs);
 }
@@ -595,12 +621,25 @@ export function wordStep(range: { s: number; e: number }, words: TranscriptWord[
   return edge === "s" ? { sMs: to } : { eMs: to };
 }
 
-/** A suggestion with new in and out points (see adjustRange); its title (unless the model wrote it) and speakers follow the new range, its score and reasons stay. */
-export function adjustClip(clip: ClipSuggestion, words: TranscriptWord[], change: { sMs?: number; eMs?: number }): ClipSuggestion {
-  const range = adjustRange(clip, words, change);
-  const sentences = splitSentences(words).filter((sentence) => sentence.s >= range.s && sentence.e <= range.e);
+/**
+ * A suggestion with new in and out points (see adjustRange) for one of its excerpts (the first by default); its title (unless the
+ * model wrote it) and speakers follow the new range, its score and reasons stay. A move that would make the excerpt overlap another
+ * excerpt of the same short changes nothing.
+ */
+export function adjustClip(clip: ClipSuggestion, words: TranscriptWord[], change: { sMs?: number; eMs?: number }, segmentIndex = 0): ClipSuggestion {
+  const parts = clipSegments(clip);
+  const current = parts[segmentIndex];
+  if (!current) return clip;
+  const range = adjustRange(current, words, change);
+  if (parts.some((other, index) => index !== segmentIndex && Math.min(other.e, range.e) > Math.max(other.s, range.s))) return clip;
+  const segments = parts.map((part, index) => (index === segmentIndex ? range : part));
+  const sentences = splitSentences(words).filter((sentence) => segments.some((part) => sentence.s >= part.s && sentence.e <= part.e));
   const lang = detectLanguage(words);
-  const title = clip.source === "agent" ? clip.title : sentences.length > 0 ? titleOf(sentences, lang) : trimTo(capitalize(joinWords(clipWords(words, range))), TITLE_MAX_CHARS);
-  const speakers = sentences.length > 0 ? speakersOf(sentences) : [...new Set(clipWords(words, range).map((word) => word.pid))];
-  return { ...clip, id: `clip-${range.s}-${range.e}`, s: range.s, e: range.e, title, speakers };
+  const title = clip.source === "agent" || segments.length > 1 ? clip.title : sentences.length > 0 ? titleOf(sentences, lang) : trimTo(capitalize(joinWords(clipWords(words, range))), TITLE_MAX_CHARS);
+  const speakers = sentences.length > 0 ? speakersOf(sentences) : [...new Set(segments.flatMap((part) => clipWords(words, part)).map((word) => word.pid))];
+  const bounds = segmentsBounds(segments);
+  const next: ClipSuggestion = { ...clip, id: segmentsId(segments), s: bounds.s, e: bounds.e, title, speakers };
+  if (segments.length > 1) next.segments = segments;
+  else delete next.segments;
+  return next;
 }

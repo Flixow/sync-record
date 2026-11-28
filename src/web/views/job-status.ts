@@ -8,6 +8,7 @@ const STAGE_KEYS: Record<string, MessageKey> = {
   frame: "pj.stage.frame",
   loudness: "pj.ex.stage.loudness",
   encode: "pj.ex.stage.encode",
+  cut: "pj.cl.stage.cut",
   "resumed after a restart": "pj.stage.resumed",
   "paused for shutdown": "pj.stage.paused",
 };

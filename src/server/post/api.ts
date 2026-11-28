@@ -17,6 +17,7 @@ import { ensureRnnoiseModel } from "./audio-clean.js";
 import { handlePublishRoutes } from "./api-publish.js";
 import { listExports, removeExport } from "./exports.js";
 import { presetById } from "../../shared/presets.js";
+import { parseSegments } from "../../shared/segments.js";
 import { parseRanges, readEdl, saveEdl } from "./edl-store.js";
 import { detectSilences, DEFAULT_SILENCE } from "../../shared/silence.js";
 import { HttpError } from "../errors.js";
@@ -43,7 +44,7 @@ export interface Http {
 }
 
 /** Job kinds a client may queue, with the validation of their parameters. */
-const JOB_KINDS = new Set(["conform", "transcribe", "cut-preview", "render", "thumbnail"]);
+const JOB_KINDS = new Set(["conform", "transcribe", "cut-preview", "render", "thumbnail", "short-preview"]);
 
 /**
  * Serves a file from a project directory with byte ranges (a browser needs them to seek a video).
@@ -122,6 +123,16 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
         if (params.kind !== undefined && params.kind !== "video" && params.kind !== "short") throw new HttpError(400, "invalid_field", { field: "kind" });
         if (params.text !== undefined && typeof params.text !== "string") throw new HttpError(400, "invalid_field", { field: "text" });
       }
+      if (kind === "short-preview") {
+        // the rough cut of a short: the clip id names the file, the segments are what it plays, in this order
+        const project = await post.store.require(sid);
+        if (typeof params.clip !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(params.clip)) throw new HttpError(400, "invalid_field", { field: "clip" });
+        try {
+          parseSegments(params.segments, project.durationMs);
+        } catch {
+          throw new HttpError(400, "invalid_field", { field: "segments" });
+        }
+      }
       if (kind === "render") {
         if (!presetById(String(params.preset))) throw new HttpError(400, "invalid_field", { field: "preset" });
         if (params.captions !== undefined && params.captions !== false) {
@@ -132,6 +143,15 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
           const c = params.clean as Record<string, unknown>;
           if (typeof c !== "object" || (c.bleedGateDb !== undefined && !(typeof c.bleedGateDb === "number" && c.bleedGateDb >= -90 && c.bleedGateDb < 0))) throw new HttpError(400, "invalid_field", { field: "clean" });
           if (c.denoise === true && !(await stat(path.join(post.config.post.modelsDir, "rnnoise", "bd.rnnn")).then(() => true, () => false))) throw new HttpError(409, "denoise_model_missing");
+        }
+        if (params.segments !== undefined) {
+          // a short of several excerpts: they play in this order and replace `range`
+          if (params.range !== undefined) throw new HttpError(400, "invalid_field", { field: "segments" });
+          try {
+            parseSegments(params.segments, (await post.store.require(sid)).durationMs);
+          } catch {
+            throw new HttpError(400, "invalid_field", { field: "segments" });
+          }
         }
         if (params.range !== undefined) {
           const r = params.range as Record<string, unknown> | null;
