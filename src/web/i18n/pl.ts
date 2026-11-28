@@ -343,7 +343,7 @@ export const pl: Record<MessageKey, string> = {
   "nle.preview": "Podgląd",
   "nle.inspector": "Panel ustawień",
   "nle.timeline": "Oś czasu",
-  "pj.mixStale": "Dźwięk w odtwarzaczu został zmiksowany, zanim podbiliśmy ciche mikrofony, więc jeden głos może być za cichy albo go nie słychać. Odbudowanie trwa chwilę i nie zmienia Twojego montażu.",
+  "pj.mixStale": "Dźwięk w odtwarzaczu został zmiksowany, zanim podbiliśmy ciche mikrofony, więc jeden głos może być za cichy albo go nie słychać. Odbudowanie trwa chwilę, a Twoje cięcia zostają.",
   "pj.mixStale.rebuild": "Odbuduj dźwięk",
   "tl.lanes": "Ścieżki osi czasu",
   "tl.lane.picture": "Obraz",

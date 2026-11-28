@@ -319,7 +319,13 @@ export async function mixIsStale(project: ProjectFile, dir: string): Promise<boo
   if (project.conform.status !== "done" || project.mixProxy === null) return false;
   if (!project.sources.some((source) => source.audio !== null)) return false;
   const { boosts } = await microphoneLevels(project, dir);
-  return (await readFile(path.join(dir, MIX_SIGNATURE_FILE), "utf8").catch(() => null)) !== mixSignature(project, boosts);
+  const recorded = await readFile(path.join(dir, MIX_SIGNATURE_FILE), "utf8").catch(() => null);
+  if (recorded === mixSignature(project, boosts)) return false;
+  // nothing is lifted, and the mix is made from these very files or has no record at all (an older version recorded no boosts): it is what a new one would be
+  const files = (text: string): string => text.split("\n").map((line) => line.split(" ")[0]).sort().join("\n");
+  const unlifted = [...boosts.values()].every((boost) => boost === 0);
+  const current = files(mixSignature(project, boosts));
+  return !(unlifted && (recorded === null || files(recorded) === current));
 }
 
 /** One mixed audio file for the browser player. Returns the duration check, or null when no source has audio. */

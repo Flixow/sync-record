@@ -125,6 +125,14 @@ test("the preview and the timeline are on screen together, the timeline docked u
       });
     }
 
+    await test.step("a window too low for the editor keeps the plain flow, with the timeline across the whole width", async () => {
+      await page.setViewportSize({ width: 1280, height: 600 });
+      await page.waitForTimeout(300);
+      const dock = await box(page, "pj-tl-section");
+      expect(dock.width).toBeGreaterThan(1280 * 0.8);
+      expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(600);
+    });
+
     await test.step("another step is an ordinary page again", async () => {
       await openStep(page, "shorts");
       await expect(page.getByTestId("pj-tl-section")).toBeHidden();

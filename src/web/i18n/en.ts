@@ -343,7 +343,7 @@ export const en = {
   "nle.preview": "Preview",
   "nle.inspector": "Inspector",
   "nle.timeline": "Timeline",
-  "pj.mixStale": "The sound in the player was mixed before the quiet microphones were lifted, so one voice may be too quiet or missing. Rebuilding takes a moment and changes nothing in your edit.",
+  "pj.mixStale": "The sound in the player was mixed before the quiet microphones were lifted, so one voice may be too quiet or missing. Rebuilding takes a moment and keeps your cuts.",
   "pj.mixStale.rebuild": "Rebuild the sound",
   "tl.lanes": "Lanes of the timeline",
   "tl.lane.picture": "Picture",

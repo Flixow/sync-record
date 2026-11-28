@@ -452,7 +452,7 @@ canvas.timeline { display: block; width: 100%; height: 76px; border: 1px solid v
 /* The episode step as an editor (a window of at least 1000 x 600 px): the transcript, the player and the inspector side by side on top,
    the timeline docked under them across the whole width, and the page itself does not scroll. Every part keeps its own scroll.
    Below that size the page is the plain flow above, with the timeline under the player and the step. */
-@media (min-width: 1000px) and (min-height: 600px) {
+@media (min-width: 1000px) and (min-height: 660px) {
   .shell-nle { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
   .shell-nle .topbar { position: static; width: calc(100% - 1.5rem); margin-top: 0.5rem; flex: none; }
   .shell-nle .page { flex: 1 1 auto; min-height: 0; max-width: none; width: 100%; box-sizing: border-box; padding: 0.5rem 0.75rem 0.75rem; display: flex; flex-direction: column; }
@@ -461,10 +461,12 @@ canvas.timeline { display: block; width: 100%; height: 76px; border: 1px solid v
   .shell-nle .card.ws-steps { position: static; margin-bottom: 0.5rem; flex: none; }
   .shell-nle .ws { flex: 1 1 auto; min-height: 0; gap: 0.5rem; align-items: stretch; --dock-h: clamp(15rem, 42vh, 30rem); grid-template-columns: minmax(15rem, 0.9fr) minmax(0, 2.2fr) minmax(18rem, 1.1fr); grid-template-rows: minmax(0, 1fr) auto; }
   .shell-nle .ws-main { display: contents; }
-  .shell-nle .ws-main > .card, .shell-nle .ws > .card { margin-bottom: 0; min-height: 0; overflow: hidden; padding: 0.6rem 0.75rem; box-sizing: border-box; }
+  .shell-nle .ws-main > .card, .shell-nle .ws > .card { margin-bottom: 0; min-height: 0; overflow: auto; padding: 0.6rem 0.75rem; box-sizing: border-box; }
   .shell-nle .ws-transcript { grid-column: 1; grid-row: 1; position: static; display: flex; flex-direction: column; --tr-height: none; }
   .shell-nle .ws-transcript > div { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
   .shell-nle .ws-transcript .tr-column { flex: 1 1 auto; min-height: 0; max-height: none; }
+  /* the words need the room: the how-to line of the column shows in the plain flow only */
+  .shell-nle .ws-transcript .tr-column > p.hint { display: none; }
   .shell-nle .ws-stage { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; --lay-max-height: 100cqh; }
   .shell-nle .ws-stage > div, .shell-nle .ws-stage [data-testid="pj-stage"] { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 0.35rem; }
   .shell-nle .ws-stage [data-testid="pj-stage"] > div:first-child { flex: 1 1 0; min-height: 5rem; container-type: size; display: flex; flex-direction: column; align-items: center; justify-content: center; }
@@ -485,6 +487,9 @@ canvas.timeline { display: block; width: 100%; height: 76px; border: 1px solid v
   .shell-nle .ws-dock { grid-column: 1 / -1; grid-row: 2; max-height: var(--dock-h); overflow: auto; overscroll-behavior: contain; padding: 0.5rem 0.75rem; }
   .shell-nle .ws-dock .etl { gap: 0.35rem; }
 }
+
+/* the timeline dock spans both columns of the two-column grid (windows that are wide but too low for the editor) */
+@media (min-width: 1000px) { .ws-dock { grid-column: 1 / -1; } }
 
 /* the content of a step */
 .ws-panel { min-width: 0; }

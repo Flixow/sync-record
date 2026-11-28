@@ -39,4 +39,18 @@ describe("mic balance", () => {
     const kept = dropNoiseSegments(segments, lifted, referenceDb(lifted) as number);
     expect(kept.map((segment) => Math.round(segment.startMs / 1000))).toEqual([8, 20]);
   });
+
+  it("keeps a soft word of a lifted microphone that rises and falls, even when it is as quiet as the noise", () => {
+    const raw = track([[8, 14]], -58, -88);
+    // a quiet stretch of speech: syllables 12 dB under his loud end, 100 ms each, with 100 ms of near silence between them
+    for (let frame = 25 * 50; frame < 25 * 50 + 100; frame += 10) {
+      raw.fill(-70, frame, frame + 5);
+      raw.fill(-80, frame + 5, frame + 10);
+    }
+    const [, boost] = boostsDb([daniel, raw]);
+    const lifted = boostLevels(raw, boost as number);
+    const segments = detectSpeech(lifted);
+    const kept = dropNoiseSegments(segments, lifted, referenceDb(lifted) as number);
+    expect(kept.map((segment) => Math.round(segment.startMs / 1000))).toContain(25);
+  });
 });

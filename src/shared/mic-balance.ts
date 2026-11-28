@@ -51,15 +51,23 @@ export function boostLevels(levels: Int8Array, boost: number): Int8Array {
  */
 export const NOISE_GUARD_DB = 10;
 
+/** ...and its loud and quiet frames (90th and 10th percentile) are less than this far (dB) apart: noise is flat, speech rises and falls with the syllables. */
+export const NOISE_FLAT_DB = 6;
+
 /**
- * Drops the segments of a lifted track that are noise, not speech: a segment whose loud part (90th percentile of its frames)
- * stays more than `NOISE_GUARD_DB` under the loud end of the track (`reference`, from `referenceDb`) is never sent to the speech
- * engine, which would write words for it. `levels` is the lifted level track the segments were found in.
+ * Drops the segments of a lifted track that are noise, not speech: a segment that is both quiet (its loud part, the 90th percentile of its
+ * frames, stays more than `NOISE_GUARD_DB` under the loud end of the track, `reference` from `referenceDb`) and flat (see `NOISE_FLAT_DB`)
+ * is never sent to the speech engine, which would write words for it. A quiet segment that rises and falls is kept: it is a soft word,
+ * not noise. `levels` is the lifted level track the segments were found in.
  */
 export function dropNoiseSegments(segments: Segment[], levels: Int8Array, reference: number): Segment[] {
   return segments.filter((segment) => {
-    const from = Math.max(0, Math.floor(segment.startMs / LEVEL_FRAME_MS));
-    const to = Math.min(levels.length, Math.ceil(segment.endMs / LEVEL_FRAME_MS));
-    return to > from && noiseFloorDb(levels.subarray(from, to), 90) >= reference - NOISE_GUARD_DB;
+    // the segment is padded on both sides by the voice detection: the padding is the floor, not part of what is judged
+    const from = Math.max(0, Math.ceil((segment.startMs + DEFAULT_VAD.padMs) / LEVEL_FRAME_MS));
+    const to = Math.min(levels.length, Math.floor((segment.endMs - DEFAULT_VAD.padMs) / LEVEL_FRAME_MS));
+    if (to <= from) return false;
+    const frames = levels.subarray(from, to);
+    const loud = noiseFloorDb(frames, 90);
+    return loud >= reference - NOISE_GUARD_DB || loud - noiseFloorDb(frames, 10) >= NOISE_FLAT_DB;
   });
 }

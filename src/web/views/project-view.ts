@@ -227,6 +227,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
   const tlHost = h("div");
   const tlDock = h("section", { class: "card ws-dock", hidden: true, "aria-label": t("nle.timeline"), "data-testid": "pj-tl-section" }, tlHost);
   const tlInspectHost = h("div");
+  const tlHelpHost = h("div");
   /** There is a timeline to show (the project has sound); the dock is only shown with the episode step. */
   let timelineReady = false;
   const layHost = h("div");
@@ -263,6 +264,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     filesHost,
     laySection,
     exSection,
+    tlHelpHost,
   );
   // step 3 and 4
   const clHost = h("div");
@@ -339,6 +341,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     setChildren(layHost);
     setChildren(tlHost);
     setChildren(tlInspectHost);
+    setChildren(tlHelpHost);
     setTimelineReady(false);
     stageSection.hidden = true;
     void (async () => {
@@ -415,6 +418,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     setChildren(layHost);
     setChildren(tlHost);
     setChildren(tlInspectHost);
+    setChildren(tlHelpHost);
     if (!key || !stg) {
       disposeBoard(old);
       return;
@@ -435,6 +439,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
         setChildren(layHost, panel.el);
         setChildren(tlHost, board.timeline.el);
         setChildren(tlInspectHost, board.timeline.inspector);
+        setChildren(tlHelpHost, board.timeline.help);
         setTimelineReady(true);
       } catch (error) {
         setChildren(layHost, banner("error", errorText(error), "pj-lay-error"));
@@ -450,11 +455,13 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     audioTimeline = null;
     setChildren(tlHost);
     setChildren(tlInspectHost);
+    setChildren(tlHelpHost);
     setTimelineReady(key !== "");
     if (!key || !stg) return;
     audioTimeline = episodeTimeline(api, stg, project, null);
     setChildren(tlHost, audioTimeline.el);
     setChildren(tlInspectHost, audioTimeline.inspector);
+    setChildren(tlHelpHost, audioTimeline.help);
   }
 
   function syncExport(current: ProjectState): void {
