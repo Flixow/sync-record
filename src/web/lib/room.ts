@@ -13,7 +13,8 @@ import {
   type TakeView,
   type TrackKind,
 } from "../../shared/protocol.js";
-import { ApiError, SessionApi, saveCredentials, type StoredCredentials } from "./api.js";
+import { ApiError, SessionApi, saveCredentials, type MembershipCode, type StoredCredentials } from "./api.js";
+import { describeError } from "./api-errors.js";
 import { Call, type CallSource, type CallTrackWish } from "./call.js";
 import { CallCapture, isProcessed, planMic, type MicPlan } from "./call-capture.js";
 import { ClockSync, clientNowMs } from "./clock.js";
@@ -29,6 +30,7 @@ import { minutesLeft, storageLevel, type StorageLevel } from "./storage-math.js"
 import { decideCaptureMode } from "./support.js";
 import { TakeController, sameTake, takeNotice, type TakeFacts, type TakeNotice } from "./take-controller.js";
 import { uploadMode, type UploadMode } from "./upload-policy.js";
+import { uploadsFromManifest, type ParticipantUpload } from "./upload-view-model.js";
 import { Uploader } from "./uploader.js";
 import { t } from "../i18n/index.js";
 
@@ -147,10 +149,12 @@ export class Room {
   private releaseLock: (() => void) | null = null;
   private storageTimer: number | null = null;
   private resultsTimer: number | null = null;
+  private uploadsTimer: number | null = null;
   private wakeLock: WakeLockSentinel | null = null;
   private lastPresence = "";
   private noticeSeq = 0;
   private disposed = false;
+  private checkingMembership = false;
   private offDeviceChange: (() => void) | null = null;
   private callEnabled = false;
   private activated = false;
@@ -186,7 +190,7 @@ export class Room {
     this.recordingMissing = missingForRecording;
     this.missingFeatures = this.mode === "unsupported" ? [...new Set([...missingForRecording, ...missingForCall])] : [];
     this.session.you = { participantId: creds.participantId, host: creds.host };
-    this.api = new SessionApi(sid, creds.participantToken);
+    this.api = new SessionApi(sid, creds.participantToken, (code) => this.onMembership(code));
     this.uploader = new Uploader(this.api, { mode: () => this.uploadMode });
     this.clock = new ClockSync(() => this.api.clock());
     // Samples taken while recording go into every active recording, so a crash keeps them.
@@ -302,7 +306,16 @@ export class Room {
   }
 
   private syncPresence(): void {
-    if (this.fatal || this.lock !== "held" || this.mode !== "recorded" || !this.isActive) return;
+    if (this.fatal || this.lock !== "held" || this.mode === "unsupported" || !this.isActive) return;
+    if (this.mode === "callOnly") {
+      // This device never records: the host's roster says "call only" instead of showing an idle participant.
+      if (this.lastPresence === "callOnly") return;
+      this.lastPresence = "callOnly";
+      void this.api.status({ state: "idle", kinds: [], callOnly: true }).catch(() => {
+        this.lastPresence = ""; // retried on the next change
+      });
+      return;
+    }
     let state: PresenceState = "idle";
     if (this.recordingKinds.length > 0) state = "recording";
     else if (this.phase === "finished") state = "stopped";
@@ -586,7 +599,8 @@ export class Room {
   private onEvent(event: ServerEvent): void {
     if (event.type === "roster") {
       this.roster = event.roster;
-      this.session.seatsUsed = event.roster.filter((entry) => entry.status === "active").length;
+      // Only an active participant is told who is in the room: for everybody else the list is empty and says nothing about the seats.
+      if (this.isActive) this.session.seatsUsed = event.roster.filter((entry) => entry.status === "active").length;
     } else if (event.type === "marker") {
       this.onMarker(event.marker);
     } else if (event.type === "settings") {
@@ -613,8 +627,12 @@ export class Room {
     if (before === status) return;
     this.session.status = status;
     this.notify();
-    if (status === "active" && before === "waiting") {
-      // Admitted: only now the participant gets a seat, a clock, devices and the call.
+    if (status === "active" && (before === "waiting" || before === "left")) {
+      // Admitted (or back after leaving): only now the participant gets a seat, a clock, devices and the call.
+      this.offDeviceChange?.();
+      this.offDeviceChange = null;
+      this.activated = false;
+      this.lastPresence = ""; // the collector forgot the presence when the participant left
       await this.loadSession();
       await this.initActive();
     } else if (status === "removed" || status === "left") {
@@ -624,11 +642,32 @@ export class Room {
   }
 
   /**
+   * A call was refused with a code that says where this participant stands (`not_admitted`, `removed`, `left`): the page follows,
+   * with the lobby, the removed or the left screen. The refusal may be stale (the host let the person in a moment ago), so the
+   * view, which every status may read, has the last word; the code is used only when the view cannot be read.
+   */
+  private onMembership(code: MembershipCode): void {
+    if (this.disposed || this.checkingMembership) return;
+    this.checkingMembership = true;
+    const fromCode: ParticipantStatus = code === "not_admitted" ? "waiting" : code;
+    void this.api
+      .view()
+      .then((view) => view.you.status)
+      .catch(() => fromCode)
+      .then((status) => this.applyStatus(status))
+      .finally(() => {
+        this.checkingMembership = false;
+      });
+  }
+
+  /**
    * The participant is not in the session any more. Their recorders stop (`removed`: the host's decision; `left`: their own),
    * the conversation and the screen end, and the devices are released. What was recorded KEEPS uploading: the data was recorded
    * with consent and the collector still accepts the data and the end of tracks it already knows.
    */
   private async leaveForGood(status: "removed" | "left"): Promise<void> {
+    // A removal is final: the collector has closed the stream and would refuse a new one, so do not report "offline" for it.
+    if (status === "removed") this.events?.close();
     await this.stopRecorders(status === "removed" ? "removed" : "stopped");
     this.screen.stop();
     await this.call?.leave();
@@ -637,7 +676,6 @@ export class Room {
     this.monitored = null;
     this.releasePreview();
     this.clock.stopPeriodic();
-    if (status === "removed") this.notice("warn", t("room.removed.notice"));
   }
 
   // ---- takes -------------------------------------------------------------
@@ -670,6 +708,7 @@ export class Room {
     this.session.take = take;
     this.syncUploadMode();
     if (!changed && !force) return;
+    if (this.isHost && this.session.loaded) void this.pollUploads();
     this.enqueue(async () => {
       await this.reopening;
       const decision = this.takes.decide(this.session.take, this.takeFacts());
@@ -1221,15 +1260,46 @@ export class Room {
   /** "Leave the session": frees the seat. Only possible when `canLeave`; what was recorded stays in the session. */
   async leaveSession(): Promise<void> {
     if (!this.canLeave) return;
+    await this.leave();
+  }
+
+  /** Leaves the lobby: the person who waits to be let in changes their mind. */
+  async leaveLobby(): Promise<void> {
+    if (this.session.status === "waiting") await this.leave();
+  }
+
+  private async leave(): Promise<void> {
     try {
       await this.api.leave();
     } catch (error) {
-      this.notice("error", t("err.generic", { message: error instanceof ApiError ? error.code : error instanceof Error ? error.message : String(error) }));
+      this.notice("error", describeError(error, t));
       return;
     }
     this.session.status = "left";
     await this.leaveForGood("left");
     this.events?.close();
+    this.notify();
+  }
+
+  /** "Join the room again" after leaving (or after the seat was released as abandoned): a seat, a fresh token, the event stream and the devices again. */
+  async rejoin(): Promise<void> {
+    if (this.session.status !== "left") return;
+    try {
+      const joined = await this.api.rejoin();
+      this.api.token = joined.participantToken;
+      saveCredentials(this.sid, { ...this.creds, participantToken: joined.participantToken });
+    } catch (error) {
+      this.notice("error", describeError(error, t));
+      return;
+    }
+    this.events?.close();
+    this.offDeviceChange?.();
+    this.offDeviceChange = null;
+    this.activated = false;
+    this.lastPresence = "";
+    if (!(await this.loadSession())) return;
+    this.connectEvents();
+    if (this.isActive) await this.initActive();
     this.notify();
   }
 
@@ -1240,7 +1310,7 @@ export class Room {
     try {
       return await request();
     } catch (error) {
-      this.notice("error", t("err.generic", { message: error instanceof ApiError ? error.code : error instanceof Error ? error.message : String(error) }));
+      this.notice("error", describeError(error, t));
       return null;
     }
   }
@@ -1304,6 +1374,24 @@ export class Room {
     this.notify();
   }
 
+  /** Host only: who still sends after a take. Polls the manifest while somebody does, so the host knows when it is safe to end the session. */
+  uploads: ParticipantUpload[] = [];
+
+  async pollUploads(): Promise<void> {
+    if (!this.isHost || this.disposed || this.ended) return;
+    if (this.uploadsTimer !== null) window.clearTimeout(this.uploadsTimer);
+    this.uploadsTimer = null;
+    try {
+      this.uploads = uploadsFromManifest(await this.api.manifest());
+    } catch {
+      // the next change of a take or the next poll tries again; the host's own uploads are known locally
+    }
+    this.notify();
+    if (this.uploads.some((upload) => upload.receiving > 0) && !this.disposed && !this.ended) {
+      this.uploadsTimer = window.setTimeout(() => void this.pollUploads(), 4000);
+    }
+  }
+
   async pollResults(): Promise<void> {
     if (this.resultsTimer !== null) window.clearTimeout(this.resultsTimer);
     try {
@@ -1331,6 +1419,7 @@ export class Room {
     void this.call?.leave();
     if (this.storageTimer !== null) window.clearInterval(this.storageTimer);
     if (this.resultsTimer !== null) window.clearTimeout(this.resultsTimer);
+    if (this.uploadsTimer !== null) window.clearTimeout(this.uploadsTimer);
     window.removeEventListener("beforeunload", this.onBeforeUnload);
     document.removeEventListener("visibilitychange", this.onVisibility);
     this.micStream?.getTracks().forEach((track) => track.stop());

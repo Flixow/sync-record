@@ -38,3 +38,14 @@ export function setChildren(el: Element, ...children: Child[]): void {
     el.append(child);
   }
 }
+
+/**
+ * Puts `elements` into `parent` in this order, touching only what differs: an element that is already in its place is not moved
+ * (a moved element loses focus and a moved video pauses), elements that are no longer wanted are removed.
+ */
+export function placeChildren(parent: Element, elements: readonly Element[]): void {
+  elements.forEach((element, index) => {
+    if (parent.children[index] !== element) parent.insertBefore(element, parent.children[index] ?? null);
+  });
+  while (parent.children.length > elements.length) parent.lastElementChild?.remove();
+}

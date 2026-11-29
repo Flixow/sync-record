@@ -53,6 +53,8 @@ export interface RosterEntry {
   status: ParticipantStatus;
   state: PresenceState;
   kinds: TrackKind[];
+  /** `true` when the participant only takes part in the conversation: their device cannot record; such a participant never records and the host's UI shows `call only`. */
+  callOnly?: boolean;
 }
 
 /** Host controlled switches of a session. */
@@ -151,6 +153,8 @@ export interface StatusRequest {
   state: PresenceState;
   kinds: TrackKind[];
   consentVersion?: string;
+  /** `true` when the participant only takes part in the conversation: their device cannot record; such a participant never records and the host's UI shows `call only`. */
+  callOnly?: boolean;
 }
 
 export interface DeclareTrackRequest {

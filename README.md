@@ -8,8 +8,8 @@
   Every voice at full quality, recorded locally. One clean track per person, collected by a small server you run yourself.
 </p>
 
-SyncRecord is for podcasts and interviews held over a call (Google Meet or any call app). The call is only used for
-talking. Each participant opens a SyncRecord link in their own browser and records their own microphone, camera and
+SyncRecord is for podcasts and interviews. The conversation happens on the same page as the recording: everybody opens
+one invite link, talks first and records in takes. Each participant records their own microphone, camera and
 optionally their screen **on their own computer**, so the quality never depends on the connection. The files are
 uploaded in the background to a collector you host. After the session the collector remuxes every track and writes a
 manifest with the start time of each track on one shared clock. The host then opens the session's project page to
@@ -66,7 +66,8 @@ npm start
 ```
 
 Open `http://localhost:8080`, enter your name and create a session, then send the invite link to the other
-participants. For anything beyond your own machine put the collector behind an HTTPS reverse proxy.
+participants. They join the conversation on the same page; with the lobby on (the default) you let each person in. For
+anything beyond your own machine put the collector behind an HTTPS reverse proxy.
 
 ### Docker
 
@@ -433,10 +434,12 @@ keys with `openai-compatible`.
 
 ## Conversation (optional)
 
-Off by default. When `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` are set, the session page shows a
-**Conversation** card above the setup: join, mute and unmute, camera on and off, leave and a grid of everyone who is in the
-call (remote screen shares get a full-width tile). Participants join through the same invite link as for recording; there
-is no second link and no account. The interface is available in English and Polish.
+Off by default. When `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` are set, the session page opens with the
+**Conversation** card at the top: one **Join the conversation** button (it needs no recording setup), mute and unmute,
+camera on and off, **Share screen** (shared with everyone, recorded only during takes), leave and a grid of everyone who
+is in the conversation (remote screen shares get a full-width tile). Recording is a second step, **Prepare your
+recording**. Participants join through the same invite link as for recording; there is no second link and no account.
+The interface is available in English and Polish.
 
 - **Server.** `POST /api/sessions/:sid/call-token` (an `active` participant of a session that has not ended; 30 a minute per
   participant) returns a LiveKit access token (HS256 JWT signed with the API secret), the signalling URL, the room
@@ -458,6 +461,19 @@ is no second link and no account. The interface is available in English and Poli
   by itself.
 - **Joining muted.** If the participant has not confirmed headphones, the call is joined muted, so that speakers do not
   feed the call; unmuting is one click.
+- **Take bar.** The host sees **Start take** and **Stop take**, who is ready, recording or call only, and how many takes
+  are done. A guest sees "Waiting for the host to start a take", how long their own recording runs, or a banner with what
+  is still missing and a **Start recording** button. After a stop each person sees "Take N saved" with their upload
+  progress; the host sees who is still sending before **End session**. A take left running for 2 hours shows the host a
+  warning, because post-production jobs wait while a take runs.
+- **Moderation.** The host sees seats ("3 of 4 seats"), the lobby and lock switches, the waiting list with **Let in** and
+  **Deny**, **Mute everyone**, and **Mute** and **Remove** for each person (removal keeps what the person recorded so
+  far). A guest waiting in the lobby, removed or gone sees a screen that says so; a guest who left comes back with **Join
+  the room again** (`POST /rejoin`).
+- **Devices that are not recorded.** A browser that can join the conversation but cannot record (ADR 0001, D7) shows the
+  conversation card and a short notice only, and the roster marks it "call only".
+- **Microphone and upload notes.** One short banner per microphone state (silent, quiet, too loud) with what to do, an
+  explanation once when there are no headphones, and a calm line while uploads are slowed to keep the conversation smooth.
 
 ### Running the room (collector API)
 

@@ -301,10 +301,13 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
       const state = body.state;
       if (state !== "idle" && state !== "ready" && state !== "recording" && state !== "stopped") throw new HttpError(400, "invalid_field", { field: "state" });
       if (!Array.isArray(body.kinds)) throw new HttpError(400, "invalid_field", { field: "kinds" });
+      if (body.callOnly !== undefined && typeof body.callOnly !== "boolean") throw new HttpError(400, "invalid_field", { field: "callOnly" });
+      if (body.callOnly === true && (state === "recording" || body.kinds.length > 0)) throw new HttpError(400, "invalid_field", { field: "callOnly" });
       const request: StatusRequest = {
         state,
         kinds: body.kinds.map((item) => v.kind(item, "kinds")),
         ...(body.consentVersion === undefined ? {} : { consentVersion: v.str(body.consentVersion, "consentVersion", 40) }),
+        ...(body.callOnly === undefined ? {} : { callOnly: body.callOnly }),
       };
       const before = await collector.setStatus(sid, who.pid, request);
       if (request.state === "recording" && before !== "recording") {

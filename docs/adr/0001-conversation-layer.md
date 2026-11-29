@@ -4,7 +4,7 @@ Status: accepted for implementation (S-0812). Supersedes the "optional call" not
 
 ## Context
 
-SyncRecord records every participant locally (OPFS, resumable upload) and has done so since v1. The conversation itself used to happen elsewhere (Google Meet): two links, two windows, and a screen shared in two places. PR #6 added an optional LiveKit call that publishes *clones* of the recorder's tracks. It was off by default, joined only after the recording setup, could not be moderated, and was never run on a real network.
+SyncRecord records every participant locally (OPFS, resumable upload) and has done so since v1. The conversation itself used to happen in a separate tool: two links, two windows, and a screen shared in two places. PR #6 added an optional LiveKit call that publishes *clones* of the recorder's tracks. It was off by default, joined only after the recording setup, could not be moderated, and was never run on a real network.
 
 Goal: the conversation is a first-class part of the product. One link, one page; the host runs the room (admits, mutes, removes, locks, starts and stops takes); the recording stays exactly as reliable as before.
 
@@ -112,7 +112,7 @@ Only designed. LiveKit egress is a separate service with Redis and ≥4 CPU/4 GB
 
 ### D13. Copy
 
-Every instance of "Google Meet / your call app" (home page, invite card, README, i18n en+pl) is replaced: this page *is* the call. "Join the conversation", "Start take" etc. An i18n key-parity test already exists and stays.
+The old wording that sent people to another tool ("share this link in your call", a named call app) is replaced everywhere (home page, invite card, README, i18n en+pl): this page *is* the conversation. "Join the conversation", "Start take" etc. An i18n key-parity test already exists and stays.
 
 ### D14. Server side (OVH): prepared, not applied
 

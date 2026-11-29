@@ -169,7 +169,9 @@ describe("a device that is not recorded (call only)", () => {
     expect(harness.recorders).toHaveLength(0);
     expect(harness.room.takeNotice).toBeNull();
     expect(harness.room.missingToStart).toHaveLength(1); // the "this device is not recorded" notice
-    expect(harness.collector.count("POST", "/status")).toBe(0); // roster state stays idle
+    // the roster says "call only" once, with no recording state at all
+    const statuses = harness.collector.requests.filter((request) => request.method === "POST" && request.path === "/status");
+    expect(statuses.map((request) => request.body)).toEqual([{ state: "idle", kinds: [], callOnly: true }]);
 
     await harness.room.joinConversation();
     expect(harness.room.call?.connected).toBe(true);
@@ -323,6 +325,6 @@ describe("host actions", () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: "take_running" }), { status: 409, headers: { "content-type": "application/json" } }));
     await harness.room.startTake();
     expect(harness.room.session.take.state).toBe("idle");
-    expect(harness.room.notices.at(-1)?.text).toContain("take_running");
+    expect(harness.room.notices.at(-1)?.text).toBe("A take is already running.");
   });
 });

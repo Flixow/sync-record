@@ -1,15 +1,20 @@
-import type { TrackKind } from "../../shared/protocol.js";
 import { MAX_PARTICIPANTS } from "../../shared/protocol.js";
+import type { TrackKind } from "../../shared/protocol.js";
 import { clientNowMs } from "../lib/clock.js";
 import { h, setChildren } from "../lib/dom.js";
 import type { LocalRecording } from "../lib/opfs.js";
 import type { Room } from "../lib/room.js";
 import type { RecorderLike } from "../lib/room-env.js";
+import { roomScreen } from "../lib/room-screen.js";
 import { segmentNumber } from "../lib/screen-share.js";
 import { formatBytes, formatDuration, minutesLeft, plannedBytes, PLANNED_HOURS, storageLevel } from "../lib/storage-math.js";
+import { stillUploading, uploadModeLine } from "../lib/upload-view-model.js";
 import { getLang, t } from "../i18n/index.js";
 import { callCard } from "./call-view.js";
 import { banner, card, header } from "./layout.js";
+import { callOnlyNotice, membershipCard } from "./membership-view.js";
+import { peoplePanel } from "./people-panel.js";
+import { takeCard } from "./take-bar.js";
 
 /** "Screen", and "Screen #2" for the second share of this take. */
 function trackName(recording: LocalRecording, recorders: readonly RecorderLike[]): string {
@@ -86,9 +91,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const shareNote = h("span", { class: "hint", role: "status", "data-testid": "screen-share-state" });
   const highlightButton = button("mark-highlight", "btn", () => void room.markHighlight());
   const highlightNote = h("p", { class: "hint", role: "status", "data-testid": "highlight-note" });
-  const endButton = button("end-session", "btn btn-ghost", () => {
-    if (confirm(t("rec.endConfirm"))) void room.endSession();
-  });
+  const endButton = button("end-session", "btn btn-ghost", () => endSession());
   const forceButton = button("force-end", "btn btn-small btn-ghost", () => {
     const waiting = (room.results?.participants ?? []).filter((p) => p.tracks.some((track) => track.status === "receiving")).map((p) => p.displayName);
     if (confirm(t("res.forceConfirm", { names: waiting.length > 0 ? waiting.join(", ") : "-" }))) void room.endSession(true);
@@ -113,7 +116,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const liveStorageSlot = h("div");
   const finishedBody = h("div", { class: "stack" });
   const resultsList = h("div");
-  const rosterBody = h("ul", { class: "plain-list roster", "data-testid": "roster" });
   const localBody = h("ul", { class: "plain-list local-list", "data-testid": "local-recordings" });
   const inviteBody = h("div", { class: "stack" });
 
@@ -131,25 +133,47 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     h("label", { class: "check", for: "consent" }, consentCheck, h("span", {}, t("consent.check"))),
   );
 
+  const prepareStatus = h("p", { class: "prepare-status", role: "status", "data-testid": "prepare-status" });
   const setupCard = card(
     t("setup.title"),
+    h("p", { class: "hint" }, t("setup.lead")),
+    prepareStatus,
     h("section", { class: "step" }, h("h3", {}, t("setup.devices.title")), devicesBody),
     h("section", { class: "step" }, h("h3", {}, t("hp.title")), hpBody),
     h("section", { class: "step" }, h("h3", {}, t("st.title")), storageBody),
     h("section", { class: "step" }, h("h3", {}, t("consent.title")), consentBlock, startBody),
   );
-  const setupEndButton = button("end-session-setup", "btn btn-small btn-ghost", () => {
-    if (confirm(t("rec.endConfirm"))) void room.endSession();
-  });
+  setupCard.classList.add("card-secondary");
+  setupCard.dataset.testid = "prepare-card";
+  const setupEndButton = button("end-session-setup", "btn btn-small btn-ghost", () => endSession());
   setupEndButton.textContent = t("rec.end");
   setupCard.append(h("div", { class: "row end-row" }, setupEndButton));
   const recordingCard = card(t("rec.title"), recordingBody);
   const finishedCard = card(t("fin.title"), finishedBody);
   const resultsCard = card(t("res.title"), h("p", { class: "hint" }, t("res.body")), resultsList);
-  const rosterCard = card(t("roster.title"), rosterBody);
   const localCard = card(t("local.title"), localBody, h("p", { class: "hint" }, t("local.note")));
   const inviteCard = card(t("room.invite.title"), inviteBody);
+  const people = peoplePanel(room);
+  const take = takeCard(room);
+  const membership = membershipCard(room);
+  const callOnlyBanner = callOnlyNotice();
   const call = callCard(room);
+  // On a narrow screen the two columns become one list; each part names its place in it (see `.room-grid` in styles.css), so the
+  // conversation, the take bar and the moderation come before the recording setup.
+  const slots: [HTMLElement, string][] = [
+    [callOnlyBanner, "notice"],
+    [membership.el, "membership"],
+    [call.el, "call"],
+    [take.el, "take"],
+    [people.el, "people"],
+    [recordingCard, "recording"],
+    [inviteCard, "invite"],
+    [setupCard, "prepare"],
+    [finishedCard, "after"],
+    [resultsCard, "after"],
+    [localCard, "local"],
+  ];
+  for (const [element, slot] of slots) element.dataset.slot = slot;
 
   // static texts of persistent buttons
   allowButton.textContent = t("setup.allow");
@@ -170,6 +194,35 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   meter.setAttribute("aria-label", t("setup.level"));
 
   // ---- static layout --------------------------------------------------------
+  // The share controls belong to the conversation card; without a conversation on the server they sit in the recording card.
+  const recordingShareSlot = h("div", { class: "stack" });
+  const shareHint = h("p", { class: "hint" }, t("rec.screen.hint"));
+  const shareRow = h(
+    "div",
+    { class: "stack", "data-testid": "screen-share" },
+    h("div", { class: "row", role: "group", "aria-label": t("share.group") }, shareButton, stopShareButton, shareNote),
+    shareHint,
+  );
+  const micText = h("strong");
+  const micAction = h("span");
+  const micDismiss = h("button", { type: "button", class: "banner-close", "aria-label": t("common.dismiss"), "data-testid": "mic-warning-dismiss", onclick: () => room.dismissMicWarning() }, "×");
+  const micWarningEl = h("div", { class: "banner banner-warn", role: "status", "aria-label": t("mic.warn.group"), "data-testid": "mic-warning" }, micText, " ", micAction, micDismiss);
+  let echoDismissed = false;
+  const echoDismiss = h("button", {
+    type: "button",
+    class: "banner-close",
+    "aria-label": t("common.dismiss"),
+    "data-testid": "echo-note-dismiss",
+    onclick: () => {
+      echoDismissed = true;
+      echoNote.hidden = true;
+    },
+  }, "×");
+  const echoNote = h("div", { class: "banner banner-info", role: "status", "data-testid": "echo-note" }, h("strong", {}, t("echo.note.title")), h("p", {}, t("echo.note.body")), echoDismiss);
+  const uploadLine = h("p", { class: "status-line", role: "status", "data-testid": "upload-mode" });
+  const notes = h("div", { class: "stack notes" }, micWarningEl, echoNote, uploadLine);
+  notes.dataset.slot = "notes";
+
   setChildren(
     recordingBody,
     h("div", { class: "rec-head" }, h("span", { class: "rec-badge", "data-testid": "rec-badge" }, h("span", { class: "dot-live" }), t("rec.live")), timerEl),
@@ -179,8 +232,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     h("p", { class: "hint" }, t("rec.keepOpen")),
     h("div", { class: "row" }, highlightButton, stopButton, beepButton, endButton),
     highlightNote,
-    h("div", { class: "row", role: "group", "aria-label": t("rec.screen.group"), "data-testid": "screen-share" }, shareButton, stopShareButton, shareNote),
-    h("p", { class: "hint" }, t("rec.screen.hint")),
+    recordingShareSlot,
   );
   setChildren(
     inviteBody,
@@ -189,6 +241,13 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     copyButton,
     copiedNote,
   );
+
+  /** "End session": the host's final action, with a hint about uploads that are still running. */
+  function endSession(): void {
+    const uploading = stillUploading(room.uploads, room.unfinishedRecordings.length > 0, room.creds.name);
+    const hint = uploading.length > 0 ? `\n\n${t("end.uploading", { names: uploading.join(", ") })}` : "";
+    if (confirm(t("rec.endConfirm") + hint)) void room.endSession();
+  }
 
   // ---- update helpers -------------------------------------------------------
   function updateDevices(): void {
@@ -307,10 +366,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
         : null,
     );
     setChildren(trackList, ...currentRecordings().map((rec) => trackRow(rec, live.has(rec))));
-    const controls = room.screenControls;
-    shareButton.disabled = !controls.share;
-    stopShareButton.disabled = !controls.stop;
-    shareNote.textContent = t(controls.stop ? "rec.screen.on" : "rec.screen.off");
   }
 
   function updateFinished(): void {
@@ -353,25 +408,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
       manifest && manifest.participants.every((p) => p.tracks.every((track) => track.status === "ok" || track.status === "failed"))
         ? h("a", { class: "btn btn-primary", href: `/project/${room.sid}`, "data-testid": "open-project" }, t("pj.open"))
         : null,
-    );
-  }
-
-  function updateRoster(): void {
-    setChildren(
-      rosterBody,
-      ...room.roster.map((entry) => {
-        const mine = entry.participantId === room.creds.participantId;
-        const lost = entry.state === "recording" && !entry.online;
-        const stateText = lost ? t("roster.lost") : !entry.online ? t("roster.offline") : t(`roster.state.${entry.state}`);
-        const kinds = entry.kinds.length > 0 ? ` · ${entry.kinds.map((kind) => t(`rec.track.${kind}`)).join(", ")}` : "";
-        return h(
-          "li",
-          { class: "roster-row", "data-testid": `roster-${entry.participantId}`, "data-state": entry.state },
-          h("span", { class: `dot ${entry.state === "recording" ? "dot-rec" : entry.online ? "dot-on" : "dot-off"}` }),
-          h("span", { class: "roster-name" }, entry.name, mine ? h("span", { class: "tag" }, t("roster.you")) : null, entry.host ? h("span", { class: "tag" }, t("roster.host")) : null),
-          h("span", { class: "muted small" }, stateText + kinds),
-        );
-      }),
     );
   }
 
@@ -434,7 +470,35 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     copyButton.onclick = () => void navigator.clipboard.writeText(inviteInput.value).then(() => (copiedNote.textContent = t("room.invite.copied")));
   }
 
+  function updateShare(): void {
+    const slot = room.call !== null ? call.shareSlot : recordingShareSlot;
+    if (shareRow.parentElement !== slot) slot.append(shareRow);
+    const controls = room.screenControls;
+    shareButton.disabled = !controls.share;
+    stopShareButton.disabled = !controls.stop;
+    // A device that is not recorded shares to the conversation only: no word about recording.
+    const callOnly = room.mode === "callOnly";
+    shareHint.hidden = callOnly;
+    shareNote.textContent = t(controls.stop ? (callOnly ? "share.on.callOnly" : "share.on") : controls.share ? (callOnly ? "share.off.callOnly" : "share.off") : "share.needJoin");
+  }
+
+  function updateNotes(): void {
+    const warning = room.micWarning;
+    micWarningEl.hidden = warning === null;
+    if (warning !== null) {
+      micWarningEl.dataset.state = warning;
+      micText.textContent = t(`mic.warn.${warning}`);
+      micAction.textContent = t(`mic.warn.${warning}.action`);
+    }
+    const line = uploadModeLine(room.uploadMode, room.unfinishedRecordings.length > 0);
+    uploadLine.hidden = line === null;
+    uploadLine.dataset.mode = line ?? "full";
+    if (line) uploadLine.textContent = t(line === "trickle" ? "upload.trickle" : "upload.paused");
+    echoNote.hidden = !(room.mode === "recorded" && room.headphones === "skipped" && room.call?.connected === true && !echoDismissed);
+  }
+
   function update(): void {
+    const screen = roomScreen({ mode: room.mode, fatal: room.fatal, lock: room.lock, loaded: room.session.loaded, status: room.session.status });
     const blocks: Node[] = [];
     if (room.missingFeatures.length > 0) blocks.push(banner("error", t("room.unsupported", { missing: room.missingFeatures.join(", ") }), "unsupported"));
     if (room.fatal === "invalid") blocks.push(banner("error", t(room.recordings.length > 0 ? "room.expired" : "join.invalid"), "fatal"));
@@ -444,7 +508,8 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     }
     if (room.ended && room.phase !== "setup") blocks.push(banner("info", t("room.ended"), "session-ended"));
     if (room.recoveryPending) blocks.push(banner("info", t("local.recovered", { count: room.recoveredCount }), "recovered"));
-    if (!room.online) blocks.push(banner("warn", t("err.server"), "offline"));
+    // Somebody who is out of the room has no stream to lose: the removed and left screens say what matters.
+    if (!room.online && (screen === "conversation" || screen === "callOnly")) blocks.push(banner("warn", t("err.server"), "offline"));
     for (const notice of room.notices) {
       const el = banner(notice.kind, notice.text, "notice");
       const close = h("button", { type: "button", class: "banner-close", "aria-label": t("common.dismiss") }, "×");
@@ -454,38 +519,59 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     }
     setChildren(banners, ...blocks);
 
-    const usable = room.missingFeatures.length === 0 && !room.fatal && room.lock === "held";
-    setupCard.hidden = !(usable && room.phase === "setup");
+    const outside = screen === "lobby" || screen === "removed" || screen === "left";
+    const conversation = screen === "conversation";
+    const inRoom = conversation || screen === "callOnly";
+    membership.el.hidden = !outside;
+    callOnlyBanner.hidden = screen !== "callOnly";
+    notes.hidden = !conversation;
+    setupCard.hidden = !(conversation && room.phase === "setup");
     setupEndButton.hidden = !room.isHost || room.ended;
-    recordingCard.hidden = !(usable && room.phase === "recording");
-    finishedCard.hidden = !(usable && room.phase === "finished");
-    resultsCard.hidden = !(usable && room.isHost && room.ended);
-    rosterCard.hidden = !usable;
+    recordingCard.hidden = !(conversation && room.phase === "recording");
+    finishedCard.hidden = !(conversation && room.phase === "finished");
+    resultsCard.hidden = !(inRoom && room.isHost && room.ended);
     // The conversation card exists only when the collector has a LiveKit server; it is independent of the recording phase.
-    call.el.hidden = !(usable && room.call !== null && !room.ended);
-    if (!call.el.hidden) call.update();
-    // Local copies stay reachable (download, delete) even when the token expired.
-    localCard.hidden = !(room.missingFeatures.length === 0 && room.lock === "held");
+    call.el.hidden = !(inRoom && room.call !== null && !room.ended);
+    // The people panel is the host's moderation desk and everyone's roster; a device that is not recorded sees the conversation card only.
+    people.el.hidden = !(conversation || (screen === "callOnly" && room.isHost));
+    // Local copies stay reachable (download, delete) even when the token expired, the participant was removed or left.
+    localCard.hidden = !(room.mode === "recorded" && room.lock === "held" && screen !== "lobby" && screen !== "loading");
     inviteCard.hidden = true;
-    if (!usable) {
+    take.el.hidden = !conversation;
+
+    if (outside) membership.update();
+    if (!inRoom) {
       if (!localCard.hidden) updateLocal();
       return;
     }
 
-    if (room.phase === "setup") {
-      updateDevices();
-      updateHeadphones();
-      updateStorage();
-      updateStart();
-    } else if (room.phase === "recording") {
-      updateRecording();
-    } else {
-      updateFinished();
+    updateShare();
+    if (!call.el.hidden) call.update();
+    if (conversation) {
+      updateNotes();
+      take.update();
+      if (room.phase === "setup") {
+        updatePrepare();
+      } else if (room.phase === "recording") {
+        updateRecording();
+      } else {
+        updateFinished();
+      }
     }
     if (!resultsCard.hidden) updateResults();
-    updateRoster();
+    if (!people.el.hidden) people.update();
     updateLocal();
     updateInvite();
+  }
+
+  function updatePrepare(): void {
+    const missing = room.missingToStart;
+    prepareStatus.dataset.ready = String(missing.length === 0);
+    prepareStatus.textContent = missing.length === 0 ? t("setup.status.ready") : t("setup.status.missing", { list: missing.join(", ") });
+    updateDevices();
+    updateHeadphones();
+    updateStorage();
+    updateStart();
   }
 
   let meterAriaAt = 0;
@@ -500,9 +586,21 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   });
 
   const heading = h("h1", { class: "page-title", "data-testid": "session-id" }, t("room.session", { id: room.sid.slice(0, 8) }));
-  const el = h("div", { class: "shell" }, header(), h("main", { class: "page room" }, heading, banners, h("div", { class: "room-grid" }, h("div", { class: "main-col" }, call.el, setupCard, recordingCard, finishedCard, resultsCard), h("div", { class: "side-col" }, inviteCard, rosterCard, localCard))));
+  const el = h(
+    "div",
+    { class: "shell" },
+    header(),
+    h(
+      "main",
+      { class: "page room" },
+      heading,
+      banners,
+      // The notes (microphone, echo, upload) sit below the conversation and the take bar: when one appears, nothing above it moves.
+      h("div", { class: "room-grid" }, h("div", { class: "main-col" }, callOnlyBanner, call.el, take.el, notes, setupCard, recordingCard, finishedCard, resultsCard, membership.el), h("div", { class: "side-col" }, inviteCard, people.el, localCard)),
+    ),
+  );
 
-  // Elapsed time and the clap prompt refresh once a second while recording.
+  // Elapsed time, the take timer and the clap prompt refresh once a second.
   const ticker = window.setInterval(() => {
     if (!el.isConnected) {
       window.clearInterval(ticker);
@@ -510,6 +608,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
       return;
     }
     if (room.phase === "recording") updateRecording();
+    if (!take.el.hidden) take.update();
   }, 1000);
 
   update();

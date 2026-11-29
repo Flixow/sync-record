@@ -2,7 +2,7 @@
 // fake; the room, the uploader, the call, the take controller and the policies are the real code.
 
 import { vi } from "vitest";
-import type { EndReason, ParticipantStatus, ServerEvent, SessionView, TakeView, TrackKind } from "../../src/shared/protocol.js";
+import type { EndReason, Manifest, ParticipantStatus, RosterEntry, ServerEvent, SessionSettings, SessionView, TakeView, TrackKind } from "../../src/shared/protocol.js";
 import type { LocalRecording } from "../../src/web/lib/opfs.js";
 import type { RecorderInit } from "../../src/web/lib/recorder.js";
 import type { PeakSource } from "../../src/web/lib/level-monitor.js";
@@ -173,6 +173,14 @@ export class FakeCollector {
   take: TakeView = { number: 0, state: "idle", takeId: null, startedAtServerMs: null, endedAtServerMs: null };
   ended = false;
   callEnabled = false;
+  /** What the collector tells an ACTIVE participant about the room; everybody else gets an empty roster and a seat count of 0 (ADR D3). */
+  roster: RosterEntry[] = [];
+  seatsUsed = 1;
+  settings: SessionSettings = { lobby: true, locked: false };
+  /** The manifest the host reads for the uploads of the others. */
+  manifest: Manifest | null = null;
+  /** What `POST /rejoin` answers when the participant may come back: a new token. */
+  rejoinToken = "rejoined-token";
   /** The tracks the collector holds: bytes received and whether they were finalized (with their end reason). */
   readonly tracks = new Map<string, { received: number; finalized: boolean; endReason: EndReason | null; kind: TrackKind }>();
   readonly requests: ServerRequest[] = [];
@@ -188,11 +196,11 @@ export class FakeCollector {
       sessionId: this.sid,
       ended: this.ended,
       maxParticipants: 4,
-      seatsUsed: 1,
+      seatsUsed: this.status === "active" ? this.seatsUsed : 0,
       you: { participantId: "p1-host", host: true, status: this.status },
-      settings: { lobby: true, locked: false },
+      settings: this.settings,
       take: this.take,
-      roster: [],
+      roster: this.status === "active" ? this.roster : [],
       callEnabled: this.callEnabled,
       renewedToken: "renewed-token",
     };
@@ -210,20 +218,29 @@ export class FakeCollector {
     this.requests.push({ method, path, body });
     const json = (value: unknown, status = 200): Response => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
     const removedOrWaiting = this.status !== "active";
+    const refusal = this.status === "removed" ? "removed" : this.status === "left" ? "left" : "not_admitted";
 
     if (method === "GET" && path === "/") return json(this.view());
     if (path === "/leave") {
       this.status = "left";
       return new Response(null, { status: 204 });
     }
+    if (path === "/rejoin") {
+      if (this.status === "removed") return json({ error: "removed" }, 403);
+      if (this.status === "waiting") return json({ error: "not_admitted" }, 403);
+      if (this.ended) return json({ error: "session_ended" }, 409);
+      this.status = "active";
+      return json({ sessionId: this.sid, participantId: "p1-host", participantToken: this.rejoinToken, status: "active" });
+    }
+    if (method === "GET" && path === "/manifest") return this.manifest ? json(this.manifest) : json({ error: "not_found" }, 404);
     if (path === "/clock") {
       await this.clockGate;
-      if (removedOrWaiting) return json({ error: this.status === "removed" ? "removed" : "not_admitted" }, 403);
+      if (removedOrWaiting) return json({ error: refusal }, 403);
       const now = Date.now();
       return json({ serverRecvMs: now, serverSendMs: now });
     }
     if (path === "/status" || path === "/call-token") {
-      if (removedOrWaiting) return json({ error: this.status === "removed" ? "removed" : "not_admitted" }, 403);
+      if (removedOrWaiting) return json({ error: refusal }, 403);
       return path === "/status" ? new Response(null, { status: 204 }) : json({ url: "wss://rtc.test", token: "t", expiresAtMs: Date.now() + 1e5, room: `sr-${this.sid}`, identity: "p1-host", host: true });
     }
     const trackMatch = /^\/tracks(?:\/([^/?]+))?(\/data|\/finalize)?/.exec(path);
@@ -252,6 +269,8 @@ export class FakeCollector {
       }
       return json({ trackId, received: track.received, finalized: track.finalized });
     }
+    // every other call of a participant who is not in the room is refused like the real collector does
+    if (removedOrWaiting) return json({ error: refusal }, 403);
     return json({ error: "not_found" }, 404);
   };
 }
