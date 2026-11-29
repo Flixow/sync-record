@@ -319,9 +319,13 @@ export function maxVolumeDb(file: string, options: { lastSeconds?: number; fromS
  * moving mark, so a live picture reaches far above 100 and a black one (what a disabled track delivers) stays at 16.
  */
 export function brightestRecentPixel(file: string): number {
+  return Math.max(0, ...recentFrameBrightness(file));
+}
+
+/** The brightest pixel of each frame in the last four seconds of a recorded camera track. */
+export function recentFrameBrightness(file: string): number[] {
   const out = spawnSync("ffmpeg", ["-v", "quiet", "-sseof", "-4", "-i", file, "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YHIGH:file=-", "-f", "null", "-"]);
-  const values = [...out.stdout.toString().matchAll(/YHIGH=(\d+)/g)].map((match) => Number(match[1]));
-  return Math.max(0, ...values);
+  return [...out.stdout.toString().matchAll(/YHIGH=(\d+)/g)].map((match) => Number(match[1]));
 }
 
 export interface RecordedExpectation {
@@ -348,7 +352,10 @@ export async function expectRecordedTracks(sessionId: string, expected: Recorded
         expect(maxVolumeDb(file), `${file} is not silent`).toBeGreaterThan(-50);
         expect(maxVolumeDb(file, { lastSeconds: 4 }), `${file} is not silent at its end`).toBeGreaterThan(-50);
       }
-      if (track.kind === "camera") expect(brightestRecentPixel(file), `${file} is not black`).toBeGreaterThan(100);
+      if (track.kind === "camera") {
+        const frames = recentFrameBrightness(file);
+        expect(Math.max(0, ...frames), `${file} is not black (${frames.length} frames in its last 4 s, brightest pixel of each: ${frames.join(" ")})`).toBeGreaterThan(100);
+      }
     }
   }
   return manifest;
