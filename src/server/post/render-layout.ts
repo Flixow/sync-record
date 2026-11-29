@@ -27,6 +27,8 @@ export interface LayoutVideoInput {
   kept: Range[];
   totalMs: number;
   background: Background;
+  /** Compose on the whole canvas, ignoring the safe area of vertical video (a thumbnail). */
+  fullBleed?: boolean;
 }
 
 const sec = (frames: number, fps: number): string => (frames / fps).toFixed(6);
@@ -96,7 +98,7 @@ export function layoutVideoGraph(input: LayoutVideoInput): { graph: string; labe
       if (!source || source.width === null || source.height === null) return [];
       return [{ id: source.id, kind: source.kind === "screen" ? "screen" : "camera", width: source.width, height: source.height }];
     });
-    const placed = computeTiles({ layout: scene.layout, canvas, sources, ...(scene.fit ? { fit: scene.fit } : {}), background: input.background });
+    const placed = computeTiles({ layout: scene.layout, canvas, sources, ...(scene.fit ? { fit: scene.fit } : {}), background: input.background, ...(input.fullBleed ? { fullBleed: true } : {}) });
     const { tiles } = placed;
     // a blurred background is a blurred picture of the featured source: a card has none, so the plain background stays (as in the preview)
     const background = placed.background.kind === "blur" && cardNames.has(tiles[0]?.sourceId ?? "") ? DEFAULT_BACKGROUND : placed.background;
