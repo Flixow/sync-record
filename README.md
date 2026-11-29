@@ -8,8 +8,8 @@
   Every voice at full quality, recorded locally. One clean track per person, collected by a small server you run yourself.
 </p>
 
-SyncRecord is for podcasts and interviews held over a call (Google Meet or any call app). The call is only used for
-talking. Each participant opens a SyncRecord link in their own browser and records their own microphone, camera and
+SyncRecord is for podcasts and interviews. The conversation happens on the same page as the recording: everybody opens
+one invite link, talks first and records in takes. Each participant records their own microphone, camera and
 optionally their screen **on their own computer**, so the quality never depends on the connection. The files are
 uploaded in the background to a collector you host. After the session the collector remuxes every track and writes a
 manifest with the start time of each track on one shared clock. The host then opens the session's project page to
@@ -20,7 +20,9 @@ directory or any S3-compatible bucket you choose.
 
 ## Features
 
-- Chromium only (Chrome, Edge, Brave) on Mac and Windows, up to 4 participants per session.
+- Recording needs a Chromium-based browser (Chrome, Edge, Brave) on Mac and Windows; up to 4 participants per session. A browser
+  that cannot record (Safari, Firefox, a phone) can still join the conversation as "call only" when the conversation is on: it
+  is not recorded.
 - Separate tracks per participant and kind: microphone audio, camera video, optional screen share (started with the take or
   with "Share screen" at any moment of it, and stopped and started again as often as needed). Recorded with
   `MediaRecorder` in 1 s slices as WebM (VP9 video, Opus audio), each kind in its own recorder so one failure never
@@ -53,7 +55,7 @@ directory or any S3-compatible bucket you choose.
 - Node.js 22 or newer.
 - **ffmpeg** (with `ffprobe`) on the collector machine. This is a required dependency: after a session every track is
   remuxed with `ffmpeg -c copy`. The Docker image includes it.
-- A Chromium-based browser for every participant. Camera and microphone access needs HTTPS, except on `localhost`.
+- A Chromium-based browser (Chrome, Edge, Brave) for every participant who records. Camera and microphone access needs HTTPS, except on `localhost`. Other browsers can only join the conversation, without a recording (see [Conversation](#conversation-optional)).
 
 ## Quick start
 
@@ -66,7 +68,8 @@ npm start
 ```
 
 Open `http://localhost:8080`, enter your name and create a session, then send the invite link to the other
-participants. For anything beyond your own machine put the collector behind an HTTPS reverse proxy.
+participants. They join the conversation on the same page; with the lobby on (the default) you let each person in. For
+anything beyond your own machine put the collector behind an HTTPS reverse proxy.
 
 ### Docker
 
@@ -100,7 +103,7 @@ Everything is read from the environment (see `.env.example`). Nothing is hardcod
 | `TOKEN_SIGNING_SECRET` | required | At least 16 characters. Signs invite and participant tokens. |
 | `SESSION_CREATE_KEY` | empty | When set, creating a session requires this key. Use it on any public deployment. |
 | `HOST`, `PORT` | `127.0.0.1`, `8080` | Listen address. |
-| `TOKEN_TTL_HOURS` | `72` | Lifetime of invite and participant tokens. A participant token is renewed every time the participant opens the session page; the host's invite link is renewed the same way, so it stays valid while the host keeps coming back. |
+| `TOKEN_TTL_HOURS` | `72` | Lifetime of participant tokens (the host's and every guest's). A participant token is renewed every time the participant opens the session page. The invite link has its own lifetime, `INVITE_TTL_HOURS`. The host gets a new invite token on each visit, but links already sent stay valid only until their own expiry; the lobby and the room lock are the controls against a leaked link. |
 | `MAX_UPLOAD_BYTES` | `16777216` | Largest accepted upload request. |
 | `STORAGE_DRIVER` | `local` | `local` or `s3`. |
 | `STORAGE_LOCAL_DIR` | `./data` | Directory for the local driver. |
@@ -123,7 +126,12 @@ Everything is read from the environment (see `.env.example`). Nothing is hardcod
 | `LLM_API_KEY`, `LLM_API_KEY_FILE` | empty | Key for the endpoint (`Authorization: Bearer`; `x-api-key` for `anthropic`), from the environment or from a file (use the file with Docker/Kubernetes secrets); set at most one. Refused over plain `http://` unless the host is this machine, Docker's `host.docker.internal` or a Tailscale address. Never logged, never sent to the browser, never written to a job file. |
 | `ANTHROPIC_API_KEY` | empty | The key of `LLM_PROVIDER=anthropic` when `LLM_API_KEY` and `LLM_API_KEY_FILE` are not set. Ignored by every other provider. Without a key the model stays off and no request is ever made. |
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | empty | Optional in-page conversation on a LiveKit server you run (or LiveKit Cloud). All three or none; off when none is set. `LIVEKIT_URL` is the public `wss://` signalling URL without a path (`ws://` only for localhost); the secret must be at least 32 characters. See [Conversation](#conversation-optional). |
-| `LIVEKIT_TOKEN_TTL_SECONDS` | `600` | Lifetime of a call token, 60 to 3600. A token is needed only to connect; the LiveKit server refreshes it for a connected client. |
+| `LIVEKIT_TOKEN_TTL_SECONDS` | `120` | Lifetime of a call token, 60 to 3600. A token is needed only to connect or reconnect (the page asks for a new one); a person the host removed can reuse a cached token for at most this long, and the collector keeps removing them from the room for that time. |
+| `INVITE_TTL_HOURS` | `168` | Lifetime of the invite link the host shares (1 to 8760); the default is 7 days. The host's invite card shows "Works until <date, time>". The invite works for many people until it expires; the lobby and the lock control who gets in. Participant tokens use `TOKEN_TTL_HOURS`. |
+| `LOBBY_DEFAULT` | `on` | `on` or `off`. Whether a new session starts with a lobby, where a person who joins waits until the host admits them. The host switches it per session. |
+| `RATE_LIMIT` | `on` | `on` or `off`. In-memory limits per collector process: 10 joins a minute per address and 30 per 10 minutes per session, 30 call tokens a minute per participant, 10 new sessions an hour per address. A refusal is `429 rate_limited` with `Retry-After`. |
+| `TRUST_PROXY` | `off` | `on` or `off`. `on` takes the client address from the left-most `X-Forwarded-For` entry. Only behind a reverse proxy that replaces that header with the real client address (Caddy does by default; nginx needs `proxy_set_header X-Forwarded-For $remote_addr`); anywhere else the header is forgeable and the limits would be too. Off: the address of the TCP connection. |
+| `POST_HOLD_DURING_TAKE` | `on` | `on` or `off`. While any session has a take running, queued heavy post-production jobs (`conform`, `transcribe`, `render`, short and thumbnail previews) stay queued with the stage `waiting for the take to end`; jobs that already run are not touched. They start when the last running take ends or its session ends. |
 | `POSTHOG_KEY`, `POSTHOG_HOST` | empty | Optional telemetry to a PostHog instance you operate. Off unless both are set; see [Telemetry](#telemetry). |
 | `LLM_TIMEOUT_MS` | `60000` | Per-request timeout, 1000 to 600000. A timeout counts as a failure: the built-in rules answer instead. |
 | `SHORTS_TIMEOUT_MS` | `120000` | Timeout of the one request that cuts clips (the shorts agent), 1000 to 600000: its prompt holds a whole transcript and Opus may think first. A timeout falls back on the rule-based clips. |
@@ -428,26 +436,102 @@ keys with `openai-compatible`.
 
 ## Conversation (optional)
 
-Off by default. When `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` are set, the session page shows a
-**Conversation** card above the setup: join, mute and unmute, camera on and off, leave and a grid of everyone who is in the
-call (remote screen shares get a full-width tile). Participants join through the same invite link as for recording; there
-is no second link and no account. The interface is available in English and Polish.
+Off by default. When `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` are set, the session page opens with the
+**Conversation** card at the top: one **Join the conversation** button (it needs no recording setup), mute and unmute,
+camera on and off, **Share screen** (shared with everyone, recorded only during takes; the button is hidden when the browser
+has no screen capture, as on phones), leave and a grid of everyone who is in the conversation (remote screen shares get a
+full-width tile). A guest the host lets in from the lobby joins the conversation automatically. Recording is a second step,
+**Prepare your recording**. Participants join through the same invite link as for recording; there is no second link and no account.
+The interface is available in English and Polish.
 
-- **Server.** `POST /api/sessions/:sid/call-token` (participant token required, session not ended) returns a LiveKit access
-  token (HS256 JWT signed with the API secret), the signalling URL, the room `sr-<sessionId>` (one room per session,
-  created by LiveKit on the first join) and the participant's identity (their participant id). The token lives
-  `LIVEKIT_TOKEN_TTL_SECONDS` (10 minutes by default). Everyone may publish microphone, camera and screen and may
-  subscribe, nothing else. The host additionally gets `roomAdmin` and a data channel, so mute and remove controls can be
-  added later without a new kind of token. Nobody gets `hidden` or `recorder`. The API secret never leaves the server; the
+- **Server.** `POST /api/sessions/:sid/call-token` (an `active` participant of a session that has not ended; 30 a minute per
+  participant) returns a LiveKit access token (HS256 JWT signed with the API secret), the signalling URL, the room
+  `sr-<sessionId>` (one room per session, created by LiveKit on the first join) and the participant's identity (their
+  participant id). The token lives `LIVEKIT_TOKEN_TTL_SECONDS` (2 minutes by default: it is only needed to connect or
+  reconnect, and the page asks again). A person waiting in the lobby, removed or gone gets `403` (`not_admitted`, `removed`, `left`).
+  Everyone may publish microphone, camera and screen and may subscribe, nothing else. The host additionally gets
+  `roomAdmin` and a data channel. Nobody gets `hidden` or `recorder`. The API secret never leaves the server; the
   browser only ever sees its own short-lived token. The page's Content-Security-Policy allows connections to that one
   LiveKit origin (`connect-src`) and no other. When the three variables are unset the endpoint answers `503`, the policy
   stays `connect-src 'self'`, and the `livekit-client` code is not even downloaded: the LiveKit client is loaded only
   when someone presses **Join the conversation**.
 - **Deployment.** Point `LIVEKIT_URL` at your LiveKit server (the key and secret come from its configuration, for
   example `keys:` in `livekit.yaml`). Keep them in the environment or in your secret store, never in the repository.
-  The server needs the usual LiveKit ports open (443 for `wss://` and TURN/TLS, 7881/tcp, 7882/udp, 3478/udp).
-- **Joining muted.** If the participant has not confirmed headphones, the call is joined muted, so that speakers do not
-  feed the call; unmuting is one click.
+  The server needs the usual LiveKit ports open (443 for `wss://`, 7881/tcp, 7882/udp, 3478/udp, 5349/tcp for TURN/TLS).
+  A complete, reviewable server setup for a single VPS that already runs a native `livekit.service` and nginx (config and
+  resource limits for the existing service, an additive nginx block for `wss://`, certbot, an install script that is a dry
+  run by default, firewall card, co-hosting limits and a real-network proof script) is prepared in
+  [`deploy/livekit/`](deploy/livekit) and described in [docs/livekit-server.md](docs/livekit-server.md); nothing in it is applied
+  by itself.
+- **Headphones and echo.** The recorded microphone is always raw. Without confirmed headphones the call sends a separate
+  capture of the same device with echo cancellation, noise suppression and auto gain on, so the remote voices do not
+  re-enter the call. Only when the browser applied that processing to the recorded track too (it can share it between two
+  captures of one device) is the call joined muted and the participant told to use headphones; unmuting is one click. A
+  call-only device always uses the processed capture and joins unmuted.
+- **Take bar.** There is no "Start recording" button outside a running take. The host sees **Start take** and **Stop
+  take**, who is ready, recording or call only, and how many takes are done. In setup a guest sees "You are ready: your
+  recording starts by itself when the host starts a take"; once consent, microphone and headphones are done, the recording
+  of every guest starts by itself for each take. A guest who joined a running take, or stopped their own recording
+  mid-take, sees a banner with what is still missing and a **Start recording** button (a late start). The recording
+  card's own stop button is **Stop my recording only** (secondary): it stops only that person's tracks and the take goes
+  on. After a stop each person sees "Take N saved" with their upload progress; the host sees who is still sending before
+  ending the session. A take left running for 2 hours shows the host a warning, because post-production jobs wait while
+  a take runs. **End session for everyone** is a secondary button, with a confirmation, in the host's Takes card; a host on
+  a call-only device gets the take controls and End session too.
+- **Moderation.** The host sees seats ("3 of 4 seats"), the lobby and lock switches, the waiting list with **Let in** and
+  **Deny** (Deny asks for confirmation), **Mute everyone**, and **Mute** and **Remove** for each person (removal keeps what
+  the person recorded so far). Roster rows show whether a person is in the conversation and whether they are muted; this is
+  taken from the host's own conversation connection, so it shows only while the host is in the conversation. When a mute
+  changes nothing the host sees a notice ("<name> is not in the conversation" or "<name>'s microphone is already off"). A person
+  waiting in the lobby is announced to the host by a banner at the top ("<name> wants to join · Let in · Deny"), a count in
+  the page title and an optional chime. A guest waiting in the lobby, denied, removed or gone sees a screen that says so:
+  "You left the waiting room" with **Ask to join again** (Leave in the lobby asks for confirmation), "The host did not let
+  you in", "You were removed". A guest who left a seat they held comes back with **Join the room again** (`POST /rejoin`).
+  A person who left the lobby before being admitted, was denied or was removed can open the join form again from the
+  invite link and joins as a new participant (new id and token); the old record stays, and their old local recordings can
+  be uploaded with the old token only while it still works. The lobby and the room lock are the control: the host can deny
+  again, lock the room or turn the lobby on.
+- **Devices that are not recorded.** A browser that can join the conversation but cannot record (ADR 0001, D7) shows the
+  conversation card and a short notice only (it says to open the link in Chrome or Edge on a computer to be recorded), and
+  the roster marks it "call only". The host sees a hint naming the call-only participants who will not be recorded.
+- **Microphone and upload notes.** One short banner per microphone state (silent, quiet, too loud) with what to do, an
+  explanation once when there are no headphones, and a calm line while uploads are slowed to keep the conversation smooth.
+
+### Running the room (collector API)
+
+The decisions are in [ADR 0001](docs/adr/0001-conversation-layer.md). What the collector enforces:
+
+- **Seats.** A seat is an `active` participant; there are four (`MAX_PARTICIPANTS`). A participant's status is `waiting`
+  (in the lobby, no seat), `active`, `left` or `removed`. Seats are freed by the host removing someone, by `POST /leave`,
+  and by abandonment: a guest (never the host) with no declared track, no open event stream and 5 minutes since their last
+  request is treated as gone when a seat is needed. A guest who has recorded something keeps the seat while offline.
+  `POST /join` answers `409` `session_full`, `session_locked`, `join_limit` (24 joins ever per session) or `lobby_full`
+  (8 waiting). A known participant who left a seat they held comes back with `POST /rejoin` and their own token, also when
+  the room is locked. One who left the lobby before being admitted, was denied or was removed gets `403` there (`not_admitted`
+  or `removed`) and can only join again through the invite link as a new participant, through the lobby and the lock.
+- **Lobby and lock.** `PATCH /settings {lobby?, locked?}` (host). With the lobby on, `POST /join` creates a `waiting`
+  participant; the host admits (`POST /participants/:pid/admit`, needs a free seat) or denies. A person in the lobby may only
+  read the view, listen to events and leave; everything else is `403 not_admitted`. Only the host sees the lobby in the roster.
+- **Takes.** `POST /take/start` and `/take/stop` (host) move one persisted state machine: idle, recording(n), idle. `409`
+  `take_running`, `no_take`, `session_ended`. Each change is a `take` event; ending the session closes a running take.
+  The manifest gets `takes: [{number, startedAtServerMs, endedAtServerMs}]`.
+- **Moderation (host).** `POST /participants/:pid/mute`, `/participants/mute-all` ask LiveKit to mute microphones
+  (`503 call_disabled` without a call, `502 call_unavailable` when LiveKit does not answer); a participant can unmute
+  again. The answer lists the muted participants (`muted: [...]`); when a single mute changes nothing, `muted` is empty
+  and `skipped` says why (`not_in_call` or `mic_off`). `POST /participants/:pid/remove` frees the seat, sends the person a final `you` event and closes their event
+  stream, and removes them from the LiveKit room. A LiveKit failure never blocks a removal: the collector is the authority,
+  and for `LIVEKIT_TOKEN_TTL_SECONDS` after a removal it checks the room every 5 seconds and removes the person again if a
+  cached token brought them back. A removed person keeps what they recorded: `PUT data`, `finalize` and `GET` of tracks they
+  already declared still work, new tracks, status and call tokens are `403 removed`. The manifest keeps their tracks with
+  `status: "removed"` (or `"left"`); a person who left or was removed without recording anything is left out.
+- **Rate limits.** See `RATE_LIMIT` and `TRUST_PROXY` above. The collector prints a warning at startup when `HOST` is not a
+  loopback address and `SESSION_CREATE_KEY` is unset: anybody who can reach it could create sessions and use up your
+  media server's minutes.
+- **Post-production.** While a take runs, heavy jobs wait (`POST_HOLD_DURING_TAKE`).
+
+Tests of the LiveKit side: `tests/unit/livekit-admin.test.ts` checks every request the collector sends to LiveKit against
+the SDK's own token verifier; `npm run test:integration` runs the same calls against the real server binary
+(`LIVEKIT_E2E_BIN="$(bash scripts/fetch-livekit-server.sh)" npm run test:integration`; skipped when the variable is unset).
 
 ### How the conversation relates to the recording
 
@@ -470,10 +554,13 @@ Consequences you can rely on:
   both. Your own screen is not drawn back to you.
 - The conversation continues between takes. Ending the session (by the host) leaves everyone's call.
 - Camera in the conversation follows "Record my camera": without a recorded camera there is nothing to send.
-- Echo: the microphone is raw on purpose (no echo cancellation), because it is the master recording. Use headphones, as the
-  setup already asks; without them the other side may hear themselves. Joining muted is the safeguard, not a cure.
-- Not covered here: a participant that is not on a Chromium desktop browser cannot record, so they cannot be part of
-  the conversation either (the conversation takes its devices from the recording setup).
+- Echo: the recorded microphone is raw on purpose (no echo cancellation), because it is the master recording. Use
+  headphones, as the setup already asks. Without them the call sends a separate capture of the same device with echo
+  cancellation, noise suppression and auto gain on, so the other side does not hear themselves; the recording is not
+  touched. If the browser shares the processing between the two captures, the call is joined muted and the participant is
+  told to use headphones.
+- Not covered here: a participant whose browser cannot record (not Chromium, a phone) takes part in the conversation as
+  "call only" and is not recorded: there is no recording setup on that device and no track of theirs in the manifest.
 
 ## Telemetry
 
@@ -537,8 +624,8 @@ The sample with the smallest round trip gives the offset. A track's start time i
 event, converted with the offset. A short beep plays when recording starts, and the host can trigger a beep for everyone
 at a scheduled server time. With headphones the beep does not reach the microphone, so the UI also asks for one clap.
 
-**Consent and visibility.** Nothing is recorded until a participant ticks the consent box and clicks "Start
-recording". The consent text says what is recorded and where it goes. Every participant sees the roster with who is
+**Consent and visibility.** Nothing is recorded until a participant ticks the consent box and the host starts a take (or the
+participant clicks "Start recording" in the take banner of a running take). The consent text says what is recorded and where it goes. Every participant sees the roster with who is
 recording which tracks. The collector stores the consent version and time per participant in the manifest.
 
 **Headphones.** Browsers have no headphone API. The setup screen pre-fills the "I am wearing headphones" checkbox from
@@ -554,13 +641,89 @@ npm run dev:web      # Vite dev server, proxies /api to http://127.0.0.1:8080
 npm run check        # typecheck, lint, unit tests
 ```
 
-### Acceptance test
+### Acceptance tests (end to end)
 
-`npm run test:e2e` builds nothing by itself: run `npm run build` first. It starts the built collector on port 18750
-(`E2E_PORT` to change it) with a throw-away data directory, opens two isolated browser contexts with fake camera and
-microphone, records a short session, cuts the guest's network for a few seconds (uploads retry, then resume), crashes
-the host's renderer mid-recording, reopens the session to resume the upload, ends the session while the guest is still
-recording and checks that the output files are seekable, decodable and described by a valid manifest.
+From a clean checkout, on Linux with `ffmpeg` and `ffprobe` installed:
+
+```sh
+npm ci
+npm run build                          # the e2e run starts the built collector from dist/
+npx playwright install chromium        # once; or attach your own browser, see below
+npm run test:e2e
+```
+
+`npm run test:e2e` starts, for the duration of the run and on loopback only:
+
+- the built collector on port 18750 (`E2E_PORT`) with a throw-away data directory, a stand-in speech engine, the
+  conversation switched on and the lobby off (`LOBBY_DEFAULT=off`; a spec about admission switches it on for its own session);
+- a real `livekit-server` with throw-away keys on port 17880 (`LIVEKIT_E2E_PORT`; the next three ports are the supervisor's control port
+  and the media ports, so one base port isolates a run: two runs on one machine need different `E2E_PORT` and `LIVEKIT_E2E_PORT`). The
+  binary is `LIVEKIT_E2E_BIN` when you set it, else the official release that `scripts/fetch-livekit-server.sh` downloads
+  into `.cache/livekit` and checks against a SHA-256 pinned in the script (cached: later runs need no network). The
+  release exists for Linux amd64 and arm64. On another system the run **fails** with that reason instead of skipping the
+  conversation specs: install `livekit-server` yourself (macOS: `brew install livekit`) and set `LIVEKIT_E2E_BIN`.
+
+The same steps run on every pull request in `.github/workflows/e2e.yml` (`npm run check`, `npm run build`, this suite;
+failed runs upload `test-results/` with the Playwright traces and the HTML report).
+
+Browser. The specs launch Chromium themselves with fake camera, microphone and screen-picker flags
+(`FAKE_MEDIA_ARGS` in `tests/support/room-e2e.ts`), or an installed Chrome with `E2E_BROWSER_CHANNEL=chrome`. To attach to a
+Chromium you started yourself, set `E2E_CDP_URL` to its debugging endpoint. Start it with the same flags:
+
+```sh
+google-chrome --headless=new --remote-debugging-port=9222 --user-data-dir="$(mktemp -d)" \
+  --use-fake-device-for-media-stream --use-fake-ui-for-media-stream \
+  --auto-select-desktop-capture-source="Entire screen" --autoplay-policy=no-user-gesture-required
+E2E_CDP_URL=http://127.0.0.1:9222 npm run test:e2e
+```
+
+Some specs need a participant whose Chrome flags differ (flags belong to the browser, not to a context). By default the specs launch
+that browser themselves with a file that ffmpeg makes, so `ffmpeg` must be installed; to attach to your own, start it like the one
+above with one more flag and set the variable:
+
+- `E2E_QUIET_CDP_URL` and `E2E_NORMAL_CDP_URL` (`call-audio.spec.ts`): a microphone that is too quiet and one of speech level,
+  `--use-file-for-fake-audio-capture=<wav>` with a sine tone at about -40 and -12 dBFS. (Chrome's default fake microphone is full
+  scale, which the level policy flags as clipping.)
+- `E2E_BUSY_CDP_URL` (`call-upload-policy.spec.ts`): a camera that records faster than the trickle rate (about 170 KiB/s against 96 KiB/s),
+  `--use-file-for-fake-video-capture=<y4m>` with video noise. Chrome's own test pattern uploads at about 55 KiB/s and would prove nothing.
+
+Everything runs with one worker because the participants share the machine, and without retries: a test that needs a retry
+is a flake to fix. The browser is software-rendered with fake devices, up to four encoders and a LiveKit room at once, so
+the default 5 s of `expect` is too short; `playwright.config.ts` sets 20 s for UI checks (waits that are slower by nature, such as
+the start of a take, state their own limit: 60 s for the recording badge). Measured on a shared 4-core VPS, from the host's click on "Start take" to the recording badge on each page: 0.5 to 1.6 s
+(`session.spec.ts` with nobody in the conversation, `call.spec.ts` and `call-dead-server.spec.ts` with both participants in it; one or two
+runs of each, one machine, load from other work moved the numbers more than the conversation did; older numbers from the per-person
+"Start recording" button, 4.4 to 11.1 s, no longer apply). Every spec that starts a take prints its own measurement (`take start` in the run output and in the
+report annotations).
+
+What runs (`tests/e2e/`):
+
+- `session.spec.ts`: the recording itself. Two participants record, one loses the network, one renderer is killed and resumes,
+  the host ends the session while the guest still records; the collector's tracks are remuxed, seekable and described by a valid
+  manifest; post-production of the result.
+- `call.spec.ts`: the conversation next to a take. Two browsers join the LiveKit room, see each other, mute, switch the camera
+  off and leave; the recorded tracks (audio not silent, camera not black) are unaffected.
+- `call-dead-server.spec.ts`: invariant I1 of [ADR 0001](docs/adr/0001-conversation-layer.md). The `livekit-server` process is killed
+  with SIGKILL in the middle of a take: both recordings stay complete, the call card shows the "conversation closed" message
+  without an uncaught exception, and the same person can join again after the server is started again.
+- `take.spec.ts`: host-controlled takes. The host starts and stops two takes; the ready guest records by itself, one who is not ready
+  joins late, a stop returns everyone to the running conversation; a guest's reload, a cut event stream and their own Stop never start
+  a recording.
+- `moderation.spec.ts`: lobby (admit, deny), lock, the four seats, and removal: the removed guest's call ends, their recording so far
+  is uploaded and kept, and neither the collector nor the media server lets them back in with the tokens they hold.
+- `call-mute.spec.ts`: the host mutes one guest and then everyone on the real server; the guest sees it and unmutes; the recorded
+  audio over the muted period is unchanged.
+- `call-only.spec.ts`: a browser without the origin private file system joins the conversation only, as "call only", outside takes and the manifest.
+- `call-screen.spec.ts`: a screen shared before a take is recorded from the same capture (one picker), outlives the take and ends on stop.
+- `call-audio.spec.ts`: the call's processed microphone next to the raw recorded one; the quiet-microphone warning and its dismissal.
+- `call-upload-policy.spec.ts`: during a take with the call connected the upload trickles (bounded by the policy's rate plus one batch);
+  after the stop everything uploads.
+- the post-production specs (`editor`, `export`, `layout`, `clips`, `timeline`, ...) below, which start from a synthetic session.
+
+Writing a new spec with several browsers: `tests/support/room-e2e.ts` has the building blocks (create a session, join N guests in
+separate contexts with fake media, set the recorders up, join the conversation, wait for tiles, start a take, end the session,
+read the manifest and check the recorded files for silence and black frames; Playwright traces of a failed test are kept) and
+`tests/support/livekit-control.ts` kills and restarts the media server from a test.
 
 `tests/e2e/editor.spec.ts` starts from a synthetic session written to the collector's storage (it needs `ffmpeg`), signs
 a host token with the fixed `E2E_SECRET` of `playwright.config.ts`, and drives the cutting tools on the project page:
@@ -573,23 +736,16 @@ deletes the export. `tests/e2e/layout.spec.ts` uses a two-camera session: it cha
 and checks the live preview's geometry, edits and resets a scene by hand, undoes the layout with the keyboard, reloads,
 seeks the preview with the test hook, cancels a 4K export and renders a vertical one.
 
-`tests/e2e/call.spec.ts` needs a LiveKit server binary: set `LIVEKIT_E2E_BIN` to a `livekit-server` executable and it is
-started in dev mode with throw-away keys next to the collector (`playwright.config.ts`); without it the spec is skipped. It joins
-the conversation from two browsers and checks that tiles, mute and leave work and that muting, turning the camera off
-and leaving never change the recorded tracks.
-
-It launches Chromium itself, so install one first (`npx playwright install chromium`) or pick an installed browser with
-`E2E_BROWSER_CHANNEL=chrome`. To attach to a Chromium you started yourself, set `E2E_CDP_URL`; for `session.spec.ts` it
-must have been started with the flags in `FAKE_MEDIA_ARGS` (see `tests/e2e/session.spec.ts`). The test runs with one
-worker because both participants share the machine. The guest also shares a screen (the browser must auto-select a
-capture source, which `FAKE_MEDIA_ARGS` does) and, during the take, stops that share and shares again (a second screen track); set `E2E_SCREEN=0` to leave the first screen track out.
+`session.spec.ts` also has the guest share a screen (the browser must auto-select a capture source, which `FAKE_MEDIA_ARGS` does)
+and, during the take, stop that share and share again (a second screen track); set `E2E_SCREEN=0` to leave the first screen track out.
 
 ## Limits and honest notes
 
-- Chromium only. Safari and Firefox are not supported.
+- Recording works in Chromium-based browsers only (Chrome, Edge, Brave). Safari and Firefox (and phones) can join the conversation as call only, without a recording.
 - The conversation (see above) needs a LiveKit server you run; UDP and TCP media fallbacks and TURN depend on its deployment.
   A guest who cannot reach it still records normally.
-- There is no rate limiting and no session expiry on the collector. Put it behind a reverse proxy and use
+- Rate limiting is in memory, per collector process (`RATE_LIMIT`, `TRUST_PROXY`): it resets on a restart and is not shared
+  between processes. There is no session expiry on the collector. Put it behind a reverse proxy and use
   `SESSION_CREATE_KEY` if it is reachable from the internet.
 - Tokens are passed in the `Authorization` header, except the live event stream, which uses a query parameter because
   `EventSource` cannot set headers. Do not log request URLs on the collector's proxy.
@@ -623,8 +779,9 @@ capture source, which `FAKE_MEDIA_ARGS` does) and, during the take, stops that s
   upload. The automated tests use the local driver; the driver was also tried once end to end (a two-person session,
   remuxed tracks and manifest written to the bucket) against a local SeaweedFS S3 gateway with path-style addressing.
 - Only one browser tab per session and device can record; a second tab is asked to wait until the first one is closed.
-- A participant who joins twice (for example after clearing site data) uses up a second place; there is no way to remove
-  a participant.
+- A participant who joins twice (for example after clearing site data) is a second participant and, once admitted, holds a
+  second seat until the host removes the first one or it is released as abandoned (a guest with no declared track, no open
+  event stream and 5 minutes since last seen). The host can remove any participant.
 - Remuxing browser output with `-c copy` can log `non monotonically increasing dts` warnings for variable frame rate
   screen captures. The files stay valid and seekable; drift and frame-rate fixes belong to post-production.
 - A single collector process owns a session; running several replicas against one bucket is not supported.

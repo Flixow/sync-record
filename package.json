@@ -16,8 +16,10 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p src/web/tsconfig.json",
     "lint": "eslint .",
     "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:e2e": "playwright test --workers=1",
     "smoke:image": "bash scripts/smoke-image.sh",
+    "test:deploy": "bash deploy/livekit/test/run.sh",
     "check": "npm run typecheck && npm run lint && npm run test"
   },
   "dependencies": {

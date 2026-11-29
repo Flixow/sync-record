@@ -1,5 +1,5 @@
 import { callTiles, gridColumns, type CallTile, type VideoSource } from "../lib/call-model.js";
-import { h, setChildren } from "../lib/dom.js";
+import { h, placeChildren, setChildren } from "../lib/dom.js";
 import type { Room } from "../lib/room.js";
 import { t } from "../i18n/index.js";
 import { banner, card } from "./layout.js";
@@ -14,26 +14,33 @@ interface TileView {
 }
 
 /**
- * The conversation card: join, mute, camera, leave and a grid of tiles. Tile elements (and the videos in them) live as long as
- * the tile does, so a picture does not flicker when somebody starts speaking.
+ * The conversation card, the top of the room page: one prominent "Join the conversation" action that needs no recording setup,
+ * mute, camera and leave, the screen share controls (a slot the room view fills) and a grid of tiles. Tile elements (and the
+ * videos in them) live as long as the tile does, so a picture does not flicker when somebody starts speaking.
  */
-export function callCard(room: Room): { el: HTMLElement; update: () => void } {
+export function callCard(room: Room): { el: HTMLElement; shareSlot: HTMLElement; update: () => void } {
   const button = (testId: string, classes: string, onclick: () => void): HTMLButtonElement =>
     h("button", { type: "button", class: classes, "data-testid": testId, onclick });
-  const joinButton = button("call-join", "btn btn-primary", () => void room.call?.join());
+  // `call-join` is the button of the old page and stays the id of the button; `join-conversation` names its label, so a test can click either.
+  const joinLabel = h("span", { "data-testid": "join-conversation" });
+  const joinButton = button("call-join", "btn btn-primary btn-large", () => void room.joinConversation());
+  joinButton.append(joinLabel);
   const muteButton = button("call-mute", "btn", () => void room.call?.toggleMic());
   const cameraButton = button("call-camera", "btn", () => void room.call?.toggleCamera());
   const leaveButton = button("call-leave", "btn btn-ghost", () => void room.call?.leave());
   const soundButton = button("call-sound", "btn btn-small", () => void room.call?.enableAudio());
+  const hint = h("p", { class: "hint" });
+  const joinHint = h("p", { class: "hint" });
   const status = h("p", { class: "hint", role: "status", "data-testid": "call-status" });
   const messages = h("div", { class: "banners" });
   const controls = h("div", { class: "row", role: "group", "aria-label": t("call.group") }, muteButton, cameraButton, leaveButton);
+  const shareSlot = h("div", { class: "stack" });
   const grid = h("div", { class: "call-grid", role: "list", "aria-label": t("call.grid"), "data-testid": "call-grid" });
   const body = h("div", { class: "stack" });
   const el = card(t("call.title"), body);
   soundButton.textContent = t("call.sound");
   leaveButton.textContent = t("call.leave");
-  setChildren(body, h("p", { class: "hint" }, t("call.hint")), messages, joinButton, status, controls, grid);
+  setChildren(body, hint, messages, joinButton, joinHint, status, controls, shareSlot, grid);
 
   const tiles = new Map<string, TileView>();
 
@@ -93,8 +100,14 @@ export function callCard(room: Room): { el: HTMLElement; update: () => void } {
     const inCall = call.state === "connected" || call.state === "reconnecting";
     const connecting = call.state === "connecting";
     joinButton.hidden = inCall;
-    joinButton.disabled = connecting || room.permission !== "granted";
-    joinButton.textContent = connecting ? t("call.joining") : t("call.join");
+    joinHint.hidden = inCall;
+    // A device that is not recorded has no recording to prepare and nothing to promise about one.
+    const callOnly = room.mode === "callOnly";
+    const recordingKinds = room.recordingKinds;
+    hint.textContent = t(callOnly ? "call.hint.callOnly" : "call.hint");
+    joinHint.textContent = t(callOnly ? "call.joinHint.callOnly" : "call.joinHint");
+    joinButton.disabled = connecting || room.mode === "unsupported";
+    joinLabel.textContent = connecting ? t("call.joining") : t("call.join");
     controls.hidden = !inCall;
     grid.hidden = !inCall;
     muteButton.textContent = call.micMuted ? t("call.unmute") : t("call.mute");
@@ -102,20 +115,18 @@ export function callCard(room: Room): { el: HTMLElement; update: () => void } {
     cameraButton.textContent = call.cameraMuted ? t("call.cameraOn") : t("call.cameraOff");
     cameraButton.setAttribute("aria-pressed", String(call.cameraMuted));
     cameraButton.disabled = !call.hasCamera;
-    status.textContent = inCall
-      ? call.state === "reconnecting"
-        ? t("call.state.reconnecting")
-        : call.members.length <= 1
-          ? t("call.alone")
-          : t("call.state.connected")
-      : room.permission !== "granted"
-        ? t("call.needMic")
-        : "";
+    status.textContent = inCall ? (call.state === "reconnecting" ? t("call.state.reconnecting") : call.members.length <= 1 ? t(room.isHost ? "call.alone.host" : "call.alone") : t("call.state.connected")) : "";
     setChildren(
       messages,
+      room.permission === "denied" && !inCall ? banner("error", t("call.denied"), "call-denied") : null,
       call.error ? banner("error", call.error, "call-error") : null,
-      inCall && call.micMuted && room.headphones !== "yes" ? banner("info", t("call.joinedMuted"), "call-joined-muted") : null,
-      inCall && !call.hasCamera && room.permission === "granted" ? h("p", { class: "hint" }, t("call.noCamera")) : null,
+      inCall && call.micMuted && call.micMutedByHost ? banner("info", t("call.muted.byHost"), "call-muted-by-host") : null,
+      // Only when the echo policy joined this person muted: muting yourself is your own choice and needs no explanation.
+      inCall && call.micMuted && call.micJoinedMuted && room.mode === "recorded" ? banner("info", t("call.joinedMuted"), "call-joined-muted") : null,
+      // A toggle in the conversation never touches the recording: while one runs, say so next to the control.
+      inCall && call.micMuted && recordingKinds.includes("audio") ? h("p", { class: "hint", "data-testid": "call-mic-recorded" }, t("call.stillRecorded.mic")) : null,
+      inCall && call.cameraMuted && call.hasCamera && recordingKinds.includes("camera") ? h("p", { class: "hint", "data-testid": "call-camera-recorded" }, t("call.stillRecorded.camera")) : null,
+      inCall && !call.hasCamera && room.permission === "granted" && room.mode === "recorded" ? h("p", { class: "hint" }, t("call.noCamera")) : null,
       inCall && call.audioBlocked ? h("div", { class: "banner banner-warn" }, h("p", {}, t("call.soundBlocked")), soundButton) : null,
     );
     const wanted = inCall ? callTiles(call.members) : [];
@@ -127,12 +138,8 @@ export function callCard(room: Room): { el: HTMLElement; update: () => void } {
       tiles.delete(key);
     }
     grid.style.setProperty("--call-cols", String(gridColumns(wanted.filter((tile) => tile.kind === "camera").length)));
-    // Move an element only when its place changed: a video that leaves the document pauses.
-    wanted.forEach((tile, index) => {
-      const element = updateTile(tile);
-      if (grid.children[index] !== element) grid.insertBefore(element, grid.children[index] ?? null);
-    });
+    placeChildren(grid, wanted.map((tile) => updateTile(tile)));
   }
 
-  return { el, update };
+  return { el, shareSlot, update };
 }

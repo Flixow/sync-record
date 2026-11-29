@@ -1,0 +1,45 @@
+# LiveKit server configuration for SyncRecord, for the native livekit.service. TEMPLATE: install.sh renders it into
+# <setup dir>/bundle/livekit.yaml and root-steps.sh installs it as ${LIVEKIT_CONFIG}. It holds no secret: the API key pair
+# comes from LIVEKIT_KEYS (an EnvironmentFile of the unit, installed root:livekit 0640 next to this file).
+# Reference: https://github.com/livekit/livekit/blob/v1.13.11/config-sample.yaml
+
+# Signalling (HTTP + WebSocket) is reachable only through nginx on ${PUBLIC_IP}:443; nothing else may talk to it directly.
+port: 7880
+bind_addresses:
+  - 127.0.0.1
+
+rtc:
+  # ICE over TCP (clients whose UDP is blocked). Must be exposed on the node: not behind TLS, not behind the mux.
+  tcp_port: 7881
+  # One UDP port for all media (instead of a 50000-60000 range): one firewall rule, one conntrack pattern.
+  udp_port: 7882
+  use_external_ip: true
+  # Only the public address is a candidate: no tailscale0 (100.x), docker0, IPv6 or loopback candidates leak to clients.
+  ips:
+    includes:
+      - ${PUBLIC_IP}/32
+
+turn:
+  enabled: true
+  # LiveKit hands browsers turn:<public ip>:3478 (udp) and turns:${TURN_HOST}:443 (tcp): the 443 is hardcoded, whatever
+  # tls_port is. The listener below is therefore reached by browsers only when TURN_ON_443=yes (nginx stream split).
+  domain: ${TURN_HOST}
+  udp_port: 3478
+  tls_port: 5349
+  # Certificate of ${TURN_HOST}: copied here by the certbot deploy hook (root:livekit 0640). LiveKit reads it at start.
+  cert_file: ${LIVEKIT_CONF_DIR}/tls/turn/fullchain.pem
+  key_file: ${LIVEKIT_CONF_DIR}/tls/turn/privkey.pem
+  bind_addresses:
+    - ${PUBLIC_IP}
+${TURN_PROXY_BLOCK}
+  # Relay sockets exist only to hand packets to this host's own media port; no client ever connects to them from outside.
+  relay_range_start: 30000
+  relay_range_end: 30199
+
+# Prometheus metrics, loopback only (bind_addresses above).
+prometheus:
+  port: 6789
+
+logging:
+  level: info
+  pion_level: error

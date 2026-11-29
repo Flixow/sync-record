@@ -8,22 +8,33 @@ import {
   type ClockResponse,
   type DeclareTrackRequest,
   type FinalizeRequest,
+  type JoinResponse,
   type Manifest,
   type MarkerEvent,
+  type MuteResponse,
+  type ParticipantActionResponse,
   type PresenceState,
   type RosterEntry,
   type ServerEvent,
+  type SessionSettings,
   type SessionView,
   type StatusRequest,
+  type TakeView,
   type TrackKind,
   type TrackStateResponse,
+  type UpdateSettingsRequest,
 } from "../shared/protocol.js";
+import { systemClock, type Clock } from "./clock.js";
 import type { Config } from "./config.js";
 import { HttpError } from "./errors.js";
+import type { CallAdmin } from "./livekit-admin.js";
+import { callRoomName } from "./livekit.js";
 import { buildManifest } from "./manifest.js";
-import type { ParticipantRecord, SessionRecord, TrackRecord } from "./model.js";
+import { normalizeSession, type ParticipantRecord, type SessionRecord, type TrackRecord } from "./model.js";
 import { remuxTrack } from "./remux.js";
+import { decideJoin, hasFreeSeat, isAbandoned, seatsUsed } from "./seats.js";
 import type { Storage } from "./storage/index.js";
+import { closeTakeAtEnd, runningTake, startTake, stopTake, takeView } from "./take.js";
 import { issueToken, type TokenClaims } from "./tokens.js";
 import { freeBytes } from "./post/jobs.js";
 
@@ -34,10 +45,13 @@ const MAX_TRACKS_PER_PARTICIPANT = 300;
 const MAX_STREAMS_PER_PARTICIPANT = 3;
 const TIMING_WINDOW_MS = 24 * 3_600_000;
 const INGEST_MIN_FREE_BYTES = 256 * 1024 * 1024;
+/** How often the enforcement sweep looks at the media server while a removal is recent. */
+export const SWEEP_INTERVAL_MS = 5000;
 
 interface Presence {
   state: PresenceState;
   kinds: TrackKind[];
+  callOnly: boolean;
 }
 
 interface TrackRuntime {
@@ -51,10 +65,20 @@ interface SessionRuntime {
   presence: Map<string, Presence>;
   streams: Map<string, Set<ServerResponse>>;
   tracks: Map<string, TrackRuntime>;
+  /** When each participant was last heard from (any authenticated request, or an event stream closing). Not persisted: a restart counts as being seen. */
+  lastSeen: Map<string, number>;
+  /** Participants removed from a call they may still hold a token for, and when: the sweep's worklist. Not persisted. */
+  removedAt: Map<string, number>;
   persistChain: Promise<void>;
 }
 
-const nowMs = (): number => performance.timeOrigin + performance.now();
+export interface CollectorOptions {
+  /** Time source of seats, takes and the sweep (tests inject one). Tokens keep the real clock. */
+  now?: Clock;
+  /** The media server's admin API. Null: no call, so nothing to mute or remove there. */
+  admin?: CallAdmin | null;
+  sweepIntervalMs?: number;
+}
 
 function slugify(name: string): string {
   const slug = name
@@ -84,13 +108,23 @@ export class Collector {
   private remuxChain: Promise<void> = Promise.resolve();
   private readonly remuxing = new Set<string>();
   private readonly heartbeat: NodeJS.Timeout;
+  private sweepTimer: NodeJS.Timeout | null = null;
+  private readonly now: Clock;
+  private readonly admin: CallAdmin | null;
+  private readonly sweepIntervalMs: number;
+  /** Called when a take starts or ends (the job runner re-checks its hold). */
+  onLiveTakesChanged: (() => void) | null = null;
   /** Called when a track could not be remuxed (the telemetry hook; carries nothing). */
   onRemuxFailed: (() => void) | null = null;
 
   constructor(
     private readonly config: Config,
     private readonly storage: Storage,
+    options: CollectorOptions = {},
   ) {
+    this.now = options.now ?? systemClock;
+    this.admin = options.admin ?? null;
+    this.sweepIntervalMs = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
     this.heartbeat = setInterval(() => {
       for (const runtime of this.sessions.values()) {
         for (const set of runtime.streams.values()) for (const res of set) res.write(": ping\n\n");
@@ -101,6 +135,7 @@ export class Collector {
 
   close(): void {
     clearInterval(this.heartbeat);
+    this.stopSweep();
     for (const runtime of this.sessions.values()) {
       for (const set of runtime.streams.values()) for (const res of set) res.end();
     }
@@ -111,6 +146,13 @@ export class Collector {
     await this.remuxChain;
   }
 
+  /** Sessions in memory that have a take running now. Sessions not loaded since a restart are not counted: nobody is connected to them. */
+  liveTakeCount(): number {
+    let count = 0;
+    for (const runtime of this.sessions.values()) if (runtime.record.endedAtMs === null && runningTake(runtime.record) !== null) count += 1;
+    return count;
+  }
+
   // ---- sessions ----------------------------------------------------------
 
   async createSession(name: string, createKey: string | undefined, userAgent: string | null) {
@@ -118,9 +160,17 @@ export class Collector {
       throw new HttpError(403, "create_key_invalid");
     }
     const id = randomBytes(10).toString("hex");
-    const record: SessionRecord = { id, createdAtMs: nowMs(), endedAtMs: null, participants: [], tracks: [] };
+    const record: SessionRecord = {
+      id,
+      createdAtMs: this.now(),
+      endedAtMs: null,
+      participants: [],
+      tracks: [],
+      settings: { lobby: this.config.lobbyDefault, locked: false },
+      takes: [],
+    };
     const runtime = this.adopt(record);
-    const host = this.addParticipant(runtime, name, true, userAgent);
+    const host = this.addParticipant(runtime, name, true, "active", userAgent);
     await this.persist(runtime);
     return {
       sessionId: id,
@@ -130,41 +180,230 @@ export class Collector {
     };
   }
 
-  async join(sid: string, name: string, userAgent: string | null) {
+  /**
+   * A new participant through the invite link: `waiting` when the session has a lobby, else seated. There is no `await` between
+   * the checks and the insert, so of several requests for the last seat exactly one wins.
+   */
+  async join(sid: string, name: string, userAgent: string | null): Promise<JoinResponse> {
     const runtime = await this.load(sid);
-    if (runtime.record.endedAtMs !== null) throw new HttpError(409, "session_ended");
-    if (runtime.record.participants.length >= MAX_PARTICIPANTS) throw new HttpError(409, "session_full");
-    const participant = this.addParticipant(runtime, name, false, userAgent);
+    const { record } = runtime;
+    if (record.endedAtMs !== null) throw new HttpError(409, "session_ended");
+    let decision = decideJoin(record.participants, record.settings);
+    if ("refused" in decision && decision.refused === "session_full") {
+      this.releaseAbandonedSeats(runtime);
+      decision = decideJoin(record.participants, record.settings);
+    }
+    if ("refused" in decision) throw new HttpError(409, decision.refused);
+    const participant = this.addParticipant(runtime, name, false, decision.status, userAgent);
     await this.persist(runtime);
     this.broadcastRoster(runtime);
-    return { sessionId: sid, participantId: participant.id, participantToken: this.participantToken(sid, participant) };
+    return { sessionId: sid, participantId: participant.id, participantToken: this.participantToken(sid, participant), status: participant.status };
+  }
+
+  /** A known participant who left (or whose seat was released as abandoned) takes a seat again. Not subject to the lobby or the lock: they were admitted before. */
+  async rejoin(sid: string, pid: string): Promise<JoinResponse> {
+    const runtime = await this.load(sid);
+    const participant = this.member(runtime, pid);
+    if (participant.status === "removed") throw new HttpError(403, "removed");
+    if (participant.status === "left") {
+      if (participant.admitted === false) throw new HttpError(403, "not_admitted"); // left the lobby before the host let them in: back through the invite link, and the lobby
+      if (runtime.record.endedAtMs !== null) throw new HttpError(409, "session_ended");
+      if (!hasFreeSeat(runtime.record.participants)) this.releaseAbandonedSeats(runtime);
+      if (!hasFreeSeat(runtime.record.participants)) throw new HttpError(409, "session_full");
+      participant.status = "active";
+      participant.leftAtMs = null;
+      await this.persist(runtime);
+      this.sendTo(runtime, pid, { type: "you", status: "active" });
+      this.broadcastRoster(runtime);
+    }
+    return { sessionId: sid, participantId: pid, participantToken: this.participantToken(sid, participant), status: participant.status };
   }
 
   async view(sid: string, pid: string): Promise<SessionView> {
     const runtime = await this.load(sid);
-    const caller = this.participant(runtime, pid);
+    const caller = this.member(runtime, pid);
     return {
       renewedToken: this.participantToken(sid, caller),
       ...(caller.host ? { renewedInviteToken: this.inviteToken(sid) } : {}),
       sessionId: sid,
       ended: runtime.record.endedAtMs !== null,
       maxParticipants: MAX_PARTICIPANTS,
-      roster: this.roster(runtime),
+      seatsUsed: seatsUsed(runtime.record.participants),
+      you: { participantId: caller.id, host: caller.host, status: caller.status, admitted: caller.admitted !== false },
+      settings: runtime.record.settings,
+      take: takeView(runtime.record),
+      roster: this.rosterFor(runtime, caller),
       callEnabled: this.config.call !== null,
     };
   }
 
-  /** Who the caller is in the call: only a participant of a session that has not ended may get a call token. */
+  /** Who the caller is in the call: only an active participant of a session that has not ended may get a call token. */
   async callParticipant(sid: string, pid: string): Promise<{ name: string; host: boolean }> {
     const runtime = await this.load(sid);
-    const caller = this.participant(runtime, pid);
+    const caller = this.seated(runtime, pid);
     if (runtime.record.endedAtMs !== null) throw new HttpError(409, "session_ended");
     return { name: caller.name, host: caller.host };
   }
 
+  async leave(sid: string, pid: string): Promise<ParticipantActionResponse> {
+    const runtime = await this.load(sid);
+    const participant = this.member(runtime, pid);
+    if (participant.host) throw new HttpError(409, "host_cannot_leave");
+    if (participant.status === "removed") throw new HttpError(403, "removed");
+    if (participant.status !== "left") {
+      participant.status = "left";
+      participant.leftAtMs = this.now();
+      runtime.presence.delete(pid);
+      await this.persist(runtime);
+      this.sendTo(runtime, pid, { type: "you", status: "left" });
+      this.broadcastRoster(runtime);
+    }
+    return this.actionResult(runtime, participant);
+  }
+
+  // ---- host controls -----------------------------------------------------
+
+  async updateSettings(sid: string, hostPid: string, patch: UpdateSettingsRequest): Promise<SessionSettings> {
+    const runtime = await this.load(sid);
+    this.hostOf(runtime, hostPid);
+    const settings = runtime.record.settings;
+    if (patch.lobby !== undefined) settings.lobby = patch.lobby;
+    if (patch.locked !== undefined) settings.locked = patch.locked;
+    await this.persist(runtime);
+    this.broadcast(runtime, { type: "settings", settings: { ...settings } });
+    return { ...settings };
+  }
+
+  async startTake(sid: string, hostPid: string): Promise<TakeView> {
+    const runtime = await this.load(sid);
+    this.hostOf(runtime, hostPid);
+    startTake(runtime.record, this.now());
+    return this.takeChanged(runtime);
+  }
+
+  async stopTake(sid: string, hostPid: string): Promise<TakeView> {
+    const runtime = await this.load(sid);
+    this.hostOf(runtime, hostPid);
+    stopTake(runtime.record, this.now());
+    return this.takeChanged(runtime);
+  }
+
+  async admit(sid: string, hostPid: string, targetPid: string): Promise<ParticipantActionResponse> {
+    const runtime = await this.load(sid);
+    this.hostOf(runtime, hostPid);
+    const target = this.target(runtime, targetPid);
+    if (runtime.record.endedAtMs !== null) throw new HttpError(409, "session_ended");
+    if (target.status !== "waiting") throw new HttpError(409, "not_waiting");
+    if (!hasFreeSeat(runtime.record.participants)) this.releaseAbandonedSeats(runtime);
+    if (!hasFreeSeat(runtime.record.participants)) throw new HttpError(409, "session_full");
+    target.status = "active";
+    delete target.admitted;
+    this.seen(runtime, target.id);
+    await this.persist(runtime);
+    this.sendTo(runtime, target.id, { type: "you", status: "active" });
+    this.broadcastRoster(runtime);
+    return this.actionResult(runtime, target);
+  }
+
+  async deny(sid: string, hostPid: string, targetPid: string): Promise<ParticipantActionResponse> {
+    const runtime = await this.load(sid);
+    this.hostOf(runtime, hostPid);
+    const target = this.target(runtime, targetPid);
+    if (target.status !== "waiting") throw new HttpError(409, "not_waiting");
+    await this.expel(runtime, target);
+    return this.actionResult(runtime, target);
+  }
+
+  /**
+   * Removes a participant from the session and, best effort, from the call. The collector is the authority: the seat is free and
+   * the person is out whether or not the media server answers, and the sweep keeps trying while a cached call token is still valid.
+   */
+  async remove(sid: string, hostPid: string, targetPid: string): Promise<ParticipantActionResponse> {
+    const runtime = await this.load(sid);
+    this.hostOf(runtime, hostPid);
+    const target = this.target(runtime, targetPid);
+    if (target.host) throw new HttpError(409, "cannot_target_host");
+    const heldCallToken = target.status !== "waiting";
+    if (target.status !== "removed") await this.expel(runtime, target);
+    if (heldCallToken && this.admin !== null && this.config.call !== null) {
+      runtime.removedAt.set(target.id, runtime.removedAt.get(target.id) ?? this.now());
+      try {
+        await this.admin.removeParticipant(callRoomName(sid), target.id);
+      } catch (error) {
+        console.warn(`removing ${target.id} from the call failed (the sweep retries): ${error instanceof Error ? error.message : "error"}`);
+      }
+      this.startSweep();
+    }
+    return this.actionResult(runtime, target);
+  }
+
+  async mute(sid: string, hostPid: string, targetPid: string): Promise<MuteResponse> {
+    const runtime = await this.load(sid);
+    this.hostOf(runtime, hostPid);
+    const admin = this.callAdmin();
+    const target = this.target(runtime, targetPid);
+    if (target.host) throw new HttpError(409, "cannot_target_host");
+    if (target.status !== "active") throw new HttpError(409, "not_active");
+    const room = callRoomName(sid);
+    try {
+      if (await admin.muteMicrophone(room, target.id)) return { muted: [target.id] };
+      // Nothing was muted: say whether the person is not in the conversation at all or their microphone is simply not live.
+      const inCall = (await admin.listParticipants(room)).some((entry) => entry.identity === target.id);
+      return { muted: [], skipped: inCall ? "mic_off" : "not_in_call" };
+    } catch {
+      throw new HttpError(502, "call_unavailable");
+    }
+  }
+
+  /** Mutes the microphone of every active participant except the host who is publishing one. They can unmute themselves. */
+  async muteAll(sid: string, hostPid: string): Promise<MuteResponse> {
+    const runtime = await this.load(sid);
+    this.hostOf(runtime, hostPid);
+    const admin = this.callAdmin();
+    const room = callRoomName(sid);
+    const muted: string[] = [];
+    try {
+      const inCall = await admin.listParticipants(room);
+      const targets = runtime.record.participants.filter((participant) => participant.status === "active" && !participant.host);
+      for (const participant of targets) {
+        if (inCall.find((entry) => entry.identity === participant.id)?.microphone !== "live") continue;
+        if (await admin.muteMicrophone(room, participant.id)) muted.push(participant.id);
+      }
+    } catch {
+      throw new HttpError(502, "call_unavailable", { muted });
+    }
+    return { muted };
+  }
+
+  /**
+   * One look at the media server: anybody removed less than a call-token lifetime ago who is in the room again (a cached token)
+   * is removed again. Resolves when done; runs on a timer only while a removal is recent.
+   */
+  async sweepRemoved(): Promise<void> {
+    const admin = this.admin;
+    const ttlMs = (this.config.call?.tokenTtlSeconds ?? 0) * 1000;
+    if (admin === null || !this.hasRecentRemoval(ttlMs)) {
+      this.stopSweep();
+      return;
+    }
+    const at = this.now();
+    for (const runtime of this.sessions.values()) {
+      const recent = [...runtime.removedAt].filter(([, removed]) => at - removed < ttlMs).map(([pid]) => pid);
+      if (recent.length === 0) continue;
+      const room = callRoomName(runtime.record.id);
+      try {
+        const present = await admin.listParticipants(room);
+        for (const entry of present) if (recent.includes(entry.identity)) await admin.removeParticipant(room, entry.identity);
+      } catch (error) {
+        console.warn(`call sweep of ${room} failed: ${error instanceof Error ? error.message : "error"}`);
+      }
+    }
+    if (!this.hasRecentRemoval(ttlMs)) this.stopSweep();
+  }
+
   async claimToken(sid: string, pid: string): Promise<ClaimLinkResponse> {
     const runtime = await this.load(sid);
-    if (!this.participant(runtime, pid).host) throw new HttpError(403, "host_only");
+    if (!this.member(runtime, pid).host) throw new HttpError(403, "host_only");
     const expiresAtMs = Date.now() + CLAIM_TTL_MS;
     const claimToken = issueToken(this.config.tokenSecret, { sid, role: "claim", pid, jti: randomUUID(), exp: expiresAtMs });
     return { claimToken, expiresAtMs };
@@ -180,22 +419,22 @@ export class Collector {
     used.push({ jti: claim.jti, exp: claim.exp });
     runtime.record.usedClaims = used;
     await this.persist(runtime);
-    return { sessionId: sid, participantId: host.id, participantToken: this.participantToken(sid, host), name: host.name };
+    return { sessionId: sid, participantId: host.id, participantToken: this.participantToken(sid, host), status: host.status, name: host.name };
   }
 
   clock(): ClockResponse {
-    const serverRecvMs = nowMs();
-    return { serverRecvMs, serverSendMs: nowMs() };
+    const serverRecvMs = this.now();
+    return { serverRecvMs, serverSendMs: this.now() };
   }
 
   /** Returns the state the participant reported before this call (undefined for the first report). */
   async setStatus(sid: string, pid: string, request: StatusRequest): Promise<PresenceState | undefined> {
     const runtime = await this.load(sid);
-    const participant = this.participant(runtime, pid);
+    const participant = this.seated(runtime, pid);
     const before = runtime.presence.get(pid)?.state;
-    runtime.presence.set(pid, { state: request.state, kinds: request.kinds });
+    runtime.presence.set(pid, { state: request.state, kinds: request.kinds, callOnly: request.callOnly === true });
     if (request.consentVersion !== undefined && participant.consent === null) {
-      participant.consent = { version: request.consentVersion, atMs: nowMs() };
+      participant.consent = { version: request.consentVersion, atMs: this.now() };
       await this.persist(runtime);
     }
     this.broadcastRoster(runtime);
@@ -204,13 +443,13 @@ export class Collector {
 
   async createMarker(sid: string): Promise<MarkerEvent> {
     const runtime = await this.load(sid);
-    const marker: MarkerEvent = { id: randomUUID(), atServerMs: nowMs() + MARKER_LEAD_MS };
+    const marker: MarkerEvent = { id: randomUUID(), atServerMs: this.now() + MARKER_LEAD_MS };
     this.broadcast(runtime, { type: "marker", marker });
     return marker;
   }
 
   /**
-   * Ends the session: no new participants or tracks, every connected client is told
+   * Ends the session: no new participants or tracks, a running take ends with it, every connected client is told
    * to stop, and each finalized track is remuxed. `force` finalizes tracks whose owner
    * never reported the end, using the bytes received so far.
    */
@@ -218,7 +457,8 @@ export class Collector {
     const runtime = await this.load(sid);
     const { record } = runtime;
     const firstEnd = record.endedAtMs === null;
-    if (firstEnd) record.endedAtMs = nowMs();
+    if (firstEnd) record.endedAtMs = this.now();
+    const takeClosed = firstEnd && closeTakeAtEnd(record, record.endedAtMs ?? this.now());
     if (force) {
       for (const track of record.tracks) {
         if (track.finalized) continue;
@@ -237,6 +477,10 @@ export class Collector {
       if (track.output?.status === "failed") track.output = null; // a repeated end retries failed remuxes
     }
     await this.persist(runtime);
+    if (takeClosed) {
+      this.broadcast(runtime, { type: "take", take: takeView(record) });
+      this.onLiveTakesChanged?.();
+    }
     if (firstEnd) this.broadcast(runtime, { type: "ended" });
     this.scheduleRemux(runtime);
     const manifest = await this.manifest(sid);
@@ -255,12 +499,13 @@ export class Collector {
 
   async declareTrack(sid: string, pid: string, request: DeclareTrackRequest): Promise<TrackStateResponse> {
     const runtime = await this.load(sid);
-    this.participant(runtime, pid);
+    const caller = this.member(runtime, pid);
     const existing = runtime.record.tracks.find((track) => track.id === request.trackId);
     if (existing) {
       if (existing.pid !== pid) throw new HttpError(403, "forbidden");
-      return this.trackState(sid, pid, existing.id);
+      return this.trackState(sid, pid, existing.id); // a retry of a declaration the participant already made, whatever their status is now
     }
+    this.assertSeated(caller);
     if (runtime.record.endedAtMs !== null) throw new HttpError(409, "session_ended");
     if (runtime.record.tracks.filter((track) => track.pid === pid).length >= MAX_TRACKS_PER_PARTICIPANT) throw new HttpError(409, "too_many_tracks");
     this.assertPlausibleTiming(runtime.record, request);
@@ -278,7 +523,7 @@ export class Collector {
       offsetMs: request.offsetMs,
       rttMs: request.rttMs,
       clockSamples: request.clockSamples,
-      declaredAtMs: nowMs(),
+      declaredAtMs: this.now(),
       finalized: null,
       output: null,
     });
@@ -286,6 +531,7 @@ export class Collector {
     return this.trackState(sid, pid, request.trackId);
   }
 
+  /** Data, finalize and state of a participant's own tracks: open to everyone but a person still in the lobby, removed and left included (what was recorded is theirs to finish uploading). */
   async trackState(sid: string, pid: string, tid: string): Promise<TrackStateResponse> {
     const runtime = await this.load(sid);
     const track = this.ownedTrack(runtime, pid, tid);
@@ -336,9 +582,10 @@ export class Collector {
 
   // ---- live events -------------------------------------------------------
 
+  /** Any known participant may listen, a person in the lobby or removed included: that is how they learn they were admitted or removed. */
   async subscribe(sid: string, pid: string, res: ServerResponse): Promise<void> {
     const runtime = await this.load(sid);
-    this.participant(runtime, pid);
+    const caller = this.member(runtime, pid);
     res.writeHead(200, {
       "content-type": "text/event-stream",
       "cache-control": "no-store",
@@ -352,11 +599,15 @@ export class Collector {
       if (oldest) oldest.end();
     }
     set.add(res);
-    this.send(res, { type: "roster", roster: this.roster(runtime) });
+    this.send(res, { type: "roster", roster: this.rosterFor(runtime, caller) });
+    this.send(res, { type: "settings", settings: { ...runtime.record.settings } });
+    this.send(res, { type: "take", take: takeView(runtime.record) });
+    if (caller.status !== "active") this.send(res, { type: "you", status: caller.status });
     if (runtime.record.endedAtMs !== null) this.send(res, { type: "ended" });
     this.broadcastRoster(runtime);
     res.on("close", () => {
       set.delete(res);
+      this.seen(runtime, pid);
       this.broadcastRoster(runtime);
     });
   }
@@ -364,7 +615,7 @@ export class Collector {
   private assertPlausibleTiming(record: SessionRecord, request: DeclareTrackRequest): void {
     const invalid = (field: string): HttpError => new HttpError(400, "invalid_field", { field });
     const startServerMs = request.startClientMs + request.offsetMs;
-    if (startServerMs < record.createdAtMs - TIMING_WINDOW_MS || startServerMs > nowMs() + TIMING_WINDOW_MS) throw invalid("startClientMs");
+    if (startServerMs < record.createdAtMs - TIMING_WINDOW_MS || startServerMs > this.now() + TIMING_WINDOW_MS) throw invalid("startClientMs");
     if (request.clockSamples.some((sample) => Math.abs(sample.offsetMs - request.offsetMs) > TIMING_WINDOW_MS)) throw invalid("clockSamples");
   }
 
@@ -375,6 +626,8 @@ export class Collector {
     if (free !== null && free < required) throw new HttpError(507, "disk_low", { freeBytes: free, requiredBytes: required });
   }
 
+
+
   // ---- internals ---------------------------------------------------------
 
   private adopt(record: SessionRecord): SessionRuntime {
@@ -383,6 +636,8 @@ export class Collector {
       presence: new Map(),
       streams: new Map(),
       tracks: new Map(),
+      lastSeen: new Map(record.participants.map((participant) => [participant.id, this.now()])),
+      removedAt: new Map(),
       persistChain: Promise.resolve(),
     };
     this.sessions.set(record.id, runtime);
@@ -394,7 +649,7 @@ export class Collector {
     if (cached) return cached;
     const raw = await this.storage.get(`session/${sid}/session.json`);
     if (!raw) throw new HttpError(404, "session_not_found");
-    const runtime = this.sessions.get(sid) ?? this.adopt(JSON.parse(raw.toString("utf8")) as SessionRecord);
+    const runtime = this.sessions.get(sid) ?? this.adopt(normalizeSession(JSON.parse(raw.toString("utf8")) as SessionRecord));
     this.scheduleRemux(runtime); // finishes work an earlier collector process did not complete
     return runtime;
   }
@@ -407,34 +662,138 @@ export class Collector {
     return runtime.persistChain;
   }
 
-  private addParticipant(runtime: SessionRuntime, name: string, host: boolean, userAgent: string | null): ParticipantRecord {
+  private addParticipant(runtime: SessionRuntime, name: string, host: boolean, status: "active" | "waiting", userAgent: string | null): ParticipantRecord {
+    const at = this.now();
     const participant: ParticipantRecord = {
       id: `p${runtime.record.participants.length + 1}-${slugify(name)}`,
       name,
       host,
-      joinedAtMs: nowMs(),
+      status,
+      ...(status === "waiting" ? { admitted: false } : {}),
+      joinedAtMs: at,
+      leftAtMs: null,
       userAgent: userAgent ? userAgent.slice(0, 300) : null,
       consent: null,
     };
     runtime.record.participants.push(participant);
+    runtime.lastSeen.set(participant.id, at);
     return participant;
   }
 
-  private participant(runtime: SessionRuntime, pid: string): ParticipantRecord {
+  private seen(runtime: SessionRuntime, pid: string): void {
+    runtime.lastSeen.set(pid, this.now());
+  }
+
+  /** A participant known to the session, whatever their status. Counts as being seen. */
+  private member(runtime: SessionRuntime, pid: string): ParticipantRecord {
     const found = runtime.record.participants.find((participant) => participant.id === pid);
     if (!found) throw new HttpError(403, "forbidden");
+    this.seen(runtime, pid);
     return found;
   }
 
+  /** What each status may do besides reading the view and listening to events: only `active` participants act in the session. */
+  private assertSeated(participant: ParticipantRecord): void {
+    if (participant.status === "active") return;
+    if (participant.status === "waiting") throw new HttpError(403, "not_admitted");
+    throw new HttpError(403, participant.status); // "removed" | "left"
+  }
+
+  private seated(runtime: SessionRuntime, pid: string): ParticipantRecord {
+    const participant = this.member(runtime, pid);
+    this.assertSeated(participant);
+    return participant;
+  }
+
+  private hostOf(runtime: SessionRuntime, pid: string): ParticipantRecord {
+    const participant = this.member(runtime, pid);
+    if (!participant.host) throw new HttpError(403, "host_only");
+    return participant;
+  }
+
+  private target(runtime: SessionRuntime, pid: string): ParticipantRecord {
+    const found = runtime.record.participants.find((participant) => participant.id === pid);
+    if (!found) throw new HttpError(404, "participant_not_found");
+    return found;
+  }
+
+  private callAdmin(): CallAdmin {
+    if (this.admin === null || this.config.call === null) throw new HttpError(503, "call_disabled");
+    return this.admin;
+  }
+
   private ownedTrack(runtime: SessionRuntime, pid: string, tid: string): TrackRecord {
+    const caller = this.member(runtime, pid);
+    if (caller.status === "waiting") throw new HttpError(403, "not_admitted");
     const track = runtime.record.tracks.find((candidate) => candidate.id === tid);
     if (!track) throw new HttpError(404, "track_not_found");
     if (track.pid !== pid) throw new HttpError(403, "forbidden");
     return track;
   }
 
+  private actionResult(runtime: SessionRuntime, participant: ParticipantRecord): ParticipantActionResponse {
+    return { participantId: participant.id, status: participant.status, seatsUsed: seatsUsed(runtime.record.participants) };
+  }
+
+  /** Marks the participant removed, tells them, closes their event streams and frees the seat. */
+  private async expel(runtime: SessionRuntime, participant: ParticipantRecord): Promise<void> {
+    participant.status = "removed";
+    participant.leftAtMs = this.now();
+    runtime.presence.delete(participant.id);
+    await this.persist(runtime);
+    this.sendTo(runtime, participant.id, { type: "you", status: "removed" });
+    for (const res of runtime.streams.get(participant.id) ?? []) res.end();
+    runtime.streams.delete(participant.id);
+    this.broadcastRoster(runtime);
+  }
+
+  /** Frees the seats of participants who are gone without saying so (see `isAbandoned`). Called only when a seat is needed. */
+  private releaseAbandonedSeats(runtime: SessionRuntime): void {
+    const at = this.now();
+    let freed = false;
+    for (const participant of runtime.record.participants) {
+      const facts = {
+        hasTracks: runtime.record.tracks.some((track) => track.pid === participant.id),
+        online: (runtime.streams.get(participant.id)?.size ?? 0) > 0,
+        lastSeenMs: runtime.lastSeen.get(participant.id) ?? participant.joinedAtMs,
+      };
+      if (!isAbandoned(participant, facts, at)) continue;
+      participant.status = "left";
+      participant.leftAtMs = at;
+      runtime.presence.delete(participant.id);
+      freed = true;
+    }
+    if (freed) this.broadcastRoster(runtime);
+  }
+
+  private async takeChanged(runtime: SessionRuntime): Promise<TakeView> {
+    await this.persist(runtime);
+    const take = takeView(runtime.record);
+    this.broadcast(runtime, { type: "take", take });
+    this.onLiveTakesChanged?.();
+    return take;
+  }
+
+  private hasRecentRemoval(ttlMs: number): boolean {
+    const at = this.now();
+    for (const runtime of this.sessions.values()) for (const removed of runtime.removedAt.values()) if (at - removed < ttlMs) return true;
+    return false;
+  }
+
+  private startSweep(): void {
+    if (this.sweepTimer !== null) return;
+    this.sweepTimer = setInterval(() => void this.sweepRemoved(), this.sweepIntervalMs);
+    this.sweepTimer.unref();
+  }
+
+  private stopSweep(): void {
+    if (this.sweepTimer === null) return;
+    clearInterval(this.sweepTimer);
+    this.sweepTimer = null;
+  }
+
   private inviteToken(sid: string): string {
-    return issueToken(this.config.tokenSecret, { sid, role: "invite", exp: Date.now() + this.config.tokenTtlMs });
+    return issueToken(this.config.tokenSecret, { sid, role: "invite", exp: Date.now() + this.config.inviteTtlMs });
   }
 
   private participantToken(sid: string, participant: ParticipantRecord): string {
@@ -474,30 +833,47 @@ export class Collector {
       endReason: request.endReason,
       clockSamples: request.clockSamples,
       markers: request.markers,
-      atMs: nowMs(),
+      atMs: this.now(),
     };
   }
 
-  private roster(runtime: SessionRuntime): RosterEntry[] {
-    return runtime.record.participants.map((participant) => {
-      const presence = runtime.presence.get(participant.id);
-      return {
-        participantId: participant.id,
-        name: participant.name,
-        host: participant.host,
-        online: (runtime.streams.get(participant.id)?.size ?? 0) > 0,
-        state: presence?.state ?? "idle",
-        kinds: presence?.kinds ?? [],
-      };
-    });
+
+  /** The roster one participant sees: the active ones, and the lobby too for the host. Nothing for someone who is not in the session (a stranger in the lobby must not read who is talking). */
+  private rosterFor(runtime: SessionRuntime, viewer: ParticipantRecord): RosterEntry[] {
+    if (viewer.status !== "active") return [];
+    return runtime.record.participants
+      .filter((participant) => participant.status === "active" || (participant.status === "waiting" && viewer.host))
+      .map((participant) => {
+        const presence = runtime.presence.get(participant.id);
+        return {
+          participantId: participant.id,
+          name: participant.name,
+          host: participant.host,
+          online: (runtime.streams.get(participant.id)?.size ?? 0) > 0,
+          status: participant.status,
+          state: presence?.state ?? "idle",
+          kinds: presence?.kinds ?? [],
+          ...(presence?.callOnly ? { callOnly: true } : {}),
+        };
+      });
   }
 
   private broadcastRoster(runtime: SessionRuntime): void {
-    this.broadcast(runtime, { type: "roster", roster: this.roster(runtime) });
+    this.broadcast(runtime, { type: "roster", roster: [] }); // the placeholder list is replaced by each recipient's own
   }
 
-  private broadcast(runtime: SessionRuntime, event: ServerEvent): void {
-    for (const set of runtime.streams.values()) for (const res of set) this.send(res, event);
+  /** `ended` reaches every connected participant; the other shared events only the active ones (a `roster` is built for each recipient). */
+  private broadcast(runtime: SessionRuntime, event: Exclude<ServerEvent, { type: "you" }>): void {
+    for (const [pid, set] of runtime.streams) {
+      const viewer = runtime.record.participants.find((participant) => participant.id === pid);
+      if (!viewer || (event.type !== "ended" && viewer.status !== "active")) continue;
+      const personal = event.type === "roster" ? { type: "roster" as const, roster: this.rosterFor(runtime, viewer) } : event;
+      for (const res of set) this.send(res, personal);
+    }
+  }
+
+  private sendTo(runtime: SessionRuntime, pid: string, event: ServerEvent): void {
+    for (const res of runtime.streams.get(pid) ?? []) this.send(res, event);
   }
 
   private send(res: ServerResponse, event: ServerEvent): void {
@@ -544,4 +920,3 @@ export class Collector {
     await this.storage.put(`session/${sid}/manifest.json`, Buffer.from(JSON.stringify(manifest, null, 2)));
   }
 }
-

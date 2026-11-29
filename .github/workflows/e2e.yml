@@ -1,0 +1,68 @@
+name: e2e
+
+# The whole acceptance suite against a real livekit-server: typecheck, lint and unit tests first, then the built collector, headless
+# Chromium with fake devices and the pinned livekit-server release (scripts/fetch-livekit-server.sh, checksum-verified).
+on:
+  pull_request:
+    branches: ["feat/**", main, master, "release/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # ffmpeg and ffprobe: the unit tests, the post-production jobs and the e2e checks of the recorded files use them.
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: Pinned livekit-server version
+        id: livekit
+        run: echo "version=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' scripts/fetch-livekit-server.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache livekit-server
+        uses: actions/cache@v4
+        with:
+          path: .cache/livekit
+          key: livekit-server-${{ steps.livekit.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+
+      # Downloads and verifies the release when the cache is cold; a no-op (no network) when it is warm.
+      - name: Fetch livekit-server
+        run: bash scripts/fetch-livekit-server.sh
+
+      - name: End-to-end tests
+        run: npm run test:e2e
+
+      - name: Upload test results and traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results
+          path: |
+            test-results
+            playwright-report
+          if-no-files-found: ignore
+          retention-days: 7

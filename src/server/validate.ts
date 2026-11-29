@@ -43,7 +43,7 @@ export function kind(value: unknown, field: string): TrackKind {
   return value as TrackKind;
 }
 
-const END_REASONS: readonly EndReason[] = ["stopped", "trackEnded", "sessionEnded", "crash", "forced", "error"];
+const END_REASONS: readonly EndReason[] = ["stopped", "takeStopped", "removed", "trackEnded", "sessionEnded", "crash", "forced", "error"];
 export function endReason(value: unknown, field: string): EndReason {
   if (typeof value !== "string" || !(END_REASONS as readonly string[]).includes(value)) throw bad(field);
   return value as EndReason;

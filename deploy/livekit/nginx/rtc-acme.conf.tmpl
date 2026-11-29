@@ -1,0 +1,16 @@
+# SyncRecord LiveKit, step 1: ACME HTTP-01 for ${RTC_HOST} and ${TURN_HOST}. ADDITIVE: one server block that only answers
+# these two names on port 80, so no other site of this nginx is touched. Installed by root-steps.sh (step acme) into the
+# http-level include directory of nginx; `nginx -t` runs before the reload and a failing test removes this file again.
+server {
+    listen 80;
+    server_name ${RTC_HOST} ${TURN_HOST};
+
+    location ^~ /.well-known/acme-challenge/ {
+        root ${ACME_WEBROOT};
+        default_type text/plain;
+    }
+
+    location / {
+        return 404;
+    }
+}

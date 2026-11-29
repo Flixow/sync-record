@@ -21,6 +21,14 @@ export interface Config {
   tokenSecret: string;
   createKey: string | null;
   tokenTtlMs: number;
+  /** How long an invite token (the link the host shares) stays valid. Participant tokens use `tokenTtlMs`. */
+  inviteTtlMs: number;
+  /** New sessions start with the lobby on (joins wait for the host) when true. The host can switch it per session. */
+  lobbyDefault: boolean;
+  /** Rate limits on join, call-token and create-session (in memory, per collector process). */
+  rateLimit: boolean;
+  /** Believe the left-most X-Forwarded-For entry as the client address. Only behind a reverse proxy that sets it. */
+  trustProxy: boolean;
   maxUploadBytes: number;
   storageDriver: StorageDriverName;
   localDir: string;
@@ -48,6 +56,8 @@ export interface PostConfig {
   threads: number;
   /** A job refuses to start when the post directory has less free space than this. */
   minFreeBytes: number;
+  /** While any session has a running take, queued heavy jobs wait (running ones are not touched): the media server and the jobs share a CPU. */
+  holdDuringTake: boolean;
   /** keep-exports: proxies are deleted once an export finished; keep-all: nothing is deleted automatically. */
   retention: "keep-exports" | "keep-all";
   /** Target loudness of exports, LUFS integrated. */
@@ -62,6 +72,23 @@ export interface PostConfig {
 }
 
 type Env = Record<string, string | undefined>;
+
+/** Hosts that only this machine can reach. Anything else is exposed to a network. */
+export function isLoopbackHost(host: string): boolean {
+  const bare = host.replace(/^\[|\]$/g, "").toLowerCase();
+  return bare === "localhost" || bare === "::1" || /^127(\.\d{1,3}){3}$/.test(bare);
+}
+
+/** Warnings to print once at startup (the process prints them; a function so that it can be tested). */
+export function startupWarnings(config: Pick<Config, "host" | "createKey">): string[] {
+  const warnings: string[] = [];
+  if (!isLoopbackHost(config.host) && config.createKey === null) {
+    warnings.push(
+      `warning: HOST=${config.host} is reachable from outside and SESSION_CREATE_KEY is not set: anybody who can reach this server can create sessions (and use your media server minutes). Set SESSION_CREATE_KEY.`,
+    );
+  }
+  return warnings;
+}
 
 function text(env: Env, key: string): string | undefined {
   const value = env[key]?.trim();
@@ -84,6 +111,15 @@ const COMPUTE_TYPES = ["default", "auto", "int8", "int8_float32", "int8_float16"
 function computeType(value: string): string {
   if (!COMPUTE_TYPES.includes(value)) throw new Error(`ASR_COMPUTE_TYPE must be one of ${COMPUTE_TYPES.join(", ")}`);
   return value;
+}
+
+/** `on` or `off`; anything else is a configuration error rather than a silent default. */
+function onOff(env: Env, key: string, fallback: boolean): boolean {
+  const raw = text(env, key)?.toLowerCase();
+  if (raw === undefined) return fallback;
+  if (raw === "on") return true;
+  if (raw === "off") return false;
+  throw new Error(`${key} must be 'on' or 'off'`);
 }
 
 function number(env: Env, key: string, fallback: number, min: number, max: number): number {
@@ -209,6 +245,10 @@ export function loadConfig(env: Env = process.env): Config {
     tokenSecret,
     createKey: text(env, "SESSION_CREATE_KEY") ?? null,
     tokenTtlMs: integer(env, "TOKEN_TTL_HOURS", 72, 1, 24 * 365) * 3_600_000,
+    inviteTtlMs: integer(env, "INVITE_TTL_HOURS", 168, 1, 24 * 365) * 3_600_000,
+    lobbyDefault: onOff(env, "LOBBY_DEFAULT", true),
+    rateLimit: onOff(env, "RATE_LIMIT", true),
+    trustProxy: onOff(env, "TRUST_PROXY", false),
     maxUploadBytes: integer(env, "MAX_UPLOAD_BYTES", 16 * 1024 * 1024, 1024, 256 * 1024 * 1024),
     storageDriver: driverRaw,
     localDir,
@@ -225,6 +265,7 @@ export function loadConfig(env: Env = process.env): Config {
       nice: integer(env, "POST_NICE", 10, 0, 19),
       threads: integer(env, "POST_THREADS", 0, 0, 64),
       minFreeBytes: integer(env, "POST_MIN_FREE_GB", 10, 0, 100_000) * 1024 ** 3,
+      holdDuringTake: onOff(env, "POST_HOLD_DURING_TAKE", true),
       retention,
       loudnessLufs: number(env, "LOUDNESS_LUFS", -16, -40, -5),
       truePeakDb: number(env, "TRUE_PEAK_DBTP", -1, -9, 0),

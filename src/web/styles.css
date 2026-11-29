@@ -243,6 +243,44 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, input[ty
 .roster-row .muted { grid-column: 2; }
 .roster-name { font-weight: 600; }
 .tag { margin-left: 0.4rem; font-size: 0.7rem; font-weight: 600; background: var(--brand-soft); color: var(--brand-text); padding: 0.05rem 0.45rem; border-radius: 99px; }
+/* Room page: the conversation comes first; recording setup is a quieter, secondary step. */
+.card-secondary { background: var(--glass-solid); box-shadow: none; border: 1px solid var(--hairline); }
+.card-secondary .step:first-of-type { padding-top: 0.75rem; margin-top: 0.75rem; border-top: 1px solid var(--hairline); }
+.card-secondary h2 { font-size: 1.05rem; }
+.card-secondary::before { display: none; }
+.prepare-status { margin: 0; font-size: 0.9rem; color: var(--muted); }
+.prepare-status[data-ready="true"] { color: var(--ok); font-weight: 600; }
+.end-row { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--hairline); }
+/* Notes (microphone warning, echo, upload mode) occupy no room while nothing is shown. */
+.notes { gap: 0.5rem; }
+.notes:not(:has(> :not([hidden]))) { display: none; }
+.status-line { margin: 0; font-size: 0.88rem; color: var(--muted); }
+.take-head { justify-content: space-between; align-items: baseline; }
+.take-status { margin: 0; font-weight: 600; }
+.take-timer { font-size: 1.1rem; }
+.take-own { margin: 0; font-weight: 600; }
+.take-banner { border-width: 2px; padding: 0.9rem 1rem; }
+.take-banner strong { font-size: 1.05rem; }
+.take-banner .btn { margin-top: 0.25rem; }
+.lobby-alert { margin-bottom: 1rem; border-width: 2px; }
+.lobby-alert-list { margin: 0 0 0.4rem; }
+.lobby-alert-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.2rem 0; }
+.lobby-alert-text { font-weight: 600; }
+.lobby-alert .person-actions { grid-column: auto; margin-top: 0; }
+.readiness .roster-row { grid-template-columns: auto 1fr; }
+.people-head { justify-content: space-between; align-items: baseline; }
+.people-head h2 { margin: 0; }
+.card[data-testid="people-panel"] > * + * { margin-top: 0.9rem; }
+.card[data-testid="people-panel"] h3 { margin: 0; font-size: 1rem; }
+.seats { font-size: 0.9rem; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.seats[data-full="true"] { color: var(--warn); }
+.roster-who { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.2rem; min-width: 0; }
+.roster-who .tag { margin-left: 0.2rem; }
+.person-actions { grid-column: 2; margin-top: 0.3rem; gap: 0.4rem; }
+.waiting-row { grid-template-columns: 1fr; }
+.waiting-row .person-actions { grid-column: 1; }
+.membership h2 { margin-bottom: 0.5rem; }
+.membership .stack > p { margin: 0; }
 /* Conversation stage: a grid of tiles, screens span the full row. */
 .call-grid { display: grid; gap: 0.6rem; grid-template-columns: repeat(var(--call-cols, 1), minmax(0, 1fr)); margin: 0.75rem 0; }
 .call-tile { position: relative; margin: 0; aspect-ratio: 16 / 9; border-radius: var(--r-base); overflow: hidden; background: #0f172a; color: #fff; border: 2px solid transparent; transition: border-color var(--dur-fast) var(--ease-out); }
@@ -279,7 +317,23 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, input[ty
   :root { --glass-blur: 6px; }
 }
 @media (max-width: 860px) {
-  .grid-2, .room-grid { grid-template-columns: minmax(0, 1fr); }
+  .grid-2 { grid-template-columns: minmax(0, 1fr); }
+  /* One list instead of two columns; `data-slot` (room-view.ts) says where each part goes. */
+  /* The grid above aligns its items to the start; in a column that would shrink short cards to their content. */
+  .room-grid { display: flex; flex-direction: column; gap: 0; align-items: stretch; }
+  .room-grid > .main-col, .room-grid > .side-col { display: contents; }
+  .room-grid [data-slot="notice"] { order: 1; }
+  .room-grid [data-slot="membership"] { order: 2; }
+  .room-grid [data-slot="call"] { order: 3; }
+  .room-grid [data-slot="take"] { order: 4; }
+  .room-grid [data-slot="people"] { order: 5; }
+  .room-grid [data-slot="notes"] { order: 6; }
+  .room-grid [data-slot="recording"] { order: 7; }
+  .room-grid [data-slot="invite"] { order: 8; }
+  .room-grid [data-slot="prepare"] { order: 9; }
+  .room-grid [data-slot="after"] { order: 10; }
+  .room-grid [data-slot="local"] { order: 11; }
+  .room-grid [data-slot="notice"], .room-grid [data-slot="notes"] { margin-bottom: 1.25rem; }
   .topbar { width: calc(100% - 1rem); margin-top: 0.5rem; top: 0.5rem; padding-left: 0.75rem; }
   .page { padding: 1.25rem 0.5rem 3rem; }
   .hero { padding: 1.25rem; }

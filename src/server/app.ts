@@ -2,14 +2,26 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
-import { MAX_PARTICIPANTS, type CallTokenResponse, type DeclareTrackRequest, type FinalizeRequest, type StatusRequest } from "../shared/protocol.js";
+import {
+  MAX_PARTICIPANTS,
+  type CallTokenResponse,
+  type DeclareTrackRequest,
+  type FinalizeRequest,
+  type SettingsResponse,
+  type StatusRequest,
+  type TakeResponse,
+  type UpdateSettingsRequest,
+} from "../shared/protocol.js";
+import { systemClock, type Clock } from "./clock.js";
 import { Collector } from "./collector.js";
 import type { Config } from "./config.js";
 import { HttpError } from "./errors.js";
+import { LivekitAdmin, type CallAdmin } from "./livekit-admin.js";
 import { callRoomName, issueCallToken, livekitOrigins } from "./livekit.js";
 import { postRoutes } from "./post/api.js";
 import type { AsrEngine } from "./post/asr.js";
 import { PostProduction } from "./post/index.js";
+import { clientAddress, createRateLimits, enforce } from "./rate-limit.js";
 import type { Storage } from "./storage/index.js";
 import { createTelemetry } from "./telemetry.js";
 import { verifyToken, type TokenClaims } from "./tokens.js";
@@ -53,10 +65,24 @@ export interface App {
   post: PostProduction;
 }
 
-export function createApp(config: Config, storage: Storage, asr?: AsrEngine): App {
-  const collector = new Collector(config, storage);
+export interface AppOptions {
+  /** Time source of seats, takes, the sweep and the rate limits (tests inject one). */
+  now?: Clock;
+  /** The media server's admin API. Default: LiveKit's, when a call is configured. */
+  admin?: CallAdmin | null;
+  /** Sweep interval for tests; see `SWEEP_INTERVAL_MS`. */
+  sweepIntervalMs?: number;
+}
+
+export function createApp(config: Config, storage: Storage, asr?: AsrEngine, options: AppOptions = {}): App {
+  const now = options.now ?? systemClock;
+  const admin = options.admin !== undefined ? options.admin : config.call ? new LivekitAdmin(config.call) : null;
+  const collector = new Collector(config, storage, { now, admin, ...(options.sweepIntervalMs === undefined ? {} : { sweepIntervalMs: options.sweepIntervalMs }) });
+  const limits = createRateLimits(config.rateLimit, now);
   const csp = contentSecurityPolicy(config.call);
   const post = new PostProduction(config, storage, asr);
+  post.jobs.holdHeavy = () => config.post.holdDuringTake && collector.liveTakeCount() > 0;
+  collector.onLiveTakesChanged = () => post.jobs.pump();
   const telemetry = createTelemetry(config.telemetry);
   post.jobs.onFailed = (job) => telemetry.capture("job_failed", { kind: job.kind });
   post.jobs.onDone = (job) => {
@@ -67,9 +93,9 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine): Ap
     void handle(req, res).catch((error: unknown) => fail(res, error));
   });
 
-  function json(res: ServerResponse, status: number, body: unknown): void {
+  function json(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
     const payload = JSON.stringify(body);
-    res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers });
     res.end(payload);
   }
 
@@ -79,7 +105,7 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine): Ap
       return;
     }
     if (error instanceof HttpError) {
-      json(res, error.status, { error: error.code, ...error.extra });
+      json(res, error.status, { error: error.code, ...error.extra }, error.headers);
       return;
     }
     console.error("unhandled request error", error);
@@ -149,6 +175,7 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine): Ap
       return;
     }
     if (method === "POST" && parts[0] === "sessions" && parts.length === 1) {
+      enforce(limits.createPerAddress, clientAddress(req, config.trustProxy));
       const body = await readJson(req, SMALL_BODY_BYTES);
       const name = v.displayName(body.name, "name", 60);
       const createKey = body.createKey === undefined ? undefined : v.str(body.createKey, "createKey", 200);
@@ -163,9 +190,11 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine): Ap
 
     if (method === "POST" && rest.length === 1 && rest[0] === "join") {
       claims(req, url, "invite", sid);
+      enforce(limits.joinPerAddress, clientAddress(req, config.trustProxy));
+      enforce(limits.joinPerSession, sid);
       const body = await readJson(req, SMALL_BODY_BYTES);
       const joined = await collector.join(sid, v.displayName(body.name, "name", 60), userAgent(req));
-      telemetry.capture("session_joined", { participants: (await collector.view(sid, joined.participantId)).roster.length });
+      telemetry.capture("session_joined", { participants: (await collector.view(sid, joined.participantId)).seatsUsed });
       json(res, 201, joined);
       return;
     }
@@ -191,9 +220,66 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine): Ap
       await collector.subscribe(sid, who.pid, res);
       return;
     }
+    if (method === "POST" && rest.length === 1 && rest[0] === "leave") {
+      json(res, 200, await collector.leave(sid, who.pid));
+      return;
+    }
+    if (method === "POST" && rest.length === 1 && rest[0] === "rejoin") {
+      enforce(limits.joinPerAddress, clientAddress(req, config.trustProxy));
+      json(res, 200, await collector.rejoin(sid, who.pid));
+      return;
+    }
+    if (method === "PATCH" && rest.length === 1 && rest[0] === "settings") {
+      host(req, url, sid);
+      const body = await readJson(req, SMALL_BODY_BYTES);
+      const patch: UpdateSettingsRequest = {};
+      for (const key of ["lobby", "locked"] as const) {
+        if (body[key] === undefined) continue;
+        if (typeof body[key] !== "boolean") throw new HttpError(400, "invalid_field", { field: key });
+        patch[key] = body[key];
+      }
+      const response: SettingsResponse = { settings: await collector.updateSettings(sid, who.pid, patch) };
+      json(res, 200, response);
+      return;
+    }
+    if (method === "POST" && rest.length === 2 && rest[0] === "take" && (rest[1] === "start" || rest[1] === "stop")) {
+      host(req, url, sid);
+      const take = rest[1] === "start" ? await collector.startTake(sid, who.pid) : await collector.stopTake(sid, who.pid);
+      const response: TakeResponse = { take };
+      json(res, 200, response);
+      return;
+    }
+    if (method === "POST" && rest[0] === "participants") {
+      host(req, url, sid);
+      if (rest.length === 2 && rest[1] === "mute-all") {
+        json(res, 200, await collector.muteAll(sid, who.pid));
+        return;
+      }
+      if (rest.length === 3) {
+        const pid = v.str(rest[1], "participantId", 64);
+        if (rest[2] === "admit") {
+          json(res, 200, await collector.admit(sid, who.pid, pid));
+          return;
+        }
+        if (rest[2] === "deny") {
+          json(res, 200, await collector.deny(sid, who.pid, pid));
+          return;
+        }
+        if (rest[2] === "remove") {
+          json(res, 200, await collector.remove(sid, who.pid, pid));
+          return;
+        }
+        if (rest[2] === "mute") {
+          json(res, 200, await collector.mute(sid, who.pid, pid));
+          return;
+        }
+      }
+      throw new HttpError(404, "not_found");
+    }
     if (method === "POST" && rest.length === 1 && rest[0] === "call-token") {
       if (!config.call) throw new HttpError(503, "call_disabled");
       const caller = await collector.callParticipant(sid, who.pid);
+      enforce(limits.callTokenPerParticipant, `${sid}/${who.pid}`);
       const issued = issueCallToken(config.call, { room: callRoomName(sid), identity: who.pid, name: caller.name, host: caller.host });
       const body: CallTokenResponse = {
         url: config.call.url,
@@ -215,10 +301,13 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine): Ap
       const state = body.state;
       if (state !== "idle" && state !== "ready" && state !== "recording" && state !== "stopped") throw new HttpError(400, "invalid_field", { field: "state" });
       if (!Array.isArray(body.kinds)) throw new HttpError(400, "invalid_field", { field: "kinds" });
+      if (body.callOnly !== undefined && typeof body.callOnly !== "boolean") throw new HttpError(400, "invalid_field", { field: "callOnly" });
+      if (body.callOnly === true && (state === "recording" || body.kinds.length > 0)) throw new HttpError(400, "invalid_field", { field: "callOnly" });
       const request: StatusRequest = {
         state,
         kinds: body.kinds.map((item) => v.kind(item, "kinds")),
         ...(body.consentVersion === undefined ? {} : { consentVersion: v.str(body.consentVersion, "consentVersion", 40) }),
+        ...(body.callOnly === undefined ? {} : { callOnly: body.callOnly }),
       };
       const before = await collector.setStatus(sid, who.pid, request);
       if (request.state === "recording" && before !== "recording") {

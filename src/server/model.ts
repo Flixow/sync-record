@@ -1,12 +1,24 @@
-import type { ClockSample, EndReason, MarkerRecord, TrackKind } from "../shared/protocol.js";
+import type { ClockSample, EndReason, MarkerRecord, ParticipantStatus, SessionSettings, TrackKind } from "../shared/protocol.js";
 
 export interface ParticipantRecord {
   id: string;
   name: string;
   host: boolean;
+  /** See ParticipantStatus. Sessions written before the lobby existed have none: they are `active`. */
+  status: ParticipantStatus;
+  /** False for somebody who joined the lobby and never got a seat: leaving does not turn them into a person who may come back. Absent (true) in older sessions. */
+  admitted?: boolean;
   joinedAtMs: number;
+  /** When the participant left or was removed; null while they hold a seat or wait. */
+  leftAtMs: number | null;
   userAgent: string | null;
   consent: { version: string; atMs: number } | null;
+}
+
+export interface TakeRecord {
+  number: number;
+  startedAtMs: number;
+  endedAtMs: number | null;
 }
 
 export interface TrackRecord {
@@ -48,4 +60,23 @@ export interface SessionRecord {
   participants: ParticipantRecord[];
   tracks: TrackRecord[];
   usedClaims?: { jti: string; exp: number }[];
+  settings: SessionSettings;
+  /** Takes in the order they were started; at most the last one is running. */
+  takes: TakeRecord[];
+}
+
+/** Fills the fields that sessions persisted by an older collector do not have. */
+export function normalizeSession(raw: SessionRecord): SessionRecord {
+  const record = raw as Partial<SessionRecord> & Pick<SessionRecord, "id" | "createdAtMs" | "endedAtMs" | "tracks">;
+  const participants = (record.participants ?? []).map((participant) => ({
+    ...participant,
+    status: participant.status ?? ("active" as const),
+    leftAtMs: participant.leftAtMs ?? null,
+  }));
+  return {
+    ...record,
+    participants,
+    settings: record.settings ?? { lobby: false, locked: false },
+    takes: record.takes ?? [],
+  };
 }
