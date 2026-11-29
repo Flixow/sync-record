@@ -1,17 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
-import { chromium, expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { E2E_DATA_DIR } from "../../playwright.config.js";
 import { prepareEpisode } from "../support/project-page.js";
-
-// Chromium flags that replace the camera, microphone and the screen picker with synthetic sources.
-export const FAKE_MEDIA_ARGS = [
-  "--use-fake-device-for-media-stream",
-  "--use-fake-ui-for-media-stream",
-  "--auto-select-desktop-capture-source=Entire screen",
-  "--autoplay-policy=no-user-gesture-required",
-];
+import { RoomHarness, launchE2EBrowser, noteTakeStart, stopTakeAndEndSession } from "../support/room-e2e.js";
 
 interface ManifestTrack {
   kind: string;
@@ -33,12 +26,18 @@ interface Manifest {
 }
 
 let browser: Browser;
+let rooms: RoomHarness;
 
 test.beforeAll(async () => {
-  // E2E_CDP_URL attaches to an already running Chromium (it must have been started with FAKE_MEDIA_ARGS).
-  browser = process.env.E2E_CDP_URL
-    ? await chromium.connectOverCDP(process.env.E2E_CDP_URL)
-    : await chromium.launch({ channel: process.env.E2E_BROWSER_CHANNEL || undefined, args: FAKE_MEDIA_ARGS });
+  browser = await launchE2EBrowser();
+});
+
+test.beforeEach(() => {
+  rooms = new RoomHarness(browser);
+});
+
+test.afterEach(async () => {
+  await rooms.finish();
 });
 
 test.afterAll(async () => {
@@ -60,7 +59,7 @@ async function cuesBeforeClusters(file: string): Promise<boolean> {
   return cues !== -1 && cluster !== -1 && cues < cluster;
 }
 
-async function setUp(page: Page, options: { screen?: boolean } = {}): Promise<void> {
+async function setUp(page: Page): Promise<void> {
   // Either the permission button shows up, or the browser already granted access and the devices are listed.
   const allow = page.getByTestId("allow-media");
   const mic = page.getByTestId("mic-select");
@@ -73,14 +72,11 @@ async function setUp(page: Page, options: { screen?: boolean } = {}): Promise<vo
   // Headphones: one click skips the step.
   await page.getByTestId("hp-skip").click();
   await expect(page.getByTestId("hp-skipped")).toBeVisible();
-  if (options.screen) await page.getByTestId("want-screen").check();
   await page.getByTestId("consent").check();
   await expect(page.getByTestId("start-recording")).toBeEnabled();
 }
 
-async function newParticipantContext(): Promise<BrowserContext> {
-  return browser.newContext({ baseURL: test.info().project.use.baseURL ?? "" });
-}
+const newParticipantContext = (): Promise<BrowserContext> => rooms.newContext();
 
 test("two participants record, one tab is killed and resumes, the collector outputs remuxed tracks and a manifest", async () => {
   const baseURL = test.info().project.use.baseURL ?? "";
@@ -110,14 +106,20 @@ test("two participants record, one tab is killed and resumes, the collector outp
 
   // ---- both set up; nothing records before the click ----
   await setUp(host);
-  await setUp(guest, { screen: process.env.E2E_SCREEN !== "0" });
+  await setUp(guest);
   await expect(host.getByTestId("roster")).toContainText("Bartek");
   await expect(host.getByTestId("roster")).not.toContainText("recording");
 
+  const sharesAtStart = process.env.E2E_SCREEN !== "0";
+  const clicked = Date.now();
   await guest.getByTestId("start-recording").click();
   await host.getByTestId("start-recording").click();
-  await expect(host.getByTestId("rec-badge")).toBeVisible();
-  await expect(guest.getByTestId("rec-badge")).toBeVisible();
+  await expect(host.getByTestId("rec-badge")).toBeVisible({ timeout: 60_000 });
+  noteTakeStart("host, no conversation joined", clicked);
+  await expect(guest.getByTestId("rec-badge")).toBeVisible({ timeout: 60_000 });
+  noteTakeStart("guest, no conversation joined", clicked);
+  // the screen picker needs the guest's own click: the share starts a screen recorder of the running take
+  if (sharesAtStart) await guest.getByTestId("share-screen").click();
   await expect(host.getByTestId("clap-prompt")).toBeVisible();
 
   // a highlight flagged with the M key lands in the manifest of the host's tracks
@@ -133,7 +135,6 @@ test("two participants record, one tab is killed and resumes, the collector outp
   await host.waitForTimeout(6000);
 
   // ---- the guest stops sharing the screen and shares again: a second screen track, the take goes on ----
-  const sharesAtStart = process.env.E2E_SCREEN !== "0";
   if (sharesAtStart) {
     await expect(guest.getByTestId("stop-sharing")).toBeEnabled();
     await expect(guest.getByTestId("share-screen")).toBeDisabled();
@@ -181,14 +182,7 @@ test("two participants record, one tab is killed and resumes, the collector outp
   await host.waitForTimeout(3000);
 
   // ---- the host stops and ends the session while the guest is still recording ----
-  await host.getByTestId("stop-recording").click();
-  await expect(host.getByTestId("finished-done")).toBeVisible({ timeout: 60_000 });
-  await host.getByTestId("end-session").click();
-  await expect(guest.getByTestId("session-ended")).toBeVisible({ timeout: 30_000 });
-  await expect(guest.getByTestId("finished-done")).toBeVisible({ timeout: 60_000 });
-  await expect(host.getByTestId("results")).toBeVisible();
-  await expect(host.locator('[data-testid="results"] [data-status="ok"]').first()).toBeVisible({ timeout: 90_000 });
-  await expect(host.locator('[data-testid="results"] [data-status="pending"], [data-testid="results"] [data-status="receiving"], [data-testid="results"] [data-status="failed"]')).toHaveCount(0, { timeout: 90_000 });
+  await stopTakeAndEndSession(host, [guest]);
 
   // ---- what the collector wrote ----
   const sessionDir = path.join(E2E_DATA_DIR, "session", sessionId);
@@ -218,8 +212,8 @@ test("two participants record, one tab is killed and resumes, the collector outp
       expect(track.file).toMatch(/^(audio|camera|screen)(-\d+)?\.webm$/);
       expect(track.bytesReceived).toBeGreaterThan(0);
       expect(track.clock.samples.length).toBeGreaterThan(0);
-      // the start beep is played once, when the take starts: a share started later never heard it
-      if (!(track.kind === "screen" && track.segment > 1)) expect(track.markers.some((marker) => marker.kind === "start-beep")).toBe(true);
+      // the start beep is played once, when the take starts: a share is started by its own click, after that, and never heard it
+      if (track.kind !== "screen") expect(track.markers.some((marker) => marker.kind === "start-beep")).toBe(true);
       // Both browsers run on this machine as the collector does, so the handshake must find almost no offset.
       expect(Math.abs(track.clock.offsetMs)).toBeLessThan(1000);
       expect(track.clock.uncertaintyMs ?? Infinity).toBeLessThan(250);

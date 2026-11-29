@@ -597,13 +597,68 @@ npm run dev:web      # Vite dev server, proxies /api to http://127.0.0.1:8080
 npm run check        # typecheck, lint, unit tests
 ```
 
-### Acceptance test
+### Acceptance tests (end to end)
 
-`npm run test:e2e` builds nothing by itself: run `npm run build` first. It starts the built collector on port 18750
-(`E2E_PORT` to change it) with a throw-away data directory, opens two isolated browser contexts with fake camera and
-microphone, records a short session, cuts the guest's network for a few seconds (uploads retry, then resume), crashes
-the host's renderer mid-recording, reopens the session to resume the upload, ends the session while the guest is still
-recording and checks that the output files are seekable, decodable and described by a valid manifest.
+From a clean checkout, on Linux with `ffmpeg` and `ffprobe` installed:
+
+```sh
+npm ci
+npm run build                          # the e2e run starts the built collector from dist/
+npx playwright install chromium        # once; or attach your own browser, see below
+npm run test:e2e
+```
+
+`npm run test:e2e` starts, for the duration of the run and on loopback only:
+
+- the built collector on port 18750 (`E2E_PORT`) with a throw-away data directory, a stand-in speech engine, the
+  conversation switched on and the lobby off (`LOBBY_DEFAULT=off`; a spec about admission switches it on for its own session);
+- a real `livekit-server` with throw-away keys on port 17880 (`LIVEKIT_E2E_PORT`; the next three ports are the supervisor's control port
+  and the media ports, so one base port isolates a run: two runs on one machine need different `E2E_PORT` and `LIVEKIT_E2E_PORT`). The
+  binary is `LIVEKIT_E2E_BIN` when you set it, else the official release that `scripts/fetch-livekit-server.sh` downloads
+  into `.cache/livekit` and checks against a SHA-256 pinned in the script (cached: later runs need no network). The
+  release exists for Linux amd64 and arm64. On another system the run **fails** with that reason instead of skipping the
+  conversation specs: install `livekit-server` yourself (macOS: `brew install livekit`) and set `LIVEKIT_E2E_BIN`.
+
+The same steps run on every pull request in `.github/workflows/e2e.yml` (`npm run check`, `npm run build`, this suite;
+failed runs upload `test-results/` with the Playwright traces and the HTML report).
+
+Browser. The specs launch Chromium themselves with fake camera, microphone and screen-picker flags
+(`FAKE_MEDIA_ARGS` in `tests/support/room-e2e.ts`), or an installed Chrome with `E2E_BROWSER_CHANNEL=chrome`. To attach to a
+Chromium you started yourself, set `E2E_CDP_URL` to its debugging endpoint. Start it with the same flags:
+
+```sh
+google-chrome --headless=new --remote-debugging-port=9222 --user-data-dir="$(mktemp -d)" \
+  --use-fake-device-for-media-stream --use-fake-ui-for-media-stream \
+  --auto-select-desktop-capture-source="Entire screen" --autoplay-policy=no-user-gesture-required
+E2E_CDP_URL=http://127.0.0.1:9222 npm run test:e2e
+```
+
+Everything runs with one worker because the participants share the machine, and without retries: a test that needs a retry
+is a flake to fix. The browser is software-rendered with fake devices, up to four encoders and a LiveKit room at once, so
+the default 5 s of `expect` is too short; `playwright.config.ts` sets 20 s for UI checks (waits that are slower by nature, such as
+the start of a take, state their own limit: 60 s for the recording badge). Measured on a shared 4-core VPS, from the click on
+"Start recording" to the recording badge: 4.4 to 6.6 s with nobody in the conversation (`session.spec.ts`, three runs) and 2.5 to
+11.1 s with both participants in it (`call.spec.ts` and `call-dead-server.spec.ts`, ten runs, two participants each). The load of
+the machine, which was shared with other work, moved these numbers more than the conversation did: the quietest runs of both
+kinds were about 2.5 to 3 s. Every spec that starts a take prints its own measurement (`take start` in the run output and in the
+report annotations).
+
+What runs (`tests/e2e/`):
+
+- `session.spec.ts`: the recording itself. Two participants record, one loses the network, one renderer is killed and resumes,
+  the host ends the session while the guest still records; the collector's tracks are remuxed, seekable and described by a valid
+  manifest; post-production of the result.
+- `call.spec.ts`: the conversation next to a take. Two browsers join the LiveKit room, see each other, mute, switch the camera
+  off and leave; the recorded tracks (audio not silent, camera not black) are unaffected.
+- `call-dead-server.spec.ts`: invariant I1 of [ADR 0001](docs/adr/0001-conversation-layer.md). The `livekit-server` process is killed
+  with SIGKILL in the middle of a take: both recordings stay complete, the call card shows the "conversation closed" message
+  without an uncaught exception, and the same person can join again after the server is started again.
+- the post-production specs (`editor`, `export`, `layout`, `clips`, `timeline`, ...) below, which start from a synthetic session.
+
+Writing a new spec with several browsers: `tests/support/room-e2e.ts` has the building blocks (create a session, join N guests in
+separate contexts with fake media, set the recorders up, join the conversation, wait for tiles, start a take, end the session,
+read the manifest and check the recorded files for silence and black frames; Playwright traces of a failed test are kept) and
+`tests/support/livekit-control.ts` kills and restarts the media server from a test.
 
 `tests/e2e/editor.spec.ts` starts from a synthetic session written to the collector's storage (it needs `ffmpeg`), signs
 a host token with the fixed `E2E_SECRET` of `playwright.config.ts`, and drives the cutting tools on the project page:
@@ -616,16 +671,8 @@ deletes the export. `tests/e2e/layout.spec.ts` uses a two-camera session: it cha
 and checks the live preview's geometry, edits and resets a scene by hand, undoes the layout with the keyboard, reloads,
 seeks the preview with the test hook, cancels a 4K export and renders a vertical one.
 
-`tests/e2e/call.spec.ts` needs a LiveKit server binary: set `LIVEKIT_E2E_BIN` to a `livekit-server` executable and it is
-started in dev mode with throw-away keys next to the collector (`playwright.config.ts`); without it the spec is skipped. It joins
-the conversation from two browsers and checks that tiles, mute and leave work and that muting, turning the camera off
-and leaving never change the recorded tracks.
-
-It launches Chromium itself, so install one first (`npx playwright install chromium`) or pick an installed browser with
-`E2E_BROWSER_CHANNEL=chrome`. To attach to a Chromium you started yourself, set `E2E_CDP_URL`; for `session.spec.ts` it
-must have been started with the flags in `FAKE_MEDIA_ARGS` (see `tests/e2e/session.spec.ts`). The test runs with one
-worker because both participants share the machine. The guest also shares a screen (the browser must auto-select a
-capture source, which `FAKE_MEDIA_ARGS` does) and, during the take, stops that share and shares again (a second screen track); set `E2E_SCREEN=0` to leave the first screen track out.
+`session.spec.ts` also has the guest share a screen (the browser must auto-select a capture source, which `FAKE_MEDIA_ARGS` does)
+and, during the take, stop that share and share again (a second screen track); set `E2E_SCREEN=0` to leave the first screen track out.
 
 ## Limits and honest notes
 
