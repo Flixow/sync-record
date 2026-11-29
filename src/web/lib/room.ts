@@ -1,41 +1,43 @@
 import {
   CONSENT_VERSION,
+  type ClockSample,
   type EndReason,
   type Manifest,
   type MarkerEvent,
+  type ParticipantStatus,
   type PresenceState,
   type RosterEntry,
   type ServerEvent,
+  type SessionSettings,
+  type SessionView,
+  type TakeView,
   type TrackKind,
-  type ClockSample,
 } from "../../shared/protocol.js";
 import { ApiError, SessionApi, saveCredentials, type StoredCredentials } from "./api.js";
-import { playBeep, unlockAudio } from "./audio.js";
-import { Call, type CallSource } from "./call.js";
+import { Call, type CallSource, type CallTrackWish } from "./call.js";
+import { CallCapture, isProcessed, planMic, type MicPlan } from "./call-capture.js";
 import { ClockSync, clientNowMs } from "./clock.js";
-import {
-  listDevices,
-  measureBleed,
-  onDeviceChange,
-  openCamera,
-  openMic,
-  openScreen,
-  streamSettings,
-  watchLevel,
-  type DeviceLists,
-} from "./devices.js";
+import { measureBleed, type DeviceLists } from "./devices.js";
 import { guessHeadphones, type BleedVerdict, type HeadphoneGuess } from "./headphones.js";
-import { LocalRecording } from "./opfs.js";
-import { TrackRecorder, pickMime } from "./recorder.js";
+import { LevelMonitor } from "./level-monitor.js";
+import type { LevelState } from "./level-policy.js";
+import type { LocalRecording } from "./opfs.js";
+import { browserEnv, type EventStreamLike, type RecorderLike, type RoomEnv } from "./room-env.js";
+import { ScreenCapture } from "./screen-capture.js";
 import { screenControls, takeContinues, type ScreenControls } from "./screen-share.js";
 import { minutesLeft, storageLevel, type StorageLevel } from "./storage-math.js";
+import { decideCaptureMode } from "./support.js";
+import { TakeController, sameTake, takeNotice, type TakeFacts, type TakeNotice } from "./take-controller.js";
+import { uploadMode, type UploadMode } from "./upload-policy.js";
 import { Uploader } from "./uploader.js";
 import { t } from "../i18n/index.js";
-import { supported } from "./support.js";
 
+/** `finished` means the session has ended. Between takes the room is in `setup`, with the conversation going on. */
 export type Phase = "setup" | "recording" | "finished";
 export type Permission = "unknown" | "granted" | "denied";
 export type Headphones = "unset" | "yes" | "skipped";
+/** `recorded`: this device records. `callOnly`: it only takes part in the conversation. `unsupported`: it can do neither. */
+export type RoomMode = "recorded" | "callOnly" | "unsupported";
 
 export interface Notice {
   id: number;
@@ -49,25 +51,55 @@ export interface StorageInfo {
   free: number;
 }
 
+/** What this participant knows about the session: the settings, the take, the seats and their own place in it. */
+export interface SessionMirror {
+  /** False until the first answer of the collector. */
+  loaded: boolean;
+  settings: SessionSettings;
+  take: TakeView;
+  seatsUsed: number;
+  maxParticipants: number;
+  you: { participantId: string; host: boolean };
+  status: ParticipantStatus;
+}
+
+/** A warning about the recorded microphone; `ok` is never shown. */
+export type MicWarning = Exclude<LevelState, "ok">;
+
 /** Round trip recorded when the clock handshake could not run; the manifest treats it as "offset unknown". */
 export const UNKNOWN_RTT_MS = 1e9;
 const LOCK_PREFIX = "syncrecord:session:";
+const IDLE_TAKE: TakeView = { number: 0, state: "idle", takeId: null, startedAtServerMs: null, endedAtServerMs: null };
 
 /**
- * All logic of one participant in one session: devices, consent, recording,
- * crash recovery, uploads, presence. The DOM only reads `state` and calls the
- * methods; `subscribe` fires after every change.
+ * All logic of one participant in one session: the conversation, devices, consent, recording, takes, crash recovery, uploads,
+ * presence and the host's controls. The DOM only reads `state` and calls the methods; `subscribe` fires after every change.
+ * The public contract is documented in docs/adr/0001-conversation-layer.md ("Room client contract").
  */
 export class Room {
   readonly api: SessionApi;
   readonly uploader: Uploader;
   readonly clock: ClockSync;
-  /** The optional conversation (LiveKit); null until the collector says it is configured. It never feeds the recorders. */
+  /** The conversation (LiveKit); null until the collector says it is configured. It never feeds the recorders. */
   call: Call | null = null;
 
   // observable state
+  /** How this device takes part (see RoomMode). */
+  mode: RoomMode;
   phase: Phase = "setup";
-  missingFeatures: string[] = supported();
+  /** Why the room cannot be used at all; empty unless `mode` is `unsupported`. */
+  missingFeatures: string[];
+  /** Why this device cannot be recorded; filled in `callOnly` mode too (the view says "this device is not recorded"). */
+  recordingMissing: string[];
+  session: SessionMirror = {
+    loaded: false,
+    settings: { lobby: true, locked: false },
+    take: IDLE_TAKE,
+    seatsUsed: 0,
+    maxParticipants: 0,
+    you: { participantId: "", host: false },
+    status: "active",
+  };
   fatal: "invalid" | "notFound" | null = null;
   lock: "checking" | "held" | "blocked" = "checking";
   permission: Permission = "unknown";
@@ -75,7 +107,6 @@ export class Room {
   micId = "";
   camId = "";
   wantCamera = true;
-  wantScreen = false;
   deviceError: string | null = null;
   level = 0;
   previewCamera: MediaStream | null = null;
@@ -92,7 +123,7 @@ export class Room {
   starting = false;
   roster: RosterEntry[] = [];
   ended = false;
-  recorders: TrackRecorder[] = [];
+  recorders: RecorderLike[] = [];
   recordings: LocalRecording[] = [];
   recoveredCount = 0;
   private recoveredIds = new Set<string>();
@@ -106,10 +137,11 @@ export class Room {
   notices: Notice[] = [];
   online = true;
 
+  private readonly env: RoomEnv;
   private micStream: MediaStream | null = null;
   private camStream: MediaStream | null = null;
   private stopLevel: (() => void) | null = null;
-  private events: EventSource | null = null;
+  private events: EventStreamLike | null = null;
   private listeners = new Set<() => void>();
   private levelListeners = new Set<(level: number) => void>();
   private releaseLock: (() => void) | null = null;
@@ -120,13 +152,42 @@ export class Room {
   private noticeSeq = 0;
   private disposed = false;
   private offDeviceChange: (() => void) | null = null;
+  private callEnabled = false;
+  private activated = false;
+
+  // takes
+  private readonly takes = new TakeController();
+  /** The take number the running recorders belong to; null while none run or they were started while no take ran. */
+  private runTake: number | null = null;
+  /** Take decisions and starts run one after the other, so a stop can never overtake a start that is still opening devices. */
+  private queue: Promise<void> = Promise.resolve();
+  private reopening: Promise<void> | null = null;
+
+  // screen, call capture, levels, uploads
+  private readonly screen: ScreenCapture;
+  private readonly callCapture: CallCapture;
+  private readonly levelMonitor: LevelMonitor;
+  private monitored: MediaStream | null = null;
+  private levelState: LevelState = "ok";
+  private dismissedWarning: LevelState | null = null;
+  /** The recorded microphone turned out processed while the call capture was open: the call stays muted until headphones. */
+  private processedLatch = false;
+  private lastUploadMode: UploadMode = "full";
 
   constructor(
     readonly sid: string,
     readonly creds: StoredCredentials,
+    env: RoomEnv = browserEnv(),
   ) {
+    this.env = env;
+    const missingForRecording = env.recordingMissing();
+    const missingForCall = env.callMissing();
+    this.mode = decideCaptureMode(missingForRecording, missingForCall) ?? "unsupported";
+    this.recordingMissing = missingForRecording;
+    this.missingFeatures = this.mode === "unsupported" ? [...new Set([...missingForRecording, ...missingForCall])] : [];
+    this.session.you = { participantId: creds.participantId, host: creds.host };
     this.api = new SessionApi(sid, creds.participantToken);
-    this.uploader = new Uploader(this.api);
+    this.uploader = new Uploader(this.api, { mode: () => this.uploadMode });
     this.clock = new ClockSync(() => this.api.clock());
     // Samples taken while recording go into every active recording, so a crash keeps them.
     this.clock.onSample = (sample) => {
@@ -135,6 +196,21 @@ export class Room {
         void recorder.recording.saveMeta();
       }
     };
+    this.screen = new ScreenCapture({
+      open: () => env.openScreen(),
+      onChange: () => this.notify(),
+      onEndedByBrowser: () => void this.stopScreenRecorders(),
+    });
+    this.callCapture = new CallCapture({ open: (deviceId) => env.openProcessedMic(deviceId), onChange: () => this.notify() });
+    this.levelMonitor = new LevelMonitor({
+      now: env.now,
+      micActive: () => !(this.call?.connected && this.call.micMuted),
+      onState: (state) => {
+        this.levelState = state;
+        this.dismissedWarning = null;
+        this.notify();
+      },
+    });
     this.uploader.subscribe(() => this.notify());
     window.addEventListener("beforeunload", this.onBeforeUnload);
     document.addEventListener("visibilitychange", this.onVisibility);
@@ -158,6 +234,9 @@ export class Room {
     if (this.disposed) return;
     for (const listener of this.listeners) listener();
     this.syncPresence();
+    this.syncCallCapture();
+    this.syncLevelMonitor();
+    this.syncUploadMode();
     void this.call?.sync(); // the recording path may have a new track (device change, take started, screen share on or off)
   }
 
@@ -165,10 +244,15 @@ export class Room {
     return this.creds.host;
   }
 
+  /** True while this participant sits in the session (holds a seat). `waiting`, `left` and `removed` ones do not. */
+  get isActive(): boolean {
+    return this.session.status === "active";
+  }
+
   get kinds(): TrackKind[] {
     const kinds: TrackKind[] = ["audio"];
     if (this.wantCamera && this.devices.cameras.length > 0) kinds.push("camera");
-    if (this.wantScreen) kinds.push("screen");
+    if (this.screen.sharing) kinds.push("screen");
     return kinds;
   }
 
@@ -183,6 +267,7 @@ export class Room {
 
   /** Reasons the Start button is still disabled. */
   get missingToStart(): string[] {
+    if (this.mode !== "recorded") return [t("room.callOnly.notice")];
     const missing: string[] = [];
     if (this.permission !== "granted" || !this.micStream) missing.push(t("start.need.mic"));
     if (!this.consent) missing.push(t("start.need.consent"));
@@ -217,7 +302,7 @@ export class Room {
   }
 
   private syncPresence(): void {
-    if (this.fatal || this.lock !== "held") return;
+    if (this.fatal || this.lock !== "held" || this.mode !== "recorded" || !this.isActive) return;
     let state: PresenceState = "idle";
     if (this.recordingKinds.length > 0) state = "recording";
     else if (this.phase === "finished") state = "stopped";
@@ -236,9 +321,13 @@ export class Room {
   // ---- startup -----------------------------------------------------------
 
   async init(): Promise<void> {
-    if (this.missingFeatures.length > 0) return this.notify();
-    await this.acquireLock();
-    if (this.lock !== "held") return this.notify();
+    if (this.mode === "unsupported") return this.notify();
+    if (this.mode === "recorded") {
+      await this.acquireLock();
+      if (this.lock !== "held") return this.notify();
+    } else {
+      this.lock = "held"; // nothing is recorded here, so there is nothing to protect with a lock
+    }
     await this.afterLock();
   }
 
@@ -274,29 +363,66 @@ export class Room {
   }
 
   private async afterLock(): Promise<void> {
+    if (!(await this.loadSession())) return;
+    saveCredentials(this.sid, { ...this.creds, participantToken: this.api.token });
+    if (this.mode === "unsupported") return this.notify();
+    this.connectEvents();
+    if (this.session.status === "active") await this.initActive();
+    else if (this.session.status === "removed" || this.session.status === "left") await this.recoverRecordings(); // what was recorded still uploads
+    this.notify();
+  }
+
+  /** Reads the session. False when the room cannot go on (the token is not accepted, or the session is gone). */
+  private async loadSession(): Promise<boolean> {
     try {
-      const view = await this.api.view();
-      if (view.renewedToken) this.api.token = view.renewedToken; // sliding expiry: every visit renews the token
-      if (view.renewedInviteToken) this.creds.inviteToken = view.renewedInviteToken; // the invite link of a host that comes back must not have expired
-      this.roster = view.roster;
-      this.ended = view.ended;
-      if (view.callEnabled) this.enableCall();
+      this.applyView(await this.api.view());
     } catch (error) {
       if (error instanceof ApiError && (error.status === 401 || error.status === 403)) this.fatal = "invalid";
       else if (error instanceof ApiError && error.status === 404) this.fatal = "notFound";
       else this.notice("error", t("err.server"));
       if (this.fatal) {
         // Local copies stay reachable (download or delete) even when the token is no longer accepted.
-        this.recordings = (await LocalRecording.list(this.sid).catch(() => [])).filter((rec) => rec.meta.participantId === this.creds.participantId);
-        return this.notify();
+        this.recordings = this.mode === "recorded" ? (await this.env.listRecordings(this.sid).catch(() => [])).filter((rec) => rec.meta.participantId === this.creds.participantId) : [];
+        this.notify();
+        return false;
       }
     }
-    saveCredentials(this.sid, { ...this.creds, participantToken: this.api.token });
+    return true;
+  }
+
+  private applyView(view: SessionView): void {
+    if (view.renewedToken) this.api.token = view.renewedToken; // sliding expiry: every visit renews the token
+    if (view.renewedInviteToken) this.creds.inviteToken = view.renewedInviteToken; // the invite link of a host that comes back must not have expired
+    this.roster = view.roster;
+    this.ended = view.ended;
+    this.callEnabled = view.callEnabled;
+    this.session = {
+      loaded: true,
+      settings: view.settings,
+      take: view.take,
+      seatsUsed: view.seatsUsed,
+      maxParticipants: view.maxParticipants,
+      you: { participantId: view.you.participantId, host: view.you.host },
+      status: view.you.status,
+    };
+    if (this.mode === "callOnly" && !view.callEnabled) {
+      // A device that cannot record is only useful with a conversation: without one it is as unsupported as before.
+      this.mode = "unsupported";
+      this.missingFeatures = [...this.recordingMissing];
+    }
+  }
+
+  /** Everything that needs a seat: clock, local recordings, devices, the conversation, the running take. Runs once. */
+  private async initActive(): Promise<void> {
+    if (this.activated) return;
+    this.activated = true;
+    if (this.callEnabled) this.enableCall();
     void this.clock.handshake().then(() => this.notify()).catch(() => this.notice("error", t("err.server")));
-    this.connectEvents();
-    await this.recoverRecordings();
-    await this.refreshStorage();
-    this.offDeviceChange = onDeviceChange(() => void this.refreshDevices());
+    if (this.mode === "recorded") {
+      await this.recoverRecordings();
+      await this.refreshStorage();
+    }
+    this.offDeviceChange = this.env.onDeviceChange(() => void this.refreshDevices());
     await this.refreshDevices();
     try {
       const status = await navigator.permissions.query({ name: "microphone" as PermissionName });
@@ -307,40 +433,144 @@ export class Room {
     if (this.ended) this.phase = "finished";
     this.notify();
     if (this.ended && this.isHost) void this.pollResults();
+    this.applyTake(this.session.take, true); // a take that runs already (late join, reload) is handled like one that just started
   }
 
   private enableCall(): void {
     if (this.call) return;
     const call = new Call({
       token: () => this.api.callToken(),
-      track: (source) => this.trackForCall(source),
-      joinMuted: () => this.headphones !== "yes",
+      track: (source) => this.wishForCall(source),
+      joinMuted: () => this.micPlan().joinMuted,
+      ...(this.env.loadLiveKit ? { loadLiveKit: this.env.loadLiveKit } : {}),
     });
     // The call card redraws on call changes only; a call change must not run the recording-side sync again.
     call.subscribe(() => {
-      if (!this.disposed) for (const listener of this.listeners) listener();
+      if (this.disposed) return;
+      for (const listener of this.listeners) listener();
+      this.syncCallCapture();
+      this.syncLevelMonitor();
+      this.syncUploadMode();
     });
     this.call = call;
   }
 
-  /**
-   * The live track of the recording path for a source: the track an active recorder writes, or else the setup preview that the
-   * recorder will take over. The call publishes a clone of it (see Call), so the recorders keep exactly what they had.
-   */
-  private trackForCall(source: CallSource): MediaStreamTrack | null | undefined {
-    const kind: TrackKind = source === "microphone" ? "audio" : source === "camera" ? "camera" : "screen";
-    const recorders = this.recorders.filter((recorder) => recorder.active && recorder.kind === kind);
-    const stream = recorders.at(-1)?.stream ?? (source === "microphone" ? this.micStream : source === "camera" ? this.camStream : null);
+  // ---- what the call sends -------------------------------------------------
+
+  /** The live track of a preview or a running recorder for a kind of recording, or null. */
+  private liveTrack(kind: "audio" | "camera"): MediaStreamTrack | null {
+    const recorder = this.recorders.filter((item) => item.active && item.kind === kind).at(-1);
+    const stream = recorder?.stream ?? (kind === "audio" ? this.micStream : this.camStream);
     const track = (kind === "audio" ? stream?.getAudioTracks()[0] : stream?.getVideoTracks()[0]) ?? null;
-    if (track?.readyState === "live") return track;
-    // Between takes the devices are released: the conversation goes on with the clones it already has. Only a screen
-    // share that ended, or a camera the user no longer wants, stops being sent.
-    if (source === "screen") return null;
-    return source === "camera" && !this.wantCamera ? null : undefined;
+    return track?.readyState === "live" ? track : null;
   }
 
+  /** The mic route of the call (ADR D9): a clone of the raw recorded track, or a separate processed capture. */
+  private micPlan(): MicPlan {
+    const recordedTrack = this.liveTrack("audio");
+    const bothOpen = this.callCapture.track !== null && recordedTrack !== null;
+    const failed = this.callCapture.failed !== null;
+    return planMic({
+      mode: this.mode === "callOnly" ? "callOnly" : "recorded",
+      headphones: this.headphones,
+      // A separate capture that cannot be opened is treated like a shared one: no safe way to send the mic unmuted without headphones.
+      recordedProcessed: this.processedLatch || failed ? true : bothOpen && recordedTrack ? isProcessed(recordedTrack.getSettings()) : null,
+    });
+  }
+
+  /**
+   * What the call should send for a source, as a stable key plus the track to clone. The call publishes clones only, so the
+   * recorders keep exactly what they had; `undefined` means "keep what is sent" (between takes the devices are re-opened).
+   */
+  private wishForCall(source: CallSource): CallTrackWish | null | undefined {
+    if (source === "screen") {
+      const track = this.screen.track;
+      const key = this.screen.key;
+      return track && key ? { key, track } : null;
+    }
+    if (source === "camera") {
+      if (!this.wantCamera) return null;
+      const track = this.liveTrack("camera");
+      return track ? { key: `camera:${this.camId}`, track } : undefined;
+    }
+    const plan = this.micPlan();
+    if (plan.route === "processed" && this.mode === "recorded") {
+      const track = this.callCapture.track;
+      const key = this.callCapture.key;
+      return track && key ? { key, track } : undefined;
+    }
+    const track = this.liveTrack("audio");
+    return track ? { key: `mic:${this.micId}:${this.mode === "callOnly" ? "own" : "raw"}`, track } : undefined;
+  }
+
+  /** Keeps the separate processed capture open exactly while the call needs it (recorded device, no headphones, call running). */
+  private syncCallCapture(): void {
+    const inCall = this.mode === "recorded" && this.call !== null && this.call.state !== "off" && this.isActive && !this.ended;
+    if (!inCall) {
+      this.callCapture.drop();
+      return;
+    }
+    const recordedTrack = this.liveTrack("audio");
+    if (!this.processedLatch && this.callCapture.track && recordedTrack && isProcessed(recordedTrack.getSettings())) {
+      // Both captures exist and the recorded one is processed: the browser shared the processing. Drop the extra capture, stay muted.
+      this.processedLatch = true;
+      this.notice("warn", t("call.useHeadphones"));
+      if (this.call?.connected && !this.call.micMuted) void this.call.toggleMic();
+    }
+    if (this.micPlan().route === "processed") this.callCapture.want(this.micId || undefined);
+    else this.callCapture.drop();
+  }
+
+  // ---- microphone warning ----------------------------------------------------
+
+  /** The recorded microphone is silent, too quiet or clipping (and the participant has not dismissed that warning). */
+  get micWarning(): MicWarning | null {
+    return this.levelState === "ok" || this.levelState === this.dismissedWarning ? null : this.levelState;
+  }
+
+  dismissMicWarning(): void {
+    this.dismissedWarning = this.levelState;
+    this.notify();
+  }
+
+  /** Watches the recorded microphone while the conversation or a take runs; the recording itself is never touched. */
+  private syncLevelMonitor(): void {
+    const watching = this.mode === "recorded" && this.isActive && !this.ended && (this.call?.connected === true || this.recordingKinds.length > 0);
+    const track = watching ? this.liveTrack("audio") : null;
+    const stream = track ? (this.recorders.filter((item) => item.active && item.kind === "audio").at(-1)?.stream ?? this.micStream) : null;
+    if (stream === this.monitored) return;
+    this.monitored = stream;
+    // Between two takes the devices are re-opened: the policy keeps its state over that short gap (a long gap resets it).
+    this.levelMonitor.attach(stream ? this.env.peakSource(stream) : null);
+    if (!watching) {
+      this.levelState = "ok";
+      this.dismissedWarning = null;
+    }
+  }
+
+  // ---- upload against the call -----------------------------------------------
+
+  /** Full speed, trickle while a take and the call share the uplink, or paused while the call connection is poor (ADR D10). */
+  get uploadMode(): UploadMode {
+    return uploadMode({
+      takeRunning: this.session.take.state === "recording" && !this.ended,
+      callConnected: this.call?.connected === true,
+      quality: this.call?.quality ?? "unknown",
+      saveData: (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData === true,
+    });
+  }
+
+  private syncUploadMode(): void {
+    const mode = this.uploadMode;
+    if (mode === this.lastUploadMode) return;
+    this.lastUploadMode = mode;
+    this.uploader.refreshPolicy();
+  }
+
+  // ---- events ------------------------------------------------------------
+
   private connectEvents(): void {
-    const source = new EventSource(this.api.eventsUrl());
+    const source = this.env.openEvents(this.api.eventsUrl());
     this.events = source;
     source.onmessage = (message) => this.onEvent(JSON.parse(message.data as string) as ServerEvent);
     source.onerror = () => {
@@ -356,10 +586,18 @@ export class Room {
   private onEvent(event: ServerEvent): void {
     if (event.type === "roster") {
       this.roster = event.roster;
+      this.session.seatsUsed = event.roster.filter((entry) => entry.status === "active").length;
     } else if (event.type === "marker") {
       this.onMarker(event.marker);
+    } else if (event.type === "settings") {
+      this.session.settings = event.settings;
+    } else if (event.type === "take") {
+      this.applyTake(event.take);
+    } else if (event.type === "you") {
+      void this.applyStatus(event.status);
     } else if (event.type === "ended") {
       this.ended = true;
+      this.screen.stop();
       void this.call?.leave();
       void this.stopMine("sessionEnded").then(() => {
         if (this.isHost) void this.pollResults();
@@ -368,12 +606,99 @@ export class Room {
     this.notify();
   }
 
-  // ---- crash recovery ----------------------------------------------------
+  // ---- participant status: lobby, removal, leaving ----------------------------
+
+  private async applyStatus(status: ParticipantStatus): Promise<void> {
+    const before = this.session.status;
+    if (before === status) return;
+    this.session.status = status;
+    this.notify();
+    if (status === "active" && before === "waiting") {
+      // Admitted: only now the participant gets a seat, a clock, devices and the call.
+      await this.loadSession();
+      await this.initActive();
+    } else if (status === "removed" || status === "left") {
+      await this.leaveForGood(status);
+    }
+    this.notify();
+  }
+
+  /**
+   * The participant is not in the session any more. Their recorders stop (`removed`: the host's decision; `left`: their own),
+   * the conversation and the screen end, and the devices are released. What was recorded KEEPS uploading: the data was recorded
+   * with consent and the collector still accepts the data and the end of tracks it already knows.
+   */
+  private async leaveForGood(status: "removed" | "left"): Promise<void> {
+    await this.stopRecorders(status === "removed" ? "removed" : "stopped");
+    this.screen.stop();
+    await this.call?.leave();
+    this.callCapture.drop();
+    this.levelMonitor.stop();
+    this.monitored = null;
+    this.releasePreview();
+    this.clock.stopPeriodic();
+    if (status === "removed") this.notice("warn", t("room.removed.notice"));
+  }
+
+  // ---- takes -------------------------------------------------------------
+
+  private takeFacts(): TakeFacts {
+    return {
+      mode: this.mode === "recorded" ? "recorded" : "callOnly",
+      status: this.session.status,
+      ended: this.ended,
+      ready: this.missingToStart.length === 0,
+      recording: this.starting || this.recordingKinds.length > 0,
+      runTake: this.runTake,
+    };
+  }
+
+  /** While a take runs and this participant is not recording: since when, and what is missing. Null otherwise. */
+  get takeNotice(): TakeNotice | null {
+    const { mode, status, ended, ready, recording } = this.takeFacts();
+    return takeNotice(this.session.take, { mode, status, ended, ready, recording }, this.missingToStart);
+  }
+
+  /** The collector's clock now, from the best clock sample (the take's start time is a server time). */
+  serverNowMs(): number {
+    return clientNowMs() + (this.clock.hasSamples() ? this.clock.best().offsetMs : 0);
+  }
+
+  /** A take event (or the take of the view). A duplicate of the take already known does nothing unless `force`. */
+  private applyTake(take: TakeView, force = false): void {
+    const changed = !sameTake(this.session.take, take);
+    this.session.take = take;
+    this.syncUploadMode();
+    if (!changed && !force) return;
+    this.enqueue(async () => {
+      await this.reopening;
+      const decision = this.takes.decide(this.session.take, this.takeFacts());
+      if (decision.adopt) this.runTake = this.session.take.number;
+      if (decision.stop) await this.stopRecorders("takeStopped");
+      if (decision.start) await this.runStart();
+    });
+    this.notify();
+  }
+
+  private enqueue(work: () => Promise<void>): Promise<void> {
+    const next = this.queue.then(work).catch((error: unknown) => {
+      if (!this.disposed) this.notice("error", t("err.generic", { message: error instanceof Error ? error.message : String(error) }));
+    });
+    this.queue = next;
+    return next;
+  }
+
+  // ---- devices -----------------------------------------------------------
+
+  private async recoverRecordings(): Promise<void> {
+    if (this.mode !== "recorded") return;
+    await this.recover();
+  }
 
   /** Finds recordings left in OPFS (also from a tab that was killed) and resumes their upload. */
-  private async recoverRecordings(): Promise<void> {
+  private async recover(): Promise<void> {
     try {
-      this.recordings = (await LocalRecording.list(this.sid)).filter((rec) => rec.meta.participantId === this.creds.participantId);
+      this.recordings = (await this.env.listRecordings(this.sid)).filter((rec) => rec.meta.participantId === this.creds.participantId);
     } catch (error) {
       this.notice("warn", t("err.generic", { message: error instanceof Error ? error.message : "OPFS" }));
       return;
@@ -395,11 +720,9 @@ export class Room {
     this.recoveredIds = new Set(this.recordings.filter((rec) => !rec.meta.complete).map((rec) => rec.meta.recordingId));
   }
 
-  // ---- devices -----------------------------------------------------------
-
   private async refreshDevices(): Promise<void> {
     try {
-      this.devices = await listDevices();
+      this.devices = await this.env.listDevices();
     } catch {
       return;
     }
@@ -418,6 +741,7 @@ export class Room {
     this.notify();
   }
 
+  /** Asks for the microphone (and the camera when wanted) and opens the previews. */
   async requestPermissions(): Promise<void> {
     this.deviceError = null;
     try {
@@ -435,9 +759,10 @@ export class Room {
   private async openPreviewMic(): Promise<void> {
     this.stopLevel?.();
     this.micStream?.getTracks().forEach((track) => track.stop());
-    this.micStream = await openMic(this.micId || undefined);
+    // A device that is not recorded has no master audio to protect: it uses the browser's echo cancellation and noise suppression.
+    this.micStream = await (this.mode === "callOnly" ? this.env.openProcessedMic(this.micId || undefined) : this.env.openMic(this.micId || undefined));
     this.micId = this.micStream.getAudioTracks()[0]?.getSettings().deviceId ?? this.micId;
-    this.stopLevel = watchLevel(this.micStream, (level) => {
+    this.stopLevel = this.env.watchLevel(this.micStream, (level) => {
       this.level = level;
       this.levelListeners.forEach((listener) => listener(level));
     });
@@ -445,13 +770,14 @@ export class Room {
 
   private async openPreviewCamera(): Promise<void> {
     this.camStream?.getTracks().forEach((track) => track.stop());
-    this.camStream = await openCamera(this.camId || undefined);
+    this.camStream = await this.env.openCamera(this.camId || undefined);
     this.camId = this.camStream.getVideoTracks()[0]?.getSettings().deviceId ?? this.camId;
     this.previewCamera = this.camStream;
   }
 
   async selectMic(deviceId: string): Promise<void> {
     this.micId = deviceId;
+    this.processedLatch = false; // a new device is checked afresh
     this.deviceError = null;
     try {
       await this.openPreviewMic();
@@ -484,9 +810,28 @@ export class Room {
     this.notify();
   }
 
+  /** The setup checkbox "Share my screen": it shares or stops sharing right away (the picker needs the click). */
+  get wantScreen(): boolean {
+    return this.screen.sharing;
+  }
+
   setWantScreen(value: boolean): void {
-    this.wantScreen = value;
-    this.notify();
+    if (value) void this.shareScreen();
+    else void this.stopSharing();
+  }
+
+  // ---- the conversation without the recording setup -----------------------------
+
+  /**
+   * "Join the conversation": asks for the microphone (and camera when wanted) itself and joins the call. Consent, headphones
+   * and the storage check can follow, before a take.
+   */
+  async joinConversation(): Promise<void> {
+    const call = this.call;
+    if (!call || call.state !== "off" || !this.isActive || this.ended) return;
+    if (this.permission !== "granted") await this.requestPermissions();
+    if (this.permission !== "granted") return;
+    await call.join();
   }
 
   // ---- headphones --------------------------------------------------------
@@ -503,7 +848,7 @@ export class Room {
     this.bleed = null;
     this.notify();
     try {
-      await unlockAudio();
+      await this.env.unlockAudio();
       this.bleed = await measureBleed(this.micStream);
       if (this.bleed.verdict === "bleed" && this.headphones === "yes" && this.headphonesAuto) {
         this.headphones = "unset"; // the measurement contradicts the guess
@@ -547,26 +892,30 @@ export class Room {
 
   // ---- recording ---------------------------------------------------------
 
-  async start(): Promise<void> {
-    if (this.starting || this.missingToStart.length > 0) return;
+  /**
+   * Starts recording (the Start button, or a take that started and this participant is ready). While a take runs this is a
+   * late start; the screen is recorded only when it is already shared (there is no picker here, ADR D8).
+   */
+  start(): Promise<void> {
+    return this.enqueue(() => this.runStart());
+  }
+
+  private async runStart(): Promise<void> {
+    if (this.mode !== "recorded" || !this.isActive || this.ended || this.disposed) return;
+    if (this.starting || this.recordingKinds.includes("audio") || this.missingToStart.length > 0) return;
     this.starting = true;
+    const take = this.session.take;
+    this.runTake = take.state === "recording" ? take.number : null;
+    if (this.runTake !== null) this.takes.markAttempted(this.runTake);
     this.notify();
     try {
-      // Browsers only allow the screen picker straight after a click, so it goes first.
-      void unlockAudio();
-      let screen: MediaStream | null = null;
-      if (this.wantScreen) {
-        try {
-          screen = await openScreen();
-        } catch {
-          this.notice("warn", t("err.screenDenied"));
-        }
-      }
+      void this.env.unlockAudio().catch(() => undefined);
       const mic = await this.liveStream("audio");
       const camera = this.wantCamera && this.devices.cameras.length > 0 ? await this.liveStream("camera").catch(() => null) : null;
+      const screen = this.screen.recordingStream(); // a clone of the share: the call and the recorder never share a track
 
       for (const [kind, stream] of [["audio", mic], ["camera", camera], ["screen", screen]] as const) {
-        if (stream && !pickMime(kind)) {
+        if (stream && !this.env.pickMime(kind)) {
           stream.getTracks().forEach((track) => track.stop());
           this.notice("error", t("err.codec", { kind: t(`rec.track.${kind}`) }));
           if (kind === "audio") throw new Error(t("err.codec", { kind: t("rec.track.audio") }));
@@ -586,11 +935,11 @@ export class Room {
         this.notice("warn", t("err.clockUnavailable"));
       }
       const samples = this.clock.samples.slice(-5);
-      const make = (kind: TrackKind, stream: MediaStream): Promise<TrackRecorder> => this.startRecorder(kind, stream, best, samples);
+      const make = (kind: TrackKind, stream: MediaStream): Promise<RecorderLike> => this.startRecorder(kind, stream, best, samples);
 
       const wanted: [TrackKind, MediaStream][] = [["audio", mic]];
       if (camera) wanted.push(["camera", camera]);
-      if (screen) wanted.push(["screen", screen]);
+      if (screen && this.env.pickMime("screen")) wanted.push(["screen", screen]);
       const results = await Promise.allSettled(wanted.map(([kind, stream]) => make(kind, stream)));
       const started = results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
       const audioFailed = results[0]?.status === "rejected";
@@ -603,6 +952,7 @@ export class Room {
       if (audioFailed || started.length === 0) {
         await Promise.all(started.map((recorder) => recorder.stop("error")));
         wanted.forEach(([, stream]) => stream.getTracks().forEach((track) => track.stop()));
+        this.runTake = null;
         return;
       }
 
@@ -628,6 +978,7 @@ export class Room {
       await this.markNow("start-beep");
       this.notify();
     } catch (error) {
+      this.runTake = null;
       this.notice("error", t("err.start", { message: error instanceof Error ? error.message : String(error) }));
     } finally {
       this.starting = false;
@@ -639,21 +990,21 @@ export class Room {
   private async liveStream(kind: "audio" | "camera"): Promise<MediaStream> {
     const existing = kind === "audio" ? this.micStream : this.camStream;
     if (existing && existing.getTracks().every((track) => track.readyState === "live")) return existing;
-    const stream = kind === "audio" ? await openMic(this.micId || undefined) : await openCamera(this.camId || undefined);
+    const stream = kind === "audio" ? await this.env.openMic(this.micId || undefined) : await this.env.openCamera(this.camId || undefined);
     if (kind === "audio") this.micStream = stream;
     else this.camStream = stream;
     return stream;
   }
 
-  private startRecorder(kind: TrackKind, stream: MediaStream, clock: { offsetMs: number; rttMs: number }, clockSamples: ClockSample[]): Promise<TrackRecorder> {
-    return TrackRecorder.start({
+  private startRecorder(kind: TrackKind, stream: MediaStream, clock: { offsetMs: number; rttMs: number }, clockSamples: ClockSample[]): Promise<RecorderLike> {
+    return this.env.startRecorder({
       kind,
       stream,
       sessionId: this.sid,
       participantId: this.creds.participantId,
       clock: { offsetMs: clock.offsetMs, rttMs: clock.rttMs },
       clockSamples,
-      settings: streamSettings(stream),
+      settings: this.env.streamSettings(stream),
       onEnded: (recorder, reason) => this.onRecorderEnded(recorder, reason),
       onError: (_recorder, error, cause) =>
         this.notice("error", t(cause === "storage" ? "err.disk" : "err.recorder", { message: error instanceof Error ? error.message : String(error) })),
@@ -661,81 +1012,89 @@ export class Room {
   }
 
   /** A started recorder joins the take: it is listed, saved and uploaded like the others. */
-  private adopt(recorder: TrackRecorder): void {
+  private adopt(recorder: RecorderLike): void {
     this.recordings = [...this.recordings, recorder.recording];
     recorder.recording.onChange(() => this.notify());
     this.uploader.add(recorder.recording);
   }
 
-  // ---- screen sharing during the take -------------------------------------
-
-  private sharePending = false;
+  // ---- screen sharing: one capture for the call and, during a take, the recording ------
 
   /** What the Share screen and Stop sharing buttons may do now. */
   get screenControls(): ScreenControls {
-    return screenControls(this.phase === "recording", this.recorders, this.sharePending);
+    const inConversation = this.isActive && !this.ended && (this.call?.connected === true || this.recordingKinds.length > 0);
+    return screenControls(inConversation, this.screen.sharing, this.screen.busy);
   }
 
-  /**
-   * Starts a screen recorder of its own (a new segment on the server) while the take runs. Needs the click that calls it:
-   * the picker only opens on a user gesture. The microphone and camera are not touched.
-   */
+  /** The shared screen, or null. The call publishes a clone of it; a screen recorder reads another clone while a take is recorded. */
+  get screenStream(): MediaStream | null {
+    return this.screen.stream;
+  }
+
+  /** Opens the picker (needs the click that calls this) and shares the screen. It is recorded only while this participant records. */
   async shareScreen(): Promise<void> {
     if (!this.screenControls.share) return;
-    this.sharePending = true;
+    const { stream, denied } = await this.screen.start(() => this.screenControls.share || this.screen.busy);
+    if (denied) this.notice("warn", t("err.screenDenied"));
+    if (!stream) return;
+    this.notices = this.notices.filter((item) => item.text !== t("rec.screenEnded"));
+    if (this.phase === "recording") await this.startScreenRecorder();
     this.notify();
-    let stream: MediaStream | null = null;
+  }
+
+  /** Ends the share: the call unpublishes it and the screen recorder (if any) ends its segment. The take goes on. */
+  async stopSharing(): Promise<void> {
+    this.screen.stop();
+    await this.stopScreenRecorders();
+    this.notify();
+  }
+
+  private async stopScreenRecorders(): Promise<void> {
+    await Promise.all(this.recorders.filter((recorder) => recorder.kind === "screen" && recorder.active).map((recorder) => recorder.stop("stopped")));
+    this.notify();
+  }
+
+  /** Starts a screen recorder (a new segment) from the share while this participant records. */
+  private async startScreenRecorder(): Promise<void> {
+    if (this.phase !== "recording" || this.recorders.some((recorder) => recorder.kind === "screen" && recorder.active)) return;
+    const stream = this.screen.recordingStream();
+    if (!stream) return;
     try {
-      try {
-        stream = await openScreen();
-      } catch {
-        this.notice("warn", t("err.screenDenied"));
-        return;
-      }
-      // the take may have been stopped while the picker was open
-      if (this.phase !== "recording") {
-        stream.getTracks().forEach((track) => track.stop());
-        return;
-      }
-      if (!pickMime("screen")) {
+      if (!this.env.pickMime("screen")) {
         stream.getTracks().forEach((track) => track.stop());
         this.notice("error", t("err.codec", { kind: t("rec.track.screen") }));
         return;
       }
       const best = this.clock.hasSamples() ? this.clock.best() : { offsetMs: 0, rttMs: UNKNOWN_RTT_MS };
       const recorder = await this.startRecorder("screen", stream, best, this.clock.samples.slice(-5));
-      stream = null;
       this.recorders = [...this.recorders, recorder];
       this.adopt(recorder);
-      this.notices = this.notices.filter((item) => item.text !== t("rec.screenEnded"));
       // the take was stopped while the recorder started: keep what it has and close it with the rest
       if (this.phase !== "recording") await recorder.stop("stopped");
       else void this.checkStorageWhileRecording();
     } catch (error) {
-      stream?.getTracks().forEach((track) => track.stop());
+      stream.getTracks().forEach((track) => track.stop());
       this.notice("error", t("err.start", { message: `${t("rec.track.screen")}: ${error instanceof Error ? error.message : String(error)}` }));
-    } finally {
-      this.sharePending = false;
-      this.notify();
     }
   }
 
-  /** Stops the screen recorder only; the take goes on with the other tracks. */
-  async stopSharing(): Promise<void> {
-    await Promise.all(this.recorders.filter((recorder) => recorder.kind === "screen" && recorder.active).map((recorder) => recorder.stop("stopped")));
-    this.notify();
-  }
-
-  private onRecorderEnded(recorder: TrackRecorder, reason: EndReason): void {
+  private onRecorderEnded(recorder: RecorderLike, reason: EndReason): void {
     if (reason === "trackEnded") {
       this.notice("warn", recorder.kind === "screen" ? t("rec.screenEnded") : t("rec.trackEnded", { kind: t(`rec.track.${recorder.kind}`) }));
     }
-    if (!takeContinues(this.recorders) && this.phase === "recording") this.finishRecording();
+    if (!takeContinues(this.recorders) && this.phase === "recording" && this.endRun()) void this.reopenDevices();
     this.notify();
   }
 
-  private finishRecording(): void {
-    this.phase = "finished";
+  /** The local recording run is over (nothing records any more): timers and locks are released. False when no run was going. */
+  private endRun(): boolean {
+    if (this.phase !== "recording") return false;
+    this.phase = this.ended ? "finished" : "setup";
+    this.runTake = null;
+    this.recorders = [];
+    this.highlights = [];
+    this.startedAtMs = null;
+    this.lastPresence = "";
     this.clock.stopPeriodic();
     if (this.storageTimer !== null) window.clearInterval(this.storageTimer);
     this.storageTimer = null;
@@ -743,15 +1102,25 @@ export class Room {
     this.wakeLock = null;
     this.liveStorage = null;
     this.clapUntilMs = 0;
+    return true;
   }
 
+  /** Stops this participant's own recording (the Stop button, after the view's confirmation). The conversation goes on. */
   async stopMine(reason: EndReason = "stopped"): Promise<void> {
-    if (this.recordingKinds.length > 0) await this.clock.finalSample();
-    await Promise.all(this.recorders.filter((recorder) => recorder.active).map((recorder) => recorder.stop(reason)));
-    if (this.phase === "recording") this.finishRecording();
+    await this.stopRecorders(reason);
+  }
+
+  private async stopRecorders(reason: EndReason): Promise<void> {
+    const active = this.recorders.filter((recorder) => recorder.active);
+    // A removed participant cannot reach the clock any more: waiting for a sample would only delay the stop.
+    if (active.length > 0 && reason !== "removed") await this.clock.finalSample();
+    await Promise.all(active.map((recorder) => recorder.stop(reason)));
+    const wasRecording = this.endRun();
     if (this.ended) {
       this.phase = "finished";
       this.releasePreview();
+    } else if (wasRecording && this.isActive) {
+      await this.reopenDevices();
     }
     this.notify();
   }
@@ -767,19 +1136,17 @@ export class Room {
     this.level = 0;
   }
 
-  /** Back to setup after a take: devices must be opened again. */
-  async recordAnother(): Promise<void> {
-    this.recorders = [];
-    this.highlights = [];
-    this.phase = "setup";
-    this.startedAtMs = null;
-    this.lastPresence = "";
-    await this.requestPermissions();
-    this.notify();
+  /** After a recording run the devices are free again: open the previews for the next take, with the call still connected. */
+  private reopenDevices(): Promise<void> {
+    this.reopening ??= this.requestPermissions().finally(() => {
+      this.reopening = null;
+      this.notify();
+    });
+    return this.reopening;
   }
 
   private async markNow(kind: "start-beep" | "host-beep", atClientMs?: number): Promise<void> {
-    const info = playBeep(atClientMs);
+    const info = this.env.playBeep(atClientMs);
     this.clapUntilMs = Math.max(this.clapUntilMs, atClientMs ?? clientNowMs()) + 8000;
     window.setTimeout(() => this.notify(), Math.max(0, this.clapUntilMs - clientNowMs()) + 50);
     const id = `${kind}-${Math.round(info.atClientMs)}`;
@@ -820,7 +1187,7 @@ export class Room {
   };
 
   async hostBeep(): Promise<void> {
-    await unlockAudio();
+    await this.env.unlockAudio();
     await this.api.marker().catch(() => this.notice("error", t("err.server")));
   }
 
@@ -844,12 +1211,90 @@ export class Room {
     await this.refreshStorage();
   }
 
+  // ---- leaving -----------------------------------------------------------
+
+  /** True when this participant may leave: nothing of theirs records or is still uploading (leaving would strand it). */
+  get canLeave(): boolean {
+    return this.isActive && this.recordingKinds.length === 0 && !this.starting && !this.uploader.busy();
+  }
+
+  /** "Leave the session": frees the seat. Only possible when `canLeave`; what was recorded stays in the session. */
+  async leaveSession(): Promise<void> {
+    if (!this.canLeave) return;
+    try {
+      await this.api.leave();
+    } catch (error) {
+      this.notice("error", t("err.generic", { message: error instanceof ApiError ? error.code : error instanceof Error ? error.message : String(error) }));
+      return;
+    }
+    this.session.status = "left";
+    await this.leaveForGood("left");
+    this.events?.close();
+    this.notify();
+  }
+
   // ---- host --------------------------------------------------------------
+
+  /** Runs one host request; a refusal or a failure becomes a notice and `null`. */
+  private async hostAction<T>(request: () => Promise<T>): Promise<T | null> {
+    try {
+      return await request();
+    } catch (error) {
+      this.notice("error", t("err.generic", { message: error instanceof ApiError ? error.code : error instanceof Error ? error.message : String(error) }));
+      return null;
+    }
+  }
+
+  /** Starts a take for everybody who is in the session; ready participants start recording by themselves. */
+  async startTake(): Promise<void> {
+    const response = await this.hostAction(() => this.api.takeStart());
+    if (response) this.applyTake(response.take);
+  }
+
+  /** Stops the take for everybody: every recorder ends with `takeStopped`, the session and the conversation go on. */
+  async stopTake(): Promise<void> {
+    const response = await this.hostAction(() => this.api.takeStop());
+    if (response) this.applyTake(response.take);
+  }
+
+  async setLobby(lobby: boolean): Promise<void> {
+    const response = await this.hostAction(() => this.api.updateSettings({ lobby }));
+    if (response) this.session.settings = response.settings;
+    this.notify();
+  }
+
+  async setLocked(locked: boolean): Promise<void> {
+    const response = await this.hostAction(() => this.api.updateSettings({ locked }));
+    if (response) this.session.settings = response.settings;
+    this.notify();
+  }
+
+  async admit(participantId: string): Promise<void> {
+    await this.hostAction(() => this.api.admit(participantId));
+  }
+
+  async deny(participantId: string): Promise<void> {
+    await this.hostAction(() => this.api.deny(participantId));
+  }
+
+  async removeParticipant(participantId: string): Promise<void> {
+    await this.hostAction(() => this.api.remove(participantId));
+  }
+
+  /** Asks the media server to mute one participant's microphone. They can unmute themselves; their recording is unaffected. */
+  async muteParticipant(participantId: string): Promise<void> {
+    await this.hostAction(() => this.api.mute(participantId));
+  }
+
+  async muteAll(): Promise<void> {
+    await this.hostAction(() => this.api.muteAll());
+  }
 
   async endSession(force = false): Promise<void> {
     try {
       this.results = await this.api.end(force);
       this.ended = true;
+      this.screen.stop();
       void this.call?.leave();
       await this.stopMine("sessionEnded");
       void this.pollResults();
@@ -877,6 +1322,9 @@ export class Room {
     this.disposed = true;
     document.removeEventListener("keydown", this.onKeyDown);
     this.stopLevel?.();
+    this.levelMonitor.stop();
+    this.callCapture.drop();
+    this.screen.stop();
     this.events?.close();
     this.clock.stopPeriodic();
     this.offDeviceChange?.();

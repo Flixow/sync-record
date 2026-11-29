@@ -1,0 +1,91 @@
+// Everything the room needs from the browser that cannot run in a unit test (media devices, recorders, OPFS, WebAudio, the event
+// stream, LiveKit). The room takes it as one object; `browserEnv()` is the real one, tests pass fakes.
+
+import type { EndReason, TrackKind } from "../../shared/protocol.js";
+import { playBeep, unlockAudio } from "./audio.js";
+import { clientNowMs } from "./clock.js";
+import {
+  listDevices,
+  onDeviceChange,
+  openCamera,
+  openMic,
+  openProcessedMic,
+  openScreen,
+  streamSettings,
+  watchLevel,
+  type DeviceLists,
+} from "./devices.js";
+import { webAudioPeakSource, type PeakSource } from "./level-monitor.js";
+import { LocalRecording } from "./opfs.js";
+import { TrackRecorder, pickMime, type RecorderInit } from "./recorder.js";
+import { supportedForCall, supportedForRecording } from "./support.js";
+
+import type * as LiveKit from "livekit-client";
+
+/** The part of a recorder the room uses (the real one is `TrackRecorder`). */
+export interface RecorderLike {
+  readonly kind: TrackKind;
+  readonly stream: MediaStream;
+  readonly recording: LocalRecording;
+  readonly active: boolean;
+  stop(reason: EndReason): Promise<void>;
+}
+
+/** The part of `EventSource` the room uses. */
+export interface EventStreamLike {
+  onmessage: ((message: { data: unknown }) => void) | null;
+  onerror: (() => void) | null;
+  onopen: (() => void) | null;
+  close(): void;
+}
+
+export interface RoomEnv {
+  /** The client clock in ms (see clock.ts); the level policy runs on it. */
+  now: () => number;
+  /** Missing browser features that block the local recording / the conversation (see support.ts). */
+  recordingMissing: () => string[];
+  callMissing: () => string[];
+  /** Opens the event stream of the session. */
+  openEvents: (url: string) => EventStreamLike;
+  listDevices: () => Promise<DeviceLists>;
+  onDeviceChange: (listener: () => void) => () => void;
+  openMic: (deviceId?: string) => Promise<MediaStream>;
+  openProcessedMic: (deviceId?: string) => Promise<MediaStream>;
+  openCamera: (deviceId?: string) => Promise<MediaStream>;
+  openScreen: () => Promise<MediaStream>;
+  streamSettings: (stream: MediaStream) => Record<string, number | string | boolean | null>;
+  pickMime: (kind: TrackKind) => string | null;
+  startRecorder: (init: RecorderInit) => Promise<RecorderLike>;
+  listRecordings: (sessionId: string) => Promise<LocalRecording[]>;
+  /** Live input level 0..1 for the setup meter; returns a stop function. */
+  watchLevel: (stream: MediaStream, onLevel: (level: number) => void) => () => void;
+  /** Peak level source for the mic warning. */
+  peakSource: (stream: MediaStream) => PeakSource;
+  unlockAudio: () => Promise<void>;
+  playBeep: typeof playBeep;
+  /** Loads the LiveKit client; absent = the real `livekit-client`. */
+  loadLiveKit?: () => Promise<typeof LiveKit>;
+}
+
+export function browserEnv(): RoomEnv {
+  return {
+    now: clientNowMs,
+    recordingMissing: supportedForRecording,
+    callMissing: supportedForCall,
+    openEvents: (url) => new EventSource(url) as unknown as EventStreamLike,
+    listDevices,
+    onDeviceChange,
+    openMic,
+    openProcessedMic,
+    openCamera,
+    openScreen,
+    streamSettings,
+    pickMime,
+    startRecorder: (init) => TrackRecorder.start(init),
+    listRecordings: (sessionId) => LocalRecording.list(sessionId),
+    watchLevel,
+    peakSource: (stream) => webAudioPeakSource(stream),
+    unlockAudio,
+    playBeep,
+  };
+}

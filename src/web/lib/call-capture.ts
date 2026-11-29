@@ -1,0 +1,153 @@
+/** The microphone the conversation sends, and how it relates to the recorded one (ADR 0001, D9). Nothing here touches a recorder. */
+
+/** `recorded`: this participant records locally; `callOnly`: the device cannot record, the call is all there is. */
+export type MicMode = "recorded" | "callOnly";
+
+/** The setup answer about headphones. */
+export type HeadphonesAnswer = "unset" | "yes" | "skipped";
+
+/** Which track the call sends: a clone of the raw recorded microphone, or a separate capture with the browser's echo handling on. */
+export type MicRoute = "raw-clone" | "processed";
+
+export interface MicPlan {
+  route: MicRoute;
+  /** Join the call with the microphone muted. */
+  joinMuted: boolean;
+  /** Something the participant should be told; the room owns the wording. */
+  notice: null | "useHeadphones";
+}
+
+/** True when the browser reports echo cancellation, noise suppression or auto gain as on for a capture. */
+export function isProcessed(settings: MediaTrackSettings): boolean {
+  return settings.echoCancellation === true || settings.noiseSuppression === true || settings.autoGainControl === true;
+}
+
+/**
+ * What the call sends for the microphone.
+ * - A call-only participant has no recording to protect: the processed capture, not muted.
+ * - Headphones confirmed: a clone of the raw recorded track is safe (nothing from the speakers reaches the microphone).
+ * - No headphones: a separate processed capture of the same device, so the remote voices do not re-enter the call. But when the
+ *   recorded track itself turned out processed, the browser shared the processing between the two captures of one device: the
+ *   separate capture is pointless, the call falls back to the clone and joins muted, and the participant is told to use headphones.
+ *   `recordedProcessed` is null until the settings of the recorded track are known; that is treated as "not processed".
+ */
+export function planMic(input: { mode: MicMode; headphones: HeadphonesAnswer; recordedProcessed: boolean | null }): MicPlan {
+  if (input.mode === "callOnly") return { route: "processed", joinMuted: false, notice: null };
+  if (input.headphones === "yes") return { route: "raw-clone", joinMuted: false, notice: null };
+  if (input.recordedProcessed === true) return { route: "raw-clone", joinMuted: true, notice: "useHeadphones" };
+  return { route: "processed", joinMuted: false, notice: null };
+}
+
+export interface CallCaptureDeps {
+  /** Opens a microphone capture with echo cancellation, noise suppression and auto gain on; `undefined` is the default device. */
+  open: (deviceId?: string) => Promise<MediaStream>;
+  /** Called whenever `track` or `failed` changes (also by `drop`, and by a replacing `want`). */
+  onChange: () => void;
+}
+
+function stopStream(stream: MediaStream): void {
+  for (const track of stream.getTracks()) track.stop();
+}
+
+/**
+ * The separate, processed microphone capture the call sends when the recorded microphone must stay raw. It is opened lazily and
+ * only for the device asked for, and never touches the recorded capture. `want` and `drop` are synchronous and the answers
+ * arrive through `onChange`; a capture that arrives after it was dropped or replaced is stopped, never used.
+ * After a failure or an ended capture, `want` for the same device does nothing: `drop` first to try again.
+ */
+export class CallCapture {
+  private wanted: { deviceId: string | undefined } | null = null;
+  /** Bumped by every want and drop; an answer from `open` for an older value is stale. */
+  private generation = 0;
+  private opened = 0;
+  private stream: MediaStream | null = null;
+  private current: MediaStreamTrack | null = null;
+  private currentKey: string | null = null;
+  private failure: unknown = null;
+  private readonly onEnded = (): void => {
+    this.release();
+    this.deps.onChange();
+  };
+
+  constructor(private readonly deps: CallCaptureDeps) {}
+
+  /** The live processed capture; null while none is open (not asked for, still opening, failed, ended). */
+  get track(): MediaStreamTrack | null {
+    return this.current;
+  }
+
+  /** `processed:<deviceId>:<n>`: stable while the same capture lives and different for every capture (a new device, a re-open). */
+  get key(): string | null {
+    return this.currentKey;
+  }
+
+  /** What the browser actually applied to the live capture. */
+  get settings(): MediaTrackSettings | null {
+    return this.current?.getSettings() ?? null;
+  }
+
+  /** Why the last open failed; null when it did not. */
+  get failed(): unknown {
+    return this.failure;
+  }
+
+  /** Asks for a processed capture of the device. The same device again is a no-op; another device replaces the capture. */
+  want(deviceId: string | undefined): void {
+    if (this.wanted !== null && this.wanted.deviceId === deviceId) return;
+    const hadState = this.current !== null || this.failure !== null;
+    this.release();
+    this.failure = null;
+    this.wanted = { deviceId };
+    const generation = ++this.generation;
+    const n = ++this.opened;
+    if (hadState) this.deps.onChange();
+    void this.start(deviceId, generation, n);
+  }
+
+  /** Stops the capture and forgets what was asked for. */
+  drop(): void {
+    const hadState = this.current !== null || this.failure !== null;
+    this.generation++;
+    this.wanted = null;
+    this.release();
+    this.failure = null;
+    if (hadState) this.deps.onChange();
+  }
+
+  private async start(deviceId: string | undefined, generation: number, n: number): Promise<void> {
+    let stream: MediaStream;
+    try {
+      stream = await this.deps.open(deviceId);
+    } catch (error) {
+      if (generation !== this.generation) return;
+      this.failure = error;
+      this.deps.onChange();
+      return;
+    }
+    if (generation !== this.generation) {
+      stopStream(stream);
+      return;
+    }
+    const track = stream.getAudioTracks()[0];
+    if (!track) {
+      stopStream(stream);
+      this.failure = new Error("The capture has no audio track");
+      this.deps.onChange();
+      return;
+    }
+    this.stream = stream;
+    this.current = track;
+    this.currentKey = `processed:${deviceId ?? "default"}:${n}`;
+    track.addEventListener("ended", this.onEnded);
+    this.deps.onChange();
+  }
+
+  /** Stops and forgets the open capture, if any. */
+  private release(): void {
+    this.current?.removeEventListener("ended", this.onEnded);
+    if (this.stream) stopStream(this.stream);
+    this.stream = null;
+    this.current = null;
+    this.currentKey = null;
+  }
+}

@@ -1,5 +1,6 @@
-// Screen sharing while a take is running. A share is one screen recorder (one segment: screen.webm, screen-2.webm, ...);
-// stopping it never ends the take, the microphone and camera keep recording. Pure rules, so the room and the tests agree.
+// Screen sharing (ADR 0001, D8). A share is one captured screen stream owned by the room; while a take runs it is also recorded by
+// one screen recorder (one segment per recorder run: screen.webm, screen-2.webm, ...). Stopping a share never ends the take, the
+// microphone and camera keep recording. Pure rules, so the room and the tests agree.
 
 import type { TrackKind } from "../../shared/protocol.js";
 
@@ -10,16 +11,19 @@ export interface RecorderState {
 }
 
 export interface ScreenControls {
-  /** "Share screen" may be pressed: a take is running and no screen is being recorded. */
+  /** "Share screen" may be pressed: the participant is in the conversation or recording, and nothing is shared yet. */
   share: boolean;
-  /** "Stop sharing" may be pressed: a screen is being recorded. */
+  /** "Stop sharing" may be pressed: a screen is being shared. */
   stop: boolean;
 }
 
-/** `busy` is true while the picker is open or a share is starting. */
-export function screenControls(recording: boolean, recorders: readonly RecorderState[], busy: boolean): ScreenControls {
-  const sharing = recorders.some((recorder) => recorder.kind === "screen" && recorder.active);
-  return { share: recording && !busy && !sharing, stop: recording && sharing };
+/**
+ * A share belongs to the conversation, not to a take (ADR 0001, D8): it can start and stop at any time, takes only decide
+ * whether the shared screen is also recorded. `inConversation` is true while the call is connected or a recorder runs;
+ * `busy` is true while the picker is open or a share is starting.
+ */
+export function screenControls(inConversation: boolean, sharing: boolean, busy: boolean): ScreenControls {
+  return { share: inConversation && !busy && !sharing, stop: sharing };
 }
 
 /** The take is over only when no recorder of any kind is left running; a stopped screen alone does not end it. */
