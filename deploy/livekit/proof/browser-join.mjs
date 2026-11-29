@@ -5,8 +5,8 @@
 //   browser-join.mjs --url wss://rtc.example --mode udp|relay-tls [--udp-port 7882] [--chrome PATH]
 //
 //   udp        no restriction: the selected pair must be UDP (and end on the media port): proves 7882/udp
-//   relay-tls  only TURN/TLS is offered and relayed candidates are forced: proves 443 -> Caddy -> TURN, as seen from a network
-//              that blocks UDP. Implemented in the page by dropping every non-"turns:" URL and forcing iceTransportPolicy "relay".
+//   relay-tls  only TURN/TLS is offered and relayed candidates are forced: proves turns:<turn host>:443 (nginx stream split) -> TURN, as seen from
+//              a network that blocks UDP. Implemented in the page by dropping every non-"turns:" URL and forcing iceTransportPolicy "relay".
 //
 // ICE/TCP (7881) is not offered as a mode: forcing a browser off UDP from inside a page is not reliable (the server's ICE agent
 // still finds our UDP candidates peer-reflexively), so 7881 is proven by the connect probe in proof.sh plus a run from a network

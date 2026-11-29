@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# certbot deploy hook for ${RTC_HOST}: nginx reads the renewed certificate on reload. Installed by root-steps.sh (step certs) into
+# ${LETSENCRYPT_HOOK_DIR}; certbot runs every hook there for every lineage, so this one acts on its own lineage only.
+set -euo pipefail
+[ "$(basename "${RENEWED_LINEAGE:-}")" = "${RTC_HOST}" ] || exit 0
+nginx -t
+systemctl reload nginx

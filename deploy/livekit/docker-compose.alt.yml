@@ -1,0 +1,41 @@
+# ALTERNATIVE topology (not the primary one): LiveKit in Docker instead of the native livekit.service. PREPARED, NOT APPLIED, and not
+# driven by install.sh: the primary topology keeps the existing native service (docs/livekit-server.md, "Topology: decision").
+# Use it only when the native service is to be retired. nginx, certificates, ports and livekit.yaml are the same as in the
+# primary topology; only who runs the SFU changes. Steps (root, after a card): `systemctl disable --now livekit` (it frees 7880,
+# 7881, 7882, 3478, 5349), run root-steps.sh steps acme and certs, install bundle/livekit.yaml as /etc/livekit/livekit.yaml and the
+# certificate copy as /etc/livekit/tls/turn (root-steps.sh step livekit does the copy and would also restart the unit: skip it), then from the
+# directory that holds this file, livekit.yaml and a .env with LIVEKIT_API_KEY / LIVEKIT_API_SECRET:
+#   docker compose -f docker-compose.alt.yml up -d
+#
+# Host networking on purpose: TURN relays to the SFU's own public address (PUBLIC_IP:7882); behind Docker's bridge NAT that packet
+# never comes back. Host networking also keeps every socket in the INPUT chain, where ufw and the OVH edge apply as written.
+name: livekit
+
+services:
+  livekit:
+    # livekit/livekit-server v1.13.11 (same version as scripts/fetch-livekit-server.sh), pinned by manifest-list digest.
+    image: livekit/livekit-server@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20
+    network_mode: host
+    command: ["--config", "/etc/livekit/livekit.yaml"]
+    environment:
+      # The key pair never appears in livekit.yaml.
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?set LIVEKIT_API_KEY in .env}: ${LIVEKIT_API_SECRET:?set LIVEKIT_API_SECRET in .env}"
+    volumes:
+      - ./livekit.yaml:/etc/livekit/livekit.yaml:ro
+      # The TURN/TLS certificate (certbot deploy hook target), same path the config names.
+      - /etc/livekit/tls/turn:/etc/livekit/tls/turn:ro
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    # Same caps as the systemd drop-in of the primary topology: what is left of 6 vCPU / 11.4 GiB next to the collector (4 CPUs, 4 GiB).
+    # oom_score_adj -500 deliberately differs from the node's default of 800 for containers: the SFU is the last thing the kernel may
+    # take, the collector (800) the first. This is part of the card that chooses this topology.
+    cpus: 2
+    mem_limit: 1g
+    memswap_limit: 1g
+    oom_score_adj: -500
+    pids_limit: 512
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }

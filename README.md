@@ -457,9 +457,10 @@ The interface is available in English and Polish.
   when someone presses **Join the conversation**.
 - **Deployment.** Point `LIVEKIT_URL` at your LiveKit server (the key and secret come from its configuration, for
   example `keys:` in `livekit.yaml`). Keep them in the environment or in your secret store, never in the repository.
-  The server needs the usual LiveKit ports open (443 for `wss://` and TURN/TLS, 7881/tcp, 7882/udp, 3478/udp).
-  A complete, reviewable server setup for a single VPS (LiveKit plus a Caddy layer-4 front that shares 443 between `wss://`
-  and TURN/TLS, install script with a dry run, firewall, ACME, co-hosting limits and a real-network proof script) is prepared in
+  The server needs the usual LiveKit ports open (443 for `wss://`, 7881/tcp, 7882/udp, 3478/udp, 5349/tcp for TURN/TLS).
+  A complete, reviewable server setup for a single VPS that already runs a native `livekit.service` and nginx (config and
+  resource limits for the existing service, an additive nginx block for `wss://`, certbot, an install script that is a dry
+  run by default, firewall card, co-hosting limits and a real-network proof script) is prepared in
   [`deploy/livekit/`](deploy/livekit) and described in [docs/livekit-server.md](docs/livekit-server.md); nothing in it is applied
   by itself.
 - **Headphones and echo.** The recorded microphone is always raw. Without confirmed headphones the call sends a separate

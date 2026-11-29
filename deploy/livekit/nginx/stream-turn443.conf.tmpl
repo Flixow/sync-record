@@ -1,0 +1,22 @@
+# OPTIONAL, OFF BY DEFAULT (TURN_ON_443=yes): TURN/TLS on ${PUBLIC_IP}:443 by SNI. This is a MAIN-context file: `stream {}` cannot
+# live in the http-level conf.d. On Ubuntu it goes to ${NGINX_DIR}/modules-enabled/ (included at the top of nginx.conf) and needs
+# the stream module (libnginx-mod-stream). It takes over ${PUBLIC_IP}:443 from the http sites, so EVERY existing `listen ${PUBLIC_IP}:443`
+# must first move to 127.0.0.1:8444 with the PROXY protocol (docs/livekit-server.md, "Optional: TURN/TLS on 443"). Not installed by
+# root-steps.sh: a human applies it together with those edits.
+stream {
+    map $ssl_preread_server_name $syncrecord_sni_backend {
+        ${TURN_HOST}  syncrecord_turn;
+        default       syncrecord_http;
+    }
+    upstream syncrecord_turn { server ${PUBLIC_IP}:5349; }
+    upstream syncrecord_http { server 127.0.0.1:8444; }
+
+    server {
+        listen ${PUBLIC_IP}:443;
+        ssl_preread on;
+        proxy_pass $syncrecord_sni_backend;
+        # Both upstreams get the real client address in a PROXY v2 header: the http sites via `listen ... proxy_protocol`,
+        # LiveKit via turn.proxy_protocol (it then refuses a direct connection to 5349, which has no header).
+        proxy_protocol on;
+    }
+}

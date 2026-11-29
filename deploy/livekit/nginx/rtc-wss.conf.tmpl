@@ -1,0 +1,32 @@
+# SyncRecord LiveKit, step 2: wss signalling for ${RTC_HOST} -> LiveKit on 127.0.0.1:7880. ADDITIVE: one http-level `map` (own
+# variable name, so it cannot clash with one that already exists) and one server block selected only by SNI/Host
+# ${RTC_HOST}; no other site of this nginx is touched. It needs the certificate that certbot issued for ${RTC_HOST} (step certs).
+# Installed by root-steps.sh (step wss) after `nginx -t`.
+map $http_upgrade $syncrecord_livekit_connection {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    # The exact address form the existing sites use (nginx listens on ${PUBLIC_IP}:443, not on the wildcard).
+    listen ${PUBLIC_IP}:443 ssl;
+    server_name ${RTC_HOST};
+
+    ssl_certificate     ${LETSENCRYPT_LIVE_DIR}/${RTC_HOST}/fullchain.pem;
+    ssl_certificate_key ${LETSENCRYPT_LIVE_DIR}/${RTC_HOST}/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    location / {
+        proxy_pass http://127.0.0.1:7880;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $syncrecord_livekit_connection;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        # A call is one long-lived WebSocket: no buffering, and no idle cut-off shorter than the session.
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}
