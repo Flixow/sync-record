@@ -111,6 +111,7 @@ describe("events of a new stream", () => {
     await until(() => h!.room.session.status === "removed", "removed");
     expect(h.room.isActive).toBe(false);
     expect(h.room.call?.state).toBe("off");
+    expect(h.events.closed).toBe(true); // the collector closed it and refuses a new one: the page must not call that "offline"
 
     h.events.emit({ type: "roster", roster: [entry("p1-host", { host: true }), entry("p2"), entry("p3")] });
     await settle();

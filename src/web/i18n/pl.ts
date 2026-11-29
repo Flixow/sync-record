@@ -60,7 +60,6 @@ export const pl: Record<MessageKey, string> = {
   "room.lock.retry": "Spróbuj ponownie",
   "room.unsupported": "Tej przeglądarce brakuje funkcji potrzebnych SyncRecord ({missing}). Użyj aktualnego Chrome, Edge lub Brave.",
   "room.callOnly.notice": "Ta przeglądarka nie nagrywa, więc bierzesz udział tylko w rozmowie. Twój głos i obraz nie są nagrywane na tym urządzeniu.",
-  "room.removed.notice": "Prowadzący usunął Cię z sesji. To, co już nagrałeś(-aś), zostaje zachowane i nadal się wysyła.",
   "call.useHeadphones": "Przeglądarka przetworzyła nagrywany mikrofon, więc dołączasz wyciszony(-a), żeby uniknąć echa. Użyj słuchawek i dopiero wtedy włącz mikrofon.",
   "room.ended": "Prowadzący zakończył sesję. Nagrywanie zostało zatrzymane, a rozpoczęte wysyłanie plików trwa dalej.",
   "room.expired": "Twój dostęp do tej sesji wygasł. Nagrania nadal są na tym komputerze: pobierz je poniżej i przekaż prowadzącemu.",
@@ -687,6 +686,10 @@ export const pl: Record<MessageKey, string> = {
 
   "share.on": "Udostępniasz ekran wszystkim. Będzie nagrywany podczas ujęć.",
   "share.off": "Nie udostępniasz ekranu. Możesz go pokazać wszystkim w rozmowie; nagrywa się tylko podczas ujęć.",
+  "share.on.callOnly": "Udostępniasz ekran wszystkim.",
+  "share.off.callOnly": "Nie udostępniasz ekranu. Możesz go pokazać wszystkim w rozmowie.",
+  "call.joinHint.callOnly": "Jedno kliknięcie: przeglądarka zapyta o mikrofon i już jesteś w rozmowie.",
+  "call.hint.callOnly": "Rozmawiaj tu z pozostałymi, z dźwiękiem i obrazem.",
   "share.needJoin": "Dołącz do rozmowy, żeby udostępnić ekran.",
   "share.group": "Udostępnianie ekranu",
   "callOnly.title": "To urządzenie nie jest nagrywane",

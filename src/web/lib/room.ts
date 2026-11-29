@@ -666,6 +666,8 @@ export class Room {
    * with consent and the collector still accepts the data and the end of tracks it already knows.
    */
   private async leaveForGood(status: "removed" | "left"): Promise<void> {
+    // A removal is final: the collector has closed the stream and would refuse a new one, so do not report "offline" for it.
+    if (status === "removed") this.events?.close();
     await this.stopRecorders(status === "removed" ? "removed" : "stopped");
     this.screen.stop();
     await this.call?.leave();
@@ -674,7 +676,6 @@ export class Room {
     this.monitored = null;
     this.releasePreview();
     this.clock.stopPeriodic();
-    if (status === "removed") this.notice("warn", t("room.removed.notice"));
   }
 
   // ---- takes -------------------------------------------------------------

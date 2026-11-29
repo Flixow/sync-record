@@ -76,7 +76,6 @@ export const en = {
   "room.lock.retry": "Try again",
   "room.unsupported": "This browser is missing features SyncRecord needs ({missing}). Use a recent Chrome, Edge or Brave.",
   "room.callOnly.notice": "This browser cannot record, so you take part in the conversation only. Your voice and picture are not recorded on this device.",
-  "room.removed.notice": "The host removed you from the session. Your recording so far is kept and still uploads.",
   "call.useHeadphones": "Your browser processed the recorded microphone, so you joined muted to avoid echo. Use headphones, then unmute.",
   "room.ended": "The host ended the session. Recording has stopped; uploads that are still running continue.",
   "room.expired": "Your access to this session has expired. Your recordings are still on this computer: download them below and send them to the host.",
@@ -114,6 +113,10 @@ export const en = {
 
   "share.on": "You are sharing your screen to everyone. It will be recorded during takes.",
   "share.off": "Not sharing. Share your screen with everyone in the conversation; it is recorded only during takes.",
+  "share.on.callOnly": "You are sharing your screen to everyone.",
+  "share.off.callOnly": "Not sharing. Share your screen with everyone in the conversation.",
+  "call.joinHint.callOnly": "One click: your browser asks for the microphone, then you are in.",
+  "call.hint.callOnly": "Talk with the others here, with sound and picture.",
   "share.needJoin": "Join the conversation to share your screen.",
   "share.group": "Screen sharing",
 

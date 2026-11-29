@@ -244,7 +244,8 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, input[ty
 .roster-name { font-weight: 600; }
 .tag { margin-left: 0.4rem; font-size: 0.7rem; font-weight: 600; background: var(--brand-soft); color: var(--brand-text); padding: 0.05rem 0.45rem; border-radius: 99px; }
 /* Room page: the conversation comes first; recording setup is a quieter, secondary step. */
-.card-secondary { background: transparent; box-shadow: none; border: 1px solid var(--hairline); }
+.card-secondary { background: var(--glass-solid); box-shadow: none; border: 1px solid var(--hairline); }
+.card-secondary .step:first-of-type { padding-top: 0.75rem; margin-top: 0.75rem; border-top: 1px solid var(--hairline); }
 .card-secondary h2 { font-size: 1.05rem; }
 .card-secondary::before { display: none; }
 .prepare-status { margin: 0; font-size: 0.9rem; color: var(--muted); }
@@ -264,6 +265,8 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, input[ty
 .readiness .roster-row { grid-template-columns: auto 1fr; }
 .people-head { justify-content: space-between; align-items: baseline; }
 .people-head h2 { margin: 0; }
+.card[data-testid="people-panel"] > * + * { margin-top: 0.9rem; }
+.card[data-testid="people-panel"] h3 { margin: 0; font-size: 1rem; }
 .seats { font-size: 0.9rem; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
 .seats[data-full="true"] { color: var(--warn); }
 .roster-who { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.2rem; min-width: 0; }
@@ -309,7 +312,22 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, input[ty
   :root { --glass-blur: 6px; }
 }
 @media (max-width: 860px) {
-  .grid-2, .room-grid { grid-template-columns: minmax(0, 1fr); }
+  .grid-2 { grid-template-columns: minmax(0, 1fr); }
+  /* One list instead of two columns; `data-slot` (room-view.ts) says where each part goes. */
+  .room-grid { display: flex; flex-direction: column; gap: 0; }
+  .room-grid > .main-col, .room-grid > .side-col { display: contents; }
+  .room-grid [data-slot="notice"] { order: 1; }
+  .room-grid [data-slot="membership"] { order: 2; }
+  .room-grid [data-slot="call"] { order: 3; }
+  .room-grid [data-slot="take"] { order: 4; }
+  .room-grid [data-slot="people"] { order: 5; }
+  .room-grid [data-slot="notes"] { order: 6; }
+  .room-grid [data-slot="recording"] { order: 7; }
+  .room-grid [data-slot="invite"] { order: 8; }
+  .room-grid [data-slot="prepare"] { order: 9; }
+  .room-grid [data-slot="after"] { order: 10; }
+  .room-grid [data-slot="local"] { order: 11; }
+  .room-grid [data-slot="notice"], .room-grid [data-slot="notes"] { margin-bottom: 1.25rem; }
   .topbar { width: calc(100% - 1rem); margin-top: 0.5rem; top: 0.5rem; padding-left: 0.75rem; }
   .page { padding: 1.25rem 0.5rem 3rem; }
   .hero { padding: 1.25rem; }

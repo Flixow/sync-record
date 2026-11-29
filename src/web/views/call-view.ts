@@ -29,7 +29,8 @@ export function callCard(room: Room): { el: HTMLElement; shareSlot: HTMLElement;
   const cameraButton = button("call-camera", "btn", () => void room.call?.toggleCamera());
   const leaveButton = button("call-leave", "btn btn-ghost", () => void room.call?.leave());
   const soundButton = button("call-sound", "btn btn-small", () => void room.call?.enableAudio());
-  const joinHint = h("p", { class: "hint" }, t("call.joinHint"));
+  const hint = h("p", { class: "hint" });
+  const joinHint = h("p", { class: "hint" });
   const status = h("p", { class: "hint", role: "status", "data-testid": "call-status" });
   const messages = h("div", { class: "banners" });
   const controls = h("div", { class: "row", role: "group", "aria-label": t("call.group") }, muteButton, cameraButton, leaveButton);
@@ -39,7 +40,7 @@ export function callCard(room: Room): { el: HTMLElement; shareSlot: HTMLElement;
   const el = card(t("call.title"), body);
   soundButton.textContent = t("call.sound");
   leaveButton.textContent = t("call.leave");
-  setChildren(body, h("p", { class: "hint" }, t("call.hint")), messages, joinButton, joinHint, status, controls, shareSlot, grid);
+  setChildren(body, hint, messages, joinButton, joinHint, status, controls, shareSlot, grid);
 
   const tiles = new Map<string, TileView>();
 
@@ -100,6 +101,10 @@ export function callCard(room: Room): { el: HTMLElement; shareSlot: HTMLElement;
     const connecting = call.state === "connecting";
     joinButton.hidden = inCall;
     joinHint.hidden = inCall;
+    // A device that is not recorded has no recording to prepare and nothing to promise about one.
+    const callOnly = room.mode === "callOnly";
+    hint.textContent = t(callOnly ? "call.hint.callOnly" : "call.hint");
+    joinHint.textContent = t(callOnly ? "call.joinHint.callOnly" : "call.joinHint");
     joinButton.disabled = connecting || room.mode === "unsupported";
     joinLabel.textContent = connecting ? t("call.joining") : t("call.join");
     controls.hidden = !inCall;

@@ -158,6 +158,22 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const membership = membershipCard(room);
   const callOnlyBanner = callOnlyNotice();
   const call = callCard(room);
+  // On a narrow screen the two columns become one list; each part names its place in it (see `.room-grid` in styles.css), so the
+  // conversation, the take bar and the moderation come before the recording setup.
+  const slots: [HTMLElement, string][] = [
+    [callOnlyBanner, "notice"],
+    [membership.el, "membership"],
+    [call.el, "call"],
+    [take.el, "take"],
+    [people.el, "people"],
+    [recordingCard, "recording"],
+    [inviteCard, "invite"],
+    [setupCard, "prepare"],
+    [finishedCard, "after"],
+    [resultsCard, "after"],
+    [localCard, "local"],
+  ];
+  for (const [element, slot] of slots) element.dataset.slot = slot;
 
   // static texts of persistent buttons
   allowButton.textContent = t("setup.allow");
@@ -180,11 +196,12 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   // ---- static layout --------------------------------------------------------
   // The share controls belong to the conversation card; without a conversation on the server they sit in the recording card.
   const recordingShareSlot = h("div", { class: "stack" });
+  const shareHint = h("p", { class: "hint" }, t("rec.screen.hint"));
   const shareRow = h(
     "div",
     { class: "stack", "data-testid": "screen-share" },
     h("div", { class: "row", role: "group", "aria-label": t("share.group") }, shareButton, stopShareButton, shareNote),
-    h("p", { class: "hint" }, t("rec.screen.hint")),
+    shareHint,
   );
   const micText = h("strong");
   const micAction = h("span");
@@ -204,6 +221,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const echoNote = h("div", { class: "banner banner-info", role: "status", "data-testid": "echo-note" }, h("strong", {}, t("echo.note.title")), h("p", {}, t("echo.note.body")), echoDismiss);
   const uploadLine = h("p", { class: "status-line", role: "status", "data-testid": "upload-mode" });
   const notes = h("div", { class: "stack notes" }, micWarningEl, echoNote, uploadLine);
+  notes.dataset.slot = "notes";
 
   setChildren(
     recordingBody,
@@ -458,7 +476,10 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     const controls = room.screenControls;
     shareButton.disabled = !controls.share;
     stopShareButton.disabled = !controls.stop;
-    shareNote.textContent = t(controls.stop ? "share.on" : controls.share ? "share.off" : "share.needJoin");
+    // A device that is not recorded shares to the conversation only: no word about recording.
+    const callOnly = room.mode === "callOnly";
+    shareHint.hidden = callOnly;
+    shareNote.textContent = t(controls.stop ? (callOnly ? "share.on.callOnly" : "share.on") : controls.share ? (callOnly ? "share.off.callOnly" : "share.off") : "share.needJoin");
   }
 
   function updateNotes(): void {
@@ -487,7 +508,8 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     }
     if (room.ended && room.phase !== "setup") blocks.push(banner("info", t("room.ended"), "session-ended"));
     if (room.recoveryPending) blocks.push(banner("info", t("local.recovered", { count: room.recoveredCount }), "recovered"));
-    if (!room.online) blocks.push(banner("warn", t("err.server"), "offline"));
+    // Somebody who is out of the room has no stream to lose: the removed and left screens say what matters.
+    if (!room.online && (screen === "conversation" || screen === "callOnly")) blocks.push(banner("warn", t("err.server"), "offline"));
     for (const notice of room.notices) {
       const el = banner(notice.kind, notice.text, "notice");
       const close = h("button", { type: "button", class: "banner-close", "aria-label": t("common.dismiss") }, "×");
@@ -573,7 +595,8 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
       { class: "page room" },
       heading,
       banners,
-      h("div", { class: "room-grid" }, h("div", { class: "main-col" }, callOnlyBanner, notes, call.el, take.el, setupCard, recordingCard, finishedCard, resultsCard, membership.el), h("div", { class: "side-col" }, inviteCard, people.el, localCard)),
+      // The notes (microphone, echo, upload) sit below the conversation and the take bar: when one appears, nothing above it moves.
+      h("div", { class: "room-grid" }, h("div", { class: "main-col" }, callOnlyBanner, call.el, take.el, notes, setupCard, recordingCard, finishedCard, resultsCard, membership.el), h("div", { class: "side-col" }, inviteCard, people.el, localCard)),
     ),
   );
 
