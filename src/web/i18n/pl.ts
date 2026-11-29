@@ -100,7 +100,6 @@ export const pl: Record<MessageKey, string> = {
   "setup.mic": "Mikrofon",
   "setup.camera": "Kamera",
   "setup.recordCamera": "Nagrywaj moją kamerę",
-  "setup.recordScreen": "Udostępnij mój ekran (nagrywa się podczas ujęć)",
   "setup.level": "Poziom mikrofonu",
   "setup.allow": "Zezwól na mikrofon i kamerę",
   "setup.allowHint": "Przeglądarka zapyta o zgodę. Na tym etapie nic się nie nagrywa.",

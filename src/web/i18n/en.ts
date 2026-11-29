@@ -209,7 +209,6 @@ export const en = {
   "setup.mic": "Microphone",
   "setup.camera": "Camera",
   "setup.recordCamera": "Record my camera",
-  "setup.recordScreen": "Share my screen (recorded during takes)",
   "setup.level": "Microphone level",
   "setup.allow": "Allow microphone and camera",
   "setup.allowHint": "Your browser will ask for permission. Nothing is recorded yet.",

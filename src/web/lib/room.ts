@@ -849,16 +849,6 @@ export class Room {
     this.notify();
   }
 
-  /** The setup checkbox "Share my screen": it shares or stops sharing right away (the picker needs the click). */
-  get wantScreen(): boolean {
-    return this.screen.sharing;
-  }
-
-  setWantScreen(value: boolean): void {
-    if (value) void this.shareScreen();
-    else void this.stopSharing();
-  }
-
   // ---- the conversation without the recording setup -----------------------------
 
   /**

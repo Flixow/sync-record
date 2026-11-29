@@ -60,7 +60,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const camSelect = h("select", { id: "cam-select", "data-testid": "cam-select" });
   camSelect.addEventListener("change", () => void room.selectCamera(camSelect.value));
   const camCheck = checkbox("want-camera", (checked) => void room.setWantCamera(checked));
-  const screenCheck = checkbox("want-screen", (checked) => room.setWantScreen(checked));
   const hpCheck = checkbox("hp-confirm", (checked) => room.setHeadphones(checked ? "yes" : "unset"));
   const consentCheck = checkbox("consent", (checked) => room.setConsent(checked));
   const meterFill = h("div", { class: "meter-fill" });
@@ -263,7 +262,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     selectOptions(micSelect, room.devices.mics, room.micId, t("setup.mic"));
     selectOptions(camSelect, room.devices.cameras, room.camId, t("setup.camera"));
     camCheck.checked = room.wantCamera;
-    screenCheck.checked = room.wantScreen;
     if (preview.srcObject !== room.previewCamera) preview.srcObject = room.previewCamera;
     const hasCamera = room.devices.cameras.length > 0;
     setChildren(
@@ -276,7 +274,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
       hasCamera ? h("label", { for: "cam-select" }, t("setup.camera")) : h("p", { class: "hint" }, t("setup.noCameraFound")),
       hasCamera ? camSelect : null,
       room.wantCamera && hasCamera ? preview : null,
-      h("label", { class: "check", for: "want-screen" }, screenCheck, h("span", {}, t("setup.recordScreen"))),
     );
   }
 
