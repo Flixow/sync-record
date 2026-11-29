@@ -1,4 +1,4 @@
-import { APP_NAME, MANIFEST_SCHEMA_VERSION, type Manifest, type ManifestTrack } from "../shared/protocol.js";
+import { APP_NAME, MANIFEST_SCHEMA_VERSION, type Manifest, type ManifestParticipant, type ManifestTrack } from "../shared/protocol.js";
 import type { SessionRecord, TrackRecord } from "./model.js";
 
 /** Round trip the client reports when the clock handshake could not run before the recording started. */
@@ -56,25 +56,37 @@ function manifestTrack(track: TrackRecord, received: number): ManifestTrack {
   };
 }
 
-/** Builds the manifest from persisted state. `received` gives the byte count stored for a track. */
+/**
+ * Builds the manifest from persisted state. `received` gives the byte count stored for a track.
+ * A participant who is not in the session (waiting, left, removed) and recorded nothing is left out; one who recorded keeps
+ * their tracks and, once gone, a `status` saying why.
+ */
 export function buildManifest(session: SessionRecord, appVersion: string, received: (trackId: string) => number): Manifest {
-  return {
-    schemaVersion: MANIFEST_SCHEMA_VERSION,
-    app: { name: APP_NAME, version: appVersion },
-    sessionId: session.id,
-    createdAtServerMs: session.createdAtMs,
-    endedAtServerMs: session.endedAtMs,
-    participants: session.participants.map((participant) => ({
+  const participants: ManifestParticipant[] = [];
+  for (const participant of session.participants) {
+    const tracks = session.tracks
+      .filter((track) => track.pid === participant.id)
+      .sort((a, b) => a.startClientMs - b.startClientMs)
+      .map((track) => manifestTrack(track, received(track.id)));
+    if (participant.status !== "active" && tracks.length === 0) continue;
+    participants.push({
       participantId: participant.id,
       displayName: participant.name,
       host: participant.host,
       joinedAtServerMs: participant.joinedAtMs,
       consent: participant.consent ? { version: participant.consent.version, atServerMs: participant.consent.atMs } : null,
       userAgent: participant.userAgent,
-      tracks: session.tracks
-        .filter((track) => track.pid === participant.id)
-        .sort((a, b) => a.startClientMs - b.startClientMs)
-        .map((track) => manifestTrack(track, received(track.id))),
-    })),
+      tracks,
+      ...(participant.status === "left" || participant.status === "removed" ? { status: participant.status } : {}),
+    });
+  }
+  return {
+    schemaVersion: MANIFEST_SCHEMA_VERSION,
+    app: { name: APP_NAME, version: appVersion },
+    sessionId: session.id,
+    createdAtServerMs: session.createdAtMs,
+    endedAtServerMs: session.endedAtMs,
+    participants,
+    takes: session.takes.map((take) => ({ number: take.number, startedAtServerMs: take.startedAtMs, endedAtServerMs: take.endedAtMs })),
   };
 }

@@ -60,7 +60,7 @@ describe("LIVEKIT_* configuration", () => {
 
   it("is off when none is set and on when all three are", () => {
     expect(loadConfig(base).call).toBeNull();
-    expect(loadConfig({ ...base, ...all }).call).toEqual({ url: "wss://rtc.example.test", apiKey: KEY, apiSecret: SECRET, tokenTtlSeconds: 600 });
+    expect(loadConfig({ ...base, ...all }).call).toEqual({ url: "wss://rtc.example.test", apiKey: KEY, apiSecret: SECRET, tokenTtlSeconds: 120 });
   });
 
   it("refuses a partial configuration, a weak secret, a plain-text remote URL and an out-of-range lifetime", () => {
@@ -107,7 +107,7 @@ describe("POST /api/sessions/:sid/call-token", () => {
     expect(guestClaims).toMatchObject({ sub: guest.participantId, name: "Bea" });
     expect(hostClaims.video?.roomAdmin).toBe(true);
     expect(guestClaims.video?.roomAdmin).toBeUndefined();
-    expect(hostCall.body.expiresAtMs as number).toBeLessThanOrEqual(Date.now() + 600_000);
+    expect(hostCall.body.expiresAtMs as number).toBeLessThanOrEqual(Date.now() + 120_000);
   });
 
   it("is for participants only: no token, an invite token or a forged token get nothing", async () => {

@@ -149,8 +149,16 @@ Existing routes are unchanged except where noted. All under `/api/sessions/:sid`
 | `PATCH /settings` | host | `{lobby?, locked?}` → `{settings}` |
 | `POST /take/start`, `POST /take/stop` | host | → `{take}` |
 | `POST /participants/:pid/admit` / `deny` / `remove` | host | → `{participantId, status, seatsUsed}` |
-| `POST /participants/:pid/mute`, `POST /participants/mute-all` | host | → `{muted: [pid]}`; 503 `call_disabled` |
-| tracks, status | `active` (removed: only already declared tracks' data/finalize/state) | 403 `removed` otherwise |
+| `POST /participants/:pid/mute`, `POST /participants/mute-all` | host | → `{muted: [pid]}`; 503 `call_disabled`; 502 `call_unavailable` (mute-all lists what was muted before the failure); 409 `cannot_target_host`, `not_active` |
+| tracks, status | `active` (removed: only already declared tracks' data/finalize/state) | 403 `removed` otherwise; `not_admitted` for the lobby, `left` for someone who left |
+| `POST /rejoin` | participant (status `left`) | a seat again, ignoring lobby and lock (they were admitted before); 409 `session_full`; 403 `removed`; rate limited with `join`. Implementation detail the table above did not have: without it a participant who left, or whose abandoned seat was released, had no way back |
+
+Implementation notes (decisions taken while building the collector side):
+
+- The host cannot `leave` (409 `host_cannot_leave`): the host ends the session. Admit/deny/remove on the wrong status: 409 `not_waiting`; unknown participant: 404 `participant_not_found`. Deny sets the status to `removed`.
+- The roster is empty for anybody who is not `active` (a stranger in the lobby must not read who is talking); the host also gets the `waiting` entries. `settings`, `take` and `marker` events go to active participants only; `ended` goes to everybody; `you` only to its subject. A new event stream first receives `roster`, `settings`, `take` (current state), and `you` when the subscriber is not active.
+- Heavy post-production kinds held during a take: `conform`, `transcribe`, `render`, `short-preview`, `thumbnail`, `thumbnail-previews`; `cut-preview` (audio-only) is light.
+- Seats freed as abandoned are released lazily, only when a join, admission or rejoin needs the seat; `seatsUsed` in the view counts `active` participants as they are persisted.
 
 ## Test strategy
 

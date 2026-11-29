@@ -10,7 +10,10 @@ export interface LivekitSettings {
   tokenTtlSeconds: number;
 }
 
-export const DEFAULT_CALL_TOKEN_TTL_SECONDS = 600;
+/** A call token is only needed to connect or reconnect (the client asks again), so it is short: a removed participant can reuse a cached one for at most this long. */
+export const DEFAULT_CALL_TOKEN_TTL_SECONDS = 120;
+/** Lifetime of the admin token signed for one request to LiveKit's room service. */
+const ADMIN_TOKEN_SECONDS = 60;
 
 /** Sources a participant may publish. Recording is separate and never goes through the call. */
 const PUBLISH_SOURCES = ["microphone", "camera", "screen_share"] as const;
@@ -64,7 +67,6 @@ function base64url(value: string | Buffer): string {
 export function issueCallToken(settings: LivekitSettings, request: CallTokenRequest, now = Date.now()): CallToken {
   const issuedAt = Math.floor(now / 1000);
   const expiresAt = issuedAt + settings.tokenTtlSeconds;
-  const header = { alg: "HS256", typ: "JWT" };
   const claims = {
     iss: settings.apiKey,
     sub: request.identity,
@@ -83,7 +85,22 @@ export function issueCallToken(settings: LivekitSettings, request: CallTokenRequ
       ...(request.host ? { roomAdmin: true } : {}),
     },
   };
-  const signingInput = `${base64url(JSON.stringify(header))}.${base64url(JSON.stringify(claims))}`;
-  const signature = createHmac("sha256", settings.apiSecret).update(signingInput).digest("base64url");
-  return { token: `${signingInput}.${signature}`, expiresAtMs: expiresAt * 1000 };
+  return { token: signJwt(settings.apiSecret, claims), expiresAtMs: expiresAt * 1000 };
+}
+
+/** The token the collector sends to LiveKit's room service (Twirp admin API): admin of one room, valid for a minute, signed per request. */
+export function issueAdminToken(settings: LivekitSettings, room: string, now = Date.now()): string {
+  const issuedAt = Math.floor(now / 1000);
+  return signJwt(settings.apiSecret, {
+    iss: settings.apiKey,
+    sub: "syncrecord-collector",
+    nbf: issuedAt,
+    exp: issuedAt + ADMIN_TOKEN_SECONDS,
+    video: { room, roomAdmin: true },
+  });
+}
+
+function signJwt(secret: string, claims: Record<string, unknown>): string {
+  const signingInput = `${base64url(JSON.stringify({ alg: "HS256", typ: "JWT" }))}.${base64url(JSON.stringify(claims))}`;
+  return `${signingInput}.${createHmac("sha256", secret).update(signingInput).digest("base64url")}`;
 }

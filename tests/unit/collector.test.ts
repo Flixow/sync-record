@@ -134,7 +134,7 @@ describe("sessions and access", () => {
     await server.close();
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
-      server = await startServer({ TOKEN_TTL_HOURS: "1" });
+      server = await startServer({ INVITE_TTL_HOURS: "1" });
       const host = await session();
       vi.advanceTimersByTime(50 * 60_000);
       const view = await api(server, "GET", `/api/sessions/${host.sessionId}`, { token: host.participantToken });

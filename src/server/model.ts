@@ -6,6 +6,8 @@ export interface ParticipantRecord {
   host: boolean;
   /** See ParticipantStatus. Sessions written before the lobby existed have none: they are `active`. */
   status: ParticipantStatus;
+  /** False for somebody who joined the lobby and never got a seat: leaving does not turn them into a person who may come back. Absent (true) in older sessions. */
+  admitted?: boolean;
   joinedAtMs: number;
   /** When the participant left or was removed; null while they hold a seat or wait. */
   leftAtMs: number | null;

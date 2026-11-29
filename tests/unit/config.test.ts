@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadConfig } from "../../src/server/config.js";
+import { isLoopbackHost, loadConfig, startupWarnings } from "../../src/server/config.js";
 
 const base = { TOKEN_SIGNING_SECRET: "a-long-enough-secret-value" };
 
@@ -102,5 +102,48 @@ describe("loadConfig: the anthropic provider", () => {
       expect(message).not.toBe("");
       expect(message).not.toContain(key);
     }
+  });
+});
+
+describe("loadConfig: conversation layer", () => {
+  it("defaults to a lobby, rate limits on, no proxy trust, a 24 h invite, a 72 h participant token and the post hold on", () => {
+    const config = loadConfig(base);
+    expect(config).toMatchObject({ lobbyDefault: true, rateLimit: true, trustProxy: false, inviteTtlMs: 24 * 3_600_000, tokenTtlMs: 72 * 3_600_000 });
+    expect(config.post.holdDuringTake).toBe(true);
+  });
+
+  it("reads the on/off switches and the invite lifetime, and refuses anything else", () => {
+    const config = loadConfig({ ...base, LOBBY_DEFAULT: "off", RATE_LIMIT: "off", TRUST_PROXY: "on", POST_HOLD_DURING_TAKE: "off", INVITE_TTL_HOURS: "6" });
+    expect(config).toMatchObject({ lobbyDefault: false, rateLimit: false, trustProxy: true, inviteTtlMs: 6 * 3_600_000 });
+    expect(config.post.holdDuringTake).toBe(false);
+    for (const key of ["LOBBY_DEFAULT", "RATE_LIMIT", "TRUST_PROXY", "POST_HOLD_DURING_TAKE"]) {
+      expect(() => loadConfig({ ...base, [key]: "yes" })).toThrow(new RegExp(`${key} must be 'on' or 'off'`));
+    }
+    expect(() => loadConfig({ ...base, INVITE_TTL_HOURS: "0" })).toThrow(/INVITE_TTL_HOURS/);
+  });
+});
+
+describe("startupWarnings", () => {
+  it.each([
+    { host: "127.0.0.1", createKey: null, warns: false },
+    { host: "127.0.0.2", createKey: null, warns: false },
+    { host: "localhost", createKey: null, warns: false },
+    { host: "::1", createKey: null, warns: false },
+    { host: "[::1]", createKey: null, warns: false },
+    { host: "0.0.0.0", createKey: null, warns: true },
+    { host: "::", createKey: null, warns: true },
+    { host: "192.168.1.20", createKey: null, warns: true },
+    { host: "example.test", createKey: null, warns: true },
+    { host: "0.0.0.0", createKey: "a-create-key", warns: false },
+  ])("host $host with createKey $createKey warns: $warns", ({ host, createKey, warns }) => {
+    const warnings = startupWarnings({ host, createKey });
+    expect(warnings.length).toBe(warns ? 1 : 0);
+    if (warns) expect(warnings[0]).toMatch(/SESSION_CREATE_KEY/);
+  });
+
+  it("recognises loopback hosts only", () => {
+    expect(isLoopbackHost("127.255.0.1")).toBe(true);
+    expect(isLoopbackHost("1270.0.0.1")).toBe(false);
+    expect(isLoopbackHost("127.0.0.1.evil.test")).toBe(false);
   });
 });
