@@ -482,9 +482,22 @@ export function remoteAudioPeakDb(page: Page, ms = 3000): Promise<number> {
   }, ms);
 }
 
-/** The page plays sound from the others (a few seconds' window each time: the fake microphone beeps, and a device re-opened after a take is silent for a moment). */
+/**
+ * The page plays sound from the others (a few seconds' window each time: the fake microphone beeps, and a device re-opened after a take
+ * is silent for a moment). A failure says what the page's audio elements hold.
+ */
 export async function expectHearing(page: Page, what: string): Promise<void> {
-  await expect.poll(() => remoteAudioPeakDb(page, 2000), { message: what, timeout: 30_000 }).toBeGreaterThan(-50);
+  try {
+    await expect.poll(() => remoteAudioPeakDb(page, 2000), { message: what, timeout: 30_000 }).toBeGreaterThan(-50);
+  } catch (error) {
+    const elements = await page.evaluate(() =>
+      [...document.querySelectorAll("audio")].map((element) => ({
+        paused: element.paused,
+        tracks: (element.srcObject instanceof MediaStream ? element.srcObject.getAudioTracks() : []).map((track) => ({ readyState: track.readyState, muted: track.muted, enabled: track.enabled })),
+      })),
+    );
+    throw new Error(`${what}: audio elements ${JSON.stringify(elements)}`, { cause: error });
+  }
 }
 
 // ---- init scripts that count what the app asks the browser for (pass them in SeatOptions.init) ----

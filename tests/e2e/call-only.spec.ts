@@ -60,7 +60,10 @@ test("a guest who cannot record joins the conversation only: visible as call onl
   }
 
   // ---- the host is ready and in the conversation; the guest joins with one click (the microphone is asked for there) ----
-  await prepareRecorder(host);
+  // The host has headphones, so the call shares the recorder's raw microphone. Without them the call sends a processed capture, and all
+  // the participants of these specs sit in one Chrome with the same fake beep: the echo canceller of one side hears the other's beep as
+  // its own echo and, a while into the call, removes it, so a check late in the call would hear silence that no person would have.
+  await prepareRecorder(host, "confirm");
   await joinCall(host);
   await bartek.getByTestId("join-conversation").click();
   await expect(bartek.getByTestId("call-leave")).toBeVisible({ timeout: 30_000 });
