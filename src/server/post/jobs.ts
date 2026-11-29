@@ -43,6 +43,10 @@ interface Running {
 }
 
 const MAX_ATTEMPTS = 3;
+/** What the queue shows while a job waits for a take to end. */
+export const HOLD_STAGE = "waiting for the take to end";
+/** Kinds that compete with a live call for the CPU. `cut-preview` (an audio-only cut) is light and runs during a take. */
+export const HEAVY_KINDS: Readonly<Record<string, true>> = { conform: true, transcribe: true, render: true, "short-preview": true, thumbnail: true, "thumbnail-previews": true };
 
 /**
  * Persistent job queue. Every job is a JSON file next to its project; a collector that is killed and
@@ -59,6 +63,11 @@ export class JobRunner {
   onFailed: ((job: Pick<JobRecord, "kind">) => void) | null = null;
   /** Called once when a job ends as done (the telemetry hook; only the job kind is passed on). */
   onDone: ((job: Pick<JobRecord, "kind">) => void) | null = null;
+  /**
+   * While this returns true, queued jobs of the heavy kinds stay queued (stage `HOLD_STAGE`); jobs already running and the light
+   * kinds are untouched. The owner calls `pump()` after the answer changes. Null: never hold.
+   */
+  holdHeavy: (() => boolean) | null = null;
 
   constructor(
     private readonly config: PostConfig,
@@ -186,11 +195,28 @@ export class JobRunner {
     await Promise.all([...this.running.values()].map((entry) => entry.done));
   }
 
-  private pump(): void {
+  /** Starts what may start: called when a job is queued or ends, and by the owner of `holdHeavy` when the hold may have changed. */
+  pump(): void {
     if (this.closed) return;
-    while (this.running.size < this.config.concurrency) {
-      const next = [...this.jobs.values()].filter((job) => job.status === "queued").sort((a, b) => a.createdAtMs - b.createdAtMs)[0];
-      if (!next) return;
+    const held = this.holdHeavy?.() ?? false;
+    const queued = [...this.jobs.values()].filter((job) => job.status === "queued").sort((a, b) => a.createdAtMs - b.createdAtMs);
+    const startable: JobRecord[] = [];
+    for (const job of queued) {
+      if (held && Object.hasOwn(HEAVY_KINDS, job.kind)) {
+        if (job.stage !== HOLD_STAGE) {
+          job.stage = HOLD_STAGE;
+          void this.persist(job);
+        }
+        continue;
+      }
+      if (job.stage === HOLD_STAGE) {
+        job.stage = null; // released: the text must not outlive the hold
+        void this.persist(job);
+      }
+      startable.push(job);
+    }
+    for (const next of startable) {
+      if (this.running.size >= this.config.concurrency) return;
       this.start(next);
     }
   }
