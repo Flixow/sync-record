@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
 # Real-network proof of the LiveKit server (case S-0812, O3). Read-only, changes nothing, runs from ANY machine with
-# bash, curl, openssl and node (>= 22); the browser rows also need `npm ci` in this repository and Chrome.
+# bash, curl, openssl and node (>= 22); the browser rows also need `npm ci` in this repository and Chrome. Works against the
+# native livekit.service + nginx topology and against the docker alternative alike: it only looks from outside.
 #
 #   LIVEKIT_API_KEY=... LIVEKIT_API_SECRET=... bash deploy/livekit/proof.sh [options]
 #
 # Options (defaults are the production names):
 #   --rtc-host H        signalling host (rtc.syncgrowth.pl)        --turn-host H   TURN/TLS host (turn.rtc.syncgrowth.pl)
 #   --expect-ip IP      DNS must resolve both hosts to this IP     --connect-ip IP connect here instead of resolving (local tests)
-#   --https-port N 443  --tcp-port N 7881  --udp-port N 7882  --turn-udp-port N 3478
+#   --https-port N 443  --tcp-port N 7881  --udp-port N 7882  --turn-udp-port N 3478  --turn-tls-port N 5349 (443 with the optional split)
 #   --cacert FILE       trust this CA only (a private CA in local tests)    --plain  signalling without TLS (local binary, ws://)
-#   --min-days N        certificate must have at least N days left (default 20; Caddy renews at 30)
-#   --browser LIST      comma list of udp,relay-tls: real media in headless Chrome (CDP_URL, --chrome or CHROME is used)
+#   --min-days N        certificates must have at least N days left (default 20; certbot renews at 30)
+#   --browser LIST      comma list of udp,relay-tls: real media in headless Chrome (CDP_URL, --chrome or CHROME is used);
+#                       relay-tls needs TURN/TLS served on 443 (optional split), because LiveKit tells browsers turns:<turn host>:443
 #   --chrome PATH       Chrome for --browser when CDP_URL is not set (default: google-chrome)
 #
 # The key pair comes from the environment only and is never printed. Run it from the network you want to prove: a home
-# network and a restrictive one (UDP blocked; use --browser relay-tls there).
-# Verdict: PASS (exit 0), FAIL (exit 1), INCOMPLETE (exit 3: a requested row could not run), usage error (exit 2).
+# network and a restrictive one (UDP blocked; relay-tls there once 443 is split).
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -28,6 +29,7 @@ https_port=443
 tcp_port=7881
 udp_port=7882
 turn_udp_port=3478
+turn_tls_port=5349
 cacert=""
 plain=0
 browser_modes=""
@@ -40,12 +42,12 @@ while [ $# -gt 0 ]; do
   case "$flag" in
     --plain) plain=1 ;;
     -h | --help) usage; exit 0 ;;
-    --rtc-host | --turn-host | --expect-ip | --connect-ip | --https-port | --tcp-port | --udp-port | --turn-udp-port | --cacert | --browser | --chrome | --min-days)
+    --rtc-host | --turn-host | --expect-ip | --connect-ip | --https-port | --tcp-port | --udp-port | --turn-udp-port | --turn-tls-port | --cacert | --browser | --chrome | --min-days)
       [ $# -ge 2 ] || { echo "proof.sh: $flag needs a value" >&2; exit 2; }
       shift
       case "$flag" in
         --rtc-host) rtc_host="$1" ;; --turn-host) turn_host="$1" ;; --expect-ip) expect_ip="$1" ;; --connect-ip) connect_ip="$1" ;;
-        --https-port) https_port="$1" ;; --tcp-port) tcp_port="$1" ;; --udp-port) udp_port="$1" ;; --turn-udp-port) turn_udp_port="$1" ;;
+        --https-port) https_port="$1" ;; --tcp-port) tcp_port="$1" ;; --udp-port) udp_port="$1" ;; --turn-udp-port) turn_udp_port="$1" ;; --turn-tls-port) turn_tls_port="$1" ;;
         --cacert) cacert="$1" ;; --browser) browser_modes="$1" ;; --chrome) chrome="$1" ;; --min-days) min_days="$1" ;;
       esac
       ;;
@@ -53,7 +55,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-for n in "$https_port" "$tcp_port" "$udp_port" "$turn_udp_port" "$min_days"; do
+for n in "$https_port" "$tcp_port" "$udp_port" "$turn_udp_port" "$turn_tls_port" "$min_days"; do
   [[ "$n" =~ ^[0-9]{1,5}$ ]] || { echo "proof.sh: ports and --min-days must be numbers" >&2; exit 2; }
 done
 for tool in curl openssl node; do
@@ -110,12 +112,14 @@ else
 fi
 
 # -------------------------------------------------------------------------------------------------------------- TLS
-tls_row() { # host alpn label
-  local host="$1" alpn="$2" label="$3" out cert verdict days end issuer san
-  out="$(timeout 12 openssl s_client -connect "$(target "$host"):$https_port" -servername "$host" -alpn "$alpn" -verify_return_error -verify_hostname "$host" "${cafile_args[@]}" -showcerts < /dev/null 2>&1 || true)"
+tls_row() { # host port alpn(or empty) label
+  local host="$1" port="$2" alpn="$3" label="$4" out cert verdict days end issuer san
+  local alpn_args=()
+  [ -z "$alpn" ] || alpn_args=(-alpn "$alpn")
+  out="$(timeout 12 openssl s_client -connect "$(target "$host"):$port" -servername "$host" "${alpn_args[@]}" -verify_return_error -verify_hostname "$host" "${cafile_args[@]}" -showcerts < /dev/null 2>&1 || true)"
   cert="$(printf '%s\n' "$out" | awk '/BEGIN CERTIFICATE/{f=1} f{print} /END CERTIFICATE/{exit}')"
   if [ -z "$cert" ]; then
-    row FAIL "tls $label" "no certificate from $(target "$host"):$https_port for SNI $host ($(printf '%s\n' "$out" | grep -m1 -iE 'error|refused|timed out|unreachable|reset' || echo 'no answer'))"
+    row FAIL "tls $label" "no certificate from $(target "$host"):$port for SNI $host ($(printf '%s\n' "$out" | grep -m1 -iE 'error|refused|timed out|unreachable|reset' || echo 'no answer'))"
     return
   fi
   verdict="$(printf '%s\n' "$out" | grep -m1 -E 'Verify return code|Verification' || true)"
@@ -130,20 +134,18 @@ tls_row() { # host alpn label
   if ! printf '%s' "$san" | grep -q 'does match'; then
     row FAIL "tls $label" "certificate does not cover $host ($san)"
   elif [ "$days" -lt "$min_days" ]; then
-    row FAIL "tls $label" "expires in $days days ($end), need $min_days: Caddy renews at 30 days left, so renewal is not working (docs/livekit-server.md, ACME)"
+    row FAIL "tls $label" "expires in $days days ($end), need $min_days: certbot renews at 30 days left, so renewal is not working (certbot.timer, deploy hooks; docs/livekit-server.md, TLS)"
   else
     row PASS "tls $label" "chain verifies, $host covered, expires in $days days ($issuer)"
   fi
 }
 
 if [ "$plain" = 1 ]; then
-  row INFO "tls" "skipped (--plain)"
+  row INFO "tls $rtc_host" "skipped (--plain)"
 else
-  tls_row "$rtc_host" "http/1.1" "$rtc_host (wss)"
-  tls_row "$turn_host" "stun.turn" "$turn_host (turns)"
-  wrong="$(timeout 10 openssl s_client -connect "$(target "$rtc_host"):$https_port" -servername unrelated.invalid < /dev/null 2>&1 | grep -c 'BEGIN CERTIFICATE' || true)"
-  if [ "${wrong:-0}" = 0 ]; then row PASS "sni isolation" "an unknown SNI gets no certificate (closed)"; else row FAIL "sni isolation" "an unknown SNI was served a certificate: layer-4 routes are not exclusive"; fi
+  tls_row "$rtc_host" "$https_port" "http/1.1" "$rtc_host (wss)"
 fi
+tls_row "$turn_host" "$turn_tls_port" "" "$turn_host (turns :$turn_tls_port)"
 
 # ---------------------------------------------------------------------------------------------------- signalling
 scheme=https
@@ -171,11 +173,21 @@ else
 fi
 
 # ------------------------------------------------------------------------------------------------------ TURN / ICE
-if [ "$plain" = 1 ]; then
-  row INFO "turn/tls on 443" "skipped (--plain)"
+turn443_ok=unknown
+if [ "$turn_tls_port" = "$https_port" ]; then
+  out="$(node "$probe" stun-tls "$(target "$turn_host")" "$turn_tls_port" "$turn_host" "$cacert" 2>&1)" && s=PASS || s=FAIL
+  row "$s" "turn/tls $turn_tls_port (also 443)" "$out"
+  [ "$s" = PASS ] && turn443_ok=yes || turn443_ok=no
 else
-  out="$(node "$probe" stun-tls "$(target "$turn_host")" "$https_port" "$turn_host" "$cacert" 2>&1)" && s=PASS || s=FAIL
-  row "$s" "turn/tls on 443 (SNI mux)" "$out"
+  out="$(node "$probe" stun-tls "$(target "$turn_host")" "$turn_tls_port" "$turn_host" "$cacert" 2>&1)" && s=PASS || s=FAIL
+  row "$s" "turn/tls $turn_tls_port" "$out"
+  if [ "$plain" = 1 ]; then
+    row INFO "turn/tls on 443" "skipped (--plain)"
+  else
+    # LiveKit hardcodes turns:<turn host>:443 in what it tells browsers, whatever tls_port is: only the optional nginx stream split serves it.
+    out="$(node "$probe" stun-tls "$(target "$turn_host")" "$https_port" "$turn_host" "$cacert" 2>&1)" && { s=PASS; turn443_ok=yes; } || { s=INFO; turn443_ok=no; }
+    row "$s" "turn/tls on 443 (advertised)" "${out:-no answer} $([ "$s" = INFO ] && echo '(expected unless the optional 443 split is on: browsers are told this URL)')"
+  fi
 fi
 out="$(node "$probe" tcp "$(target "$rtc_host")" "$tcp_port" 2>&1)" && s=PASS || s=FAIL
 row "$s" "ice/tcp $tcp_port" "$out"
@@ -189,6 +201,10 @@ if [ -n "$browser_modes" ]; then
   IFS=',' read -r -a modes <<< "$browser_modes"
   for mode in "${modes[@]}"; do
     case "$mode" in udp | relay-tls) ;; *) row FAIL "browser $mode" "unknown mode (udp, relay-tls)"; continue ;; esac
+    if [ "$mode" = relay-tls ] && [ "$turn443_ok" = no ]; then
+      row FAIL "browser join: relay-tls" "LiveKit tells browsers turns:$turn_host:443 and nothing serves TURN/TLS there (TURN/TLS is on $turn_tls_port; enable the optional 443 split, docs/livekit-server.md)"
+      continue
+    fi
     if [ -z "${LIVEKIT_API_KEY:-}" ] || [ -z "${LIVEKIT_API_SECRET:-}" ]; then row SKIP "browser $mode" "no key pair in the environment"; continue; fi
     ws_scheme=wss
     [ "$plain" = 1 ] && ws_scheme=ws
@@ -199,7 +215,7 @@ if [ -n "$browser_modes" ]; then
     if [ "$rc" = 0 ]; then row PASS "browser join: $mode" "${summary#PASS: }"; else row FAIL "browser join: $mode" "${summary#FAIL: }"; fi
   done
 else
-  row INFO "browser join" "not requested: add --browser udp,relay-tls for the real-media rows of the go-live check"
+  row INFO "browser join" "not requested: add --browser udp (and relay-tls once TURN/TLS is served on 443) for the real-media rows of the go-live check"
 fi
 
 # ------------------------------------------------------------------------------------------------------- verdict

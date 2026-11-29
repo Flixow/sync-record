@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# certbot deploy hook for ${TURN_HOST}: copies the (renewed) certificate to where livekit.service can read it (the live/ directory of
+# certbot is root-only) and restarts LiveKit once its config uses the certificate; LiveKit reads it only at start, a restart drops
+# active calls for a few seconds (clients reconnect, recordings are unaffected). Installed by root-steps.sh (step certs) into
+# ${LETSENCRYPT_HOOK_DIR}; certbot runs every hook there for every lineage, so this one acts on its own lineage only.
+set -euo pipefail
+[ "$(basename "${RENEWED_LINEAGE:-}")" = "${TURN_HOST}" ] || exit 0
+lk_group="$(id -gn "${LIVEKIT_USER}")"
+dest="${LIVEKIT_CONF_DIR}/tls/turn"
+# Nothing to do (and no restart) when the installed copy is already this certificate.
+if cmp -s "$RENEWED_LINEAGE/fullchain.pem" "$dest/fullchain.pem" && cmp -s "$RENEWED_LINEAGE/privkey.pem" "$dest/privkey.pem"; then exit 0; fi
+install -d -o root -g "$lk_group" -m 0750 "${LIVEKIT_CONF_DIR}/tls" "$dest"
+install -o root -g "$lk_group" -m 0644 "$RENEWED_LINEAGE/fullchain.pem" "$dest/fullchain.pem"
+install -o root -g "$lk_group" -m 0640 "$RENEWED_LINEAGE/privkey.pem" "$dest/privkey.pem"
+if systemctl is-active --quiet "${LIVEKIT_UNIT}" && grep -q 'cert_file' "${LIVEKIT_CONFIG}" 2> /dev/null; then
+  systemctl restart "${LIVEKIT_UNIT}"
+fi

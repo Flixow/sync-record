@@ -1,0 +1,13 @@
+# Drop-in for livekit.service, installed as ${SYSTEMD_DIR}/livekit.service.d/50-syncrecord.conf by root-steps.sh (step livekit).
+# It changes nothing but the API key source and the resource caps; ExecStart and User stay as the existing unit has them.
+[Service]
+# LIVEKIT_KEYS="key: secret" (root:livekit 0640). The key pair is not in livekit.yaml.
+EnvironmentFile=${LIVEKIT_CONF_DIR}/livekit.env
+# Caps, not reservations: the collector keeps 4 CPUs / 4 GiB (oom_score_adj 800), the SFU gets what is left of 6 vCPU / 11.4 GiB.
+CPUQuota=${LIVEKIT_CPU_QUOTA}
+CPUWeight=500
+MemoryMax=${LIVEKIT_MEMORY_MAX}
+MemorySwapMax=0
+TasksMax=512
+# Under memory pressure the kernel takes the collector first (800), never the call.
+OOMScoreAdjust=-500

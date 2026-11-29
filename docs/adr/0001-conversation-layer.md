@@ -115,9 +115,24 @@ Only designed. LiveKit egress is a separate service with Redis and ≥4 CPU/4 GB
 
 The old wording that sent people to another tool ("share this link in your call", a named call app) is replaced everywhere (home page, invite card, README, i18n en+pl): this page *is* the conversation. "Join the conversation", "Start take" etc. An i18n key-parity test already exists and stays.
 
-### D14. Server side (OVH): prepared, not applied
+### D14. Server side (OVH): prepared, not applied (amended after the read-only preflight of the real host)
 
-`deploy/livekit/` holds an idempotent compose + `livekit.yaml` template + Caddy layer-4 config for sharing 443 between wss signalling and TURN/TLS, `.env.example` placeholders, ACME and TURN-TLS docs and a real-network proof script. Nothing there changes a server by itself: `install.sh` refuses to run without `--apply` and without root-free preconditions it checks first. Applying anything on OVH (ports, DNS, firewall, Docker, secrets) is a decision card for Daniel.
+The first version of this decision (a Docker compose with LiveKit plus a Caddy layer-4 front owning 443) assumed an empty host. The
+preflight showed otherwise: a native `livekit.service` already holds 7880 (loopback), 7881, 7882, 3478 and 5349, nginx owns 80 and
+`141.94.31.211:443`, tailscaled holds 443 on the tailnet addresses, and there is no Caddy. D14 is therefore amended, not replaced:
+
+- **Primary topology: keep the native `livekit.service`.** Only its configuration changes (a `livekit.yaml` without secrets, the key
+  pair in an `EnvironmentFile`, a systemd drop-in with `CPUQuota`/`MemoryMax`/`OOMScoreAdjust`). LiveKit in Docker
+  (`docker-compose.alt.yml`) stays documented as an alternative, not automated.
+- **nginx is the front door and is only extended**: one additive server block for `rtc.syncgrowth.pl` on `PUBLIC_IP:443` proxying the
+  WebSocket to `127.0.0.1:7880`, one additive port-80 block for the ACME challenge. No existing file is edited; `nginx -t` gates every reload.
+- **TLS: certbot**, two lineages (`rtc.` for nginx, `turn.rtc.` for LiveKit) with deploy hooks. TURN/TLS listens on 5349 with its own
+  certificate. LiveKit advertises `turns:<turn host>:443` regardless of `tls_port` (verified with 1.13.11), so serving TURN/TLS on 443
+  is an OPTIONAL, off-by-default nginx `stream` + `ssl_preread` split with PROXY protocol v2; it rewires every existing 443 site and is a manual, separately approved step.
+- **Resources:** the collector keeps 4 CPU / 4 GiB / `oom_score_adj` 800; LiveKit is capped at 2 CPU / 1 GiB with `oom_score_adj` -500.
+- **Nothing is applied by the repository.** `install.sh` is a dry run by default, never uses sudo and only writes a key file and a bundle
+  in the deploy user's home; everything that touches the host is in `root-steps.sh`, run by a human with root after each decision
+  card. Ports, DNS, firewall, certificates, the LiveKit restart and the nginx reload are decision cards for Daniel (`docs/livekit-server.md`).
 
 ## Architecture
 
