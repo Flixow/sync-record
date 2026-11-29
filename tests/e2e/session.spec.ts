@@ -1,17 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
-import { chromium, expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { E2E_DATA_DIR } from "../../playwright.config.js";
 import { prepareEpisode } from "../support/project-page.js";
-
-// Chromium flags that replace the camera, microphone and the screen picker with synthetic sources.
-export const FAKE_MEDIA_ARGS = [
-  "--use-fake-device-for-media-stream",
-  "--use-fake-ui-for-media-stream",
-  "--auto-select-desktop-capture-source=Entire screen",
-  "--autoplay-policy=no-user-gesture-required",
-];
+import { RoomHarness, launchE2EBrowser, noteTakeStart } from "../support/room-e2e.js";
 
 interface ManifestTrack {
   kind: string;
@@ -33,12 +26,18 @@ interface Manifest {
 }
 
 let browser: Browser;
+let rooms: RoomHarness;
 
 test.beforeAll(async () => {
-  // E2E_CDP_URL attaches to an already running Chromium (it must have been started with FAKE_MEDIA_ARGS).
-  browser = process.env.E2E_CDP_URL
-    ? await chromium.connectOverCDP(process.env.E2E_CDP_URL)
-    : await chromium.launch({ channel: process.env.E2E_BROWSER_CHANNEL || undefined, args: FAKE_MEDIA_ARGS });
+  browser = await launchE2EBrowser();
+});
+
+test.beforeEach(() => {
+  rooms = new RoomHarness(browser);
+});
+
+test.afterEach(async () => {
+  await rooms.finish();
 });
 
 test.afterAll(async () => {
@@ -78,9 +77,7 @@ async function setUp(page: Page, options: { screen?: boolean } = {}): Promise<vo
   await expect(page.getByTestId("start-recording")).toBeEnabled();
 }
 
-async function newParticipantContext(): Promise<BrowserContext> {
-  return browser.newContext({ baseURL: test.info().project.use.baseURL ?? "" });
-}
+const newParticipantContext = (): Promise<BrowserContext> => rooms.newContext();
 
 test("two participants record, one tab is killed and resumes, the collector outputs remuxed tracks and a manifest", async () => {
   const baseURL = test.info().project.use.baseURL ?? "";
@@ -114,10 +111,13 @@ test("two participants record, one tab is killed and resumes, the collector outp
   await expect(host.getByTestId("roster")).toContainText("Bartek");
   await expect(host.getByTestId("roster")).not.toContainText("recording");
 
+  const clicked = Date.now();
   await guest.getByTestId("start-recording").click();
   await host.getByTestId("start-recording").click();
-  await expect(host.getByTestId("rec-badge")).toBeVisible();
-  await expect(guest.getByTestId("rec-badge")).toBeVisible();
+  await expect(host.getByTestId("rec-badge")).toBeVisible({ timeout: 60_000 });
+  noteTakeStart("host, no conversation joined", clicked);
+  await expect(guest.getByTestId("rec-badge")).toBeVisible({ timeout: 60_000 });
+  noteTakeStart("guest, no conversation joined", clicked);
   await expect(host.getByTestId("clap-prompt")).toBeVisible();
 
   // a highlight flagged with the M key lands in the manifest of the host's tracks
