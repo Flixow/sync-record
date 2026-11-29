@@ -132,17 +132,25 @@ function baseURL(): string {
 
 // ---- the recording setup, the conversation, the take ----
 
-/** Microphone allowed, headphones step skipped (so the conversation is joined muted), consent given: "Start recording" is enabled. */
-export async function prepareRecorder(page: Page, options: { screen?: boolean } = {}): Promise<void> {
+/** Microphone allowed, headphones step skipped, consent given: "Start recording" is enabled. */
+export async function prepareRecorder(page: Page): Promise<void> {
   const allow = page.getByTestId("allow-media");
   const mic = page.getByTestId("mic-select");
   await expect(allow.or(mic)).toBeVisible();
   await allow.click({ timeout: 2000 }).catch(() => undefined); // gone by itself when the browser had already granted access
   await expect(mic).toBeVisible();
   await page.getByTestId("hp-skip").click();
-  if (options.screen) await page.getByTestId("want-screen").check();
   await page.getByTestId("consent").check();
   await expect(page.getByTestId("start-recording")).toBeEnabled();
+}
+
+/**
+ * Shares the (fake) screen: the picker needs this click, which also starts a screen recorder when a take is running. Works while the
+ * participant is in the conversation or recording (the setup checkbox "record my screen" does nothing before that; see the report).
+ */
+export async function shareScreen(page: Page): Promise<void> {
+  await page.getByTestId("share-screen").click();
+  await expect(page.getByTestId("stop-sharing")).toBeEnabled();
 }
 
 export const cameraTiles = (page: Page) => page.locator('[data-testid^="call-tile-camera-"]');
@@ -177,14 +185,22 @@ export async function startRecording(page: Page, label: string): Promise<number>
   return noteTakeStart(label, clicked);
 }
 
+/** Every recording on this device has been uploaded completely (the rows of "Recordings on this device"). */
+export async function expectUploadsComplete(page: Page): Promise<void> {
+  const rows = page.locator('[data-testid^="local-"][data-complete]');
+  await expect(rows.first()).toBeVisible();
+  await expect(page.locator('[data-testid^="local-"][data-complete="false"]')).toHaveCount(0, { timeout: 90_000 });
+}
+
 /**
- * The host stops the take and ends the session; the other participants see the end, everybody's uploads finish and the results list
- * shows every track as received.
+ * The host stops the take, waits for their uploads and ends the session; the other participants see the end and finish their
+ * uploads, and the results list shows every track as received (none pending or failed).
  */
 export async function stopTakeAndEndSession(host: Page, others: readonly Page[]): Promise<void> {
   await host.getByTestId("stop-recording").click();
+  await expectUploadsComplete(host);
+  await host.getByTestId("end-session-setup").click();
   await expect(host.getByTestId("finished-done")).toBeVisible({ timeout: 60_000 });
-  await host.getByTestId("end-session").click();
   for (const page of others) {
     await expect(page.getByTestId("session-ended")).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId("call-join")).toBeHidden();
@@ -192,7 +208,7 @@ export async function stopTakeAndEndSession(host: Page, others: readonly Page[])
   }
   const results = host.getByTestId("results");
   await expect(results.locator('[data-status="ok"]').first()).toBeVisible({ timeout: 90_000 });
-  await expect(results.locator('[data-status="pending"], [data-status="receiving"]')).toHaveCount(0, { timeout: 90_000 });
+  await expect(results.locator('[data-status="pending"], [data-status="receiving"], [data-status="failed"]')).toHaveCount(0, { timeout: 90_000 });
 }
 
 // ---- what the collector wrote ----

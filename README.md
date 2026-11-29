@@ -606,8 +606,8 @@ npm run test:e2e
 
 `npm run test:e2e` starts, for the duration of the run and on loopback only:
 
-- the built collector on port 18750 (`E2E_PORT`) with a throw-away data directory, a stand-in speech engine and the
-  conversation switched on;
+- the built collector on port 18750 (`E2E_PORT`) with a throw-away data directory, a stand-in speech engine, the
+  conversation switched on and the lobby off (`LOBBY_DEFAULT=off`; a spec about admission switches it on for its own session);
 - a real `livekit-server` with throw-away keys on port 17880 (`LIVEKIT_E2E_PORT`; the next three ports are the supervisor's control port
   and the media ports, so one base port isolates a run: two runs on one machine need different `E2E_PORT` and `LIVEKIT_E2E_PORT`). The
   binary is `LIVEKIT_E2E_BIN` when you set it, else the official release that `scripts/fetch-livekit-server.sh` downloads
@@ -633,11 +633,11 @@ Everything runs with one worker because the participants share the machine, and 
 is a flake to fix. The browser is software-rendered with fake devices, up to four encoders and a LiveKit room at once, so
 the default 5 s of `expect` is too short; `playwright.config.ts` sets 20 s for UI checks (waits that are slower by nature, such as
 the start of a take, state their own limit: 60 s for the recording badge). Measured on a shared 4-core VPS, from the click on
-"Start recording" to the recording badge, in four runs on one shared machine: 4.7 to 5.1 s with nobody in the conversation
-(`session.spec.ts`), 2.5 to 5.0 s with both participants in it (`call-dead-server.spec.ts`), and 3.2 to 11.5 s in `call.spec.ts`,
-where the guest also records a screen (four encoders, and the browser chooses the screen). The load of the machine moves these
-numbers more than the conversation does. Every spec that starts a take prints its own measurement (`take start` in the run output
-and in the report annotations).
+"Start recording" to the recording badge: 4.4 to 6.6 s with nobody in the conversation (`session.spec.ts`, three runs) and 2.5 to
+11.1 s with both participants in it (`call.spec.ts` and `call-dead-server.spec.ts`, ten runs, two participants each). The load of
+the machine, which was shared with other work, moved these numbers more than the conversation did: the quietest runs of both
+kinds were about 2.5 to 3 s. Every spec that starts a take prints its own measurement (`take start` in the run output and in the
+report annotations).
 
 What runs (`tests/e2e/`):
 

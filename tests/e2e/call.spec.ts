@@ -8,6 +8,7 @@ import {
   launchE2EBrowser,
   participantByName,
   prepareRecorder,
+  shareScreen,
   removeE2EData,
   startRecording,
   stopTakeAndEndSession,
@@ -46,14 +47,14 @@ test("two participants talk in the conversation next to the recording, which is 
   // ---- the card is there and cannot be joined before the microphone is allowed ----
   await expect(host.getByTestId("call-join")).toBeVisible();
   await prepareRecorder(host);
-  await prepareRecorder(guest, { screen: true });
+  await prepareRecorder(guest);
   await expect(host.getByTestId("call-join")).toBeEnabled();
   await expect(guest.getByTestId("call-join")).toContainText("Dołącz do rozmowy"); // Polish interface
 
   // ---- both join: two tiles each, the other's camera is decoded video, sound arrives ----
   await joinCall(host);
   await expect(host.getByTestId("call-status")).toContainText(/Nobody else/);
-  await expect(host.getByTestId("call-joined-muted")).toBeVisible(); // headphones were skipped
+  await expect(host.getByTestId("call-mute")).toContainText("Mute"); // headphones skipped: the call has its own processed microphone, joined unmuted
   await joinCall(guest);
   await expectCallTiles([host, guest], 2);
   const remoteVideo = host.locator('[data-testid="call-tile-camera-p2-bartek"] video');
@@ -62,15 +63,19 @@ test("two participants talk in the conversation next to the recording, which is 
   await expect(host.getByTestId("call-tile-camera-p1-hanna")).toContainText("host");
 
   // ---- mute state shows on the other side ----
-  await expect(host.getByTestId("call-muted-p2-bartek")).toBeVisible(); // the guest joined muted
-  await guest.getByTestId("call-mute").click();
   await expect(guest.getByTestId("call-mute")).toContainText("Wycisz");
+  await expect(host.getByTestId("call-muted-p2-bartek")).toHaveCount(0);
+  await guest.getByTestId("call-mute").click();
+  await expect(guest.getByTestId("call-mute")).toContainText("Włącz mikrofon");
+  await expect(host.getByTestId("call-muted-p2-bartek")).toBeVisible();
+  await guest.getByTestId("call-mute").click();
   await expect(host.getByTestId("call-muted-p2-bartek")).toHaveCount(0);
   await host.locator("section.card", { has: host.getByTestId("call-grid") }).screenshot({ path: test.info().outputPath("call-grid.png") });
 
   // ---- a take starts: the conversation goes on, the guest's recorded screen shows up as a tile for the host ----
   await startRecording(guest, "guest, call joined");
   await startRecording(host, "host, call joined");
+  await shareScreen(guest); // recorded as a screen track from now on and shown to the others as a tile
   await expect(host.getByTestId("call-tile-screen-p2-bartek")).toBeVisible({ timeout: 30_000 });
   await expect(guest.getByTestId("call-tile-screen-p2-bartek")).toHaveCount(0); // you do not see your own screen back
   await expect(cameraTiles(host)).toHaveCount(2);
@@ -78,8 +83,10 @@ test("two participants talk in the conversation next to the recording, which is 
   await host.screenshot({ path: test.info().outputPath("call-during-take.png"), fullPage: true });
 
   // ---- the host mutes, switches the camera off and leaves the conversation: nothing happens to the recording ----
-  await host.getByTestId("call-mute").click(); // unmute ...
-  await expect(host.getByTestId("call-muted-p1-hanna")).toHaveCount(0);
+  await host.getByTestId("call-mute").click(); // mute ...
+  await expect(guest.getByTestId("call-muted-p1-hanna")).toBeVisible();
+  await host.getByTestId("call-mute").click(); // ... unmute ...
+  await expect(guest.getByTestId("call-muted-p1-hanna")).toHaveCount(0);
   await host.getByTestId("call-mute").click(); // ... and mute again: the whole take is recorded while muted in the call or not
   await expect(guest.getByTestId("call-muted-p1-hanna")).toBeVisible();
   await host.getByTestId("call-camera").click();
