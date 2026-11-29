@@ -44,7 +44,7 @@ test("two participants talk in the conversation next to the recording, which is 
   const { page: host, sessionId } = hostSeat;
   const { page: guest } = guestSeat;
 
-  // ---- the card is there and cannot be joined before the microphone is allowed ----
+  // ---- the conversation card is there from the start; here the setup is finished first (joining without it is the last test) ----
   await expect(host.getByTestId("call-join")).toBeVisible();
   await prepareRecorder(host);
   await prepareRecorder(guest);
@@ -108,4 +108,25 @@ test("two participants talk in the conversation next to the recording, which is 
     minDurationSec: 8, // the take ran about ten seconds from the first click to the stop
   });
   expect(participantByName(manifest, "Hanna").tracks.find((track) => track.kind === "audio")?.endReason).toBe("stopped");
+});
+
+test("a guest joins the conversation from a fresh page, without finishing the recording setup", async () => {
+  const hostSeat = await rooms.createSession("Hanna", "en");
+  const { page: guest } = await rooms.joinAsGuest(hostSeat.invite, "Bartek", "en");
+
+  // nothing of the setup is done: no consent, no headphones answer, the microphone not asked for yet
+  await expect(guest.getByTestId("prepare-status")).toHaveAttribute("data-ready", "false");
+  await expect(guest.getByTestId("start-recording")).toBeDisabled();
+  await expect(guest.getByTestId("call-join")).toBeEnabled();
+
+  await guest.getByTestId("join-conversation").click(); // the label of the button: the click lands on the button
+  await expect(guest.getByTestId("call-leave")).toBeVisible({ timeout: 30_000 });
+  await expect(cameraTiles(guest)).toHaveCount(1);
+  await expect(guest.getByTestId("call-error")).toBeHidden();
+
+  // joining did not finish the setup for them: recording is still not possible
+  await expect(guest.getByTestId("prepare-status")).toHaveAttribute("data-ready", "false");
+  await expect(guest.getByTestId("start-recording")).toBeDisabled();
+  await expect(guest.getByTestId("rec-badge")).toBeHidden();
+  expect(rooms.uncaughtErrors).toEqual([]);
 });

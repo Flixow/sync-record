@@ -649,6 +649,16 @@ google-chrome --headless=new --remote-debugging-port=9222 --user-data-dir="$(mkt
 E2E_CDP_URL=http://127.0.0.1:9222 npm run test:e2e
 ```
 
+Some specs need a participant whose Chrome flags differ (flags belong to the browser, not to a context). By default the specs launch
+that browser themselves with a file that ffmpeg makes, so `ffmpeg` must be installed; to attach to your own, start it like the one
+above with one more flag and set the variable:
+
+- `E2E_QUIET_CDP_URL` and `E2E_NORMAL_CDP_URL` (`call-audio.spec.ts`): a microphone that is too quiet and one of speech level,
+  `--use-file-for-fake-audio-capture=<wav>` with a sine tone at about -40 and -12 dBFS. (Chrome's default fake microphone is full
+  scale, which the level policy flags as clipping.)
+- `E2E_BUSY_CDP_URL` (`call-upload-policy.spec.ts`): a camera that records faster than the trickle rate (about 170 KiB/s against 96 KiB/s),
+  `--use-file-for-fake-video-capture=<y4m>` with video noise. Chrome's own test pattern uploads at about 55 KiB/s and would prove nothing.
+
 Everything runs with one worker because the participants share the machine, and without retries: a test that needs a retry
 is a flake to fix. The browser is software-rendered with fake devices, up to four encoders and a LiveKit room at once, so
 the default 5 s of `expect` is too short; `playwright.config.ts` sets 20 s for UI checks (waits that are slower by nature, such as
@@ -669,6 +679,18 @@ What runs (`tests/e2e/`):
 - `call-dead-server.spec.ts`: invariant I1 of [ADR 0001](docs/adr/0001-conversation-layer.md). The `livekit-server` process is killed
   with SIGKILL in the middle of a take: both recordings stay complete, the call card shows the "conversation closed" message
   without an uncaught exception, and the same person can join again after the server is started again.
+- `take.spec.ts`: host-controlled takes. The host starts and stops two takes; the ready guest records by itself, one who is not ready
+  joins late, a stop returns everyone to the running conversation; a guest's reload, a cut event stream and their own Stop never start
+  a recording.
+- `moderation.spec.ts`: lobby (admit, deny), lock, the four seats, and removal: the removed guest's call ends, their recording so far
+  is uploaded and kept, and neither the collector nor the media server lets them back in with the tokens they hold.
+- `call-mute.spec.ts`: the host mutes one guest and then everyone on the real server; the guest sees it and unmutes; the recorded
+  audio over the muted period is unchanged.
+- `call-only.spec.ts`: a browser without the origin private file system joins the conversation only, as "call only", outside takes and the manifest.
+- `call-screen.spec.ts`: a screen shared before a take is recorded from the same capture (one picker), outlives the take and ends on stop.
+- `call-audio.spec.ts`: the call's processed microphone next to the raw recorded one; the quiet-microphone warning and its dismissal.
+- `call-upload-policy.spec.ts`: during a take with the call connected the upload trickles (bounded by the policy's rate plus one batch);
+  after the stop everything uploads.
 - the post-production specs (`editor`, `export`, `layout`, `clips`, `timeline`, ...) below, which start from a synthetic session.
 
 Writing a new spec with several browsers: `tests/support/room-e2e.ts` has the building blocks (create a session, join N guests in
