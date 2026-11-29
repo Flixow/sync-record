@@ -58,6 +58,9 @@ export default defineConfig({
         // The lobby is on by default (ADR 0001, D4); the specs that are not about admission join straight in. A spec that tests the
         // lobby switches it on for its own session (PATCH /api/sessions/:sid/settings as the host).
         LOBBY_DEFAULT: "off",
+        // Every participant of every spec comes from 127.0.0.1: the per-address limits (10 joins a minute, 10 new sessions an hour) would
+        // refuse the later specs of a full run, not abusers. The limits themselves are covered by the collector's unit tests.
+        RATE_LIMIT: "off",
         LIVEKIT_URL: `ws://127.0.0.1:${livekitPort}`,
         LIVEKIT_API_KEY: E2E_LIVEKIT_KEY,
         LIVEKIT_API_SECRET: E2E_LIVEKIT_SECRET,
