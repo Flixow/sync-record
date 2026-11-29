@@ -1,0 +1,164 @@
+# ADR 0001: The conversation layer (LiveKit) around the local recording
+
+Status: accepted for implementation (S-0812). Supersedes the "optional call" note in README for everything below.
+
+## Context
+
+SyncRecord records every participant locally (OPFS, resumable upload) and has done so since v1. The conversation itself used to happen elsewhere (Google Meet): two links, two windows, and a screen shared in two places. PR #6 added an optional LiveKit call that publishes *clones* of the recorder's tracks. It was off by default, joined only after the recording setup, could not be moderated, and was never run on a real network.
+
+Goal: the conversation is a first-class part of the product. One link, one page; the host runs the room (admits, mutes, removes, locks, starts and stops takes); the recording stays exactly as reliable as before.
+
+## Decisions
+
+### D1. The local double-ender stays the master; the call is a second consumer
+
+Invariant I1: **a call failure, a mute, a leave, a removal from the call or a dead media server never stops, delays or alters a recorder.** The call only ever publishes `MediaStreamTrack.clone()`s. Recorders read their own tracks. This is tested (e2e: recorded audio/camera intact after mute, camera-off, leave, and with the LiveKit server killed mid-take).
+
+Server-side recording (LiveKit egress) is not part of this change. It is a documented later safety net (see D12).
+
+### D2. One SFU room per session, tokens minted by the collector
+
+Room `sr-<sessionId>`, identity = participant id. The collector mints HS256 JWTs with `node:crypto` (no LiveKit runtime dependency for tokens); `livekit-server-sdk` stays a devDependency used as the verifying oracle in tests.
+
+The collector also talks to LiveKit's admin API (Twirp over HTTP, `roomAdmin` JWT signed per request) for **mute** and **remove**. This lives in `src/server/livekit-admin.ts` behind a small interface (`CallAdmin`) so unit tests can inject a fake and e2e runs against the real binary.
+
+Call tokens are issued only to `active` participants of a session that has not ended. Default token TTL is 120 s (it is only needed to connect or reconnect; the client asks again). A removed participant can therefore reuse a cached token for at most that long; the collector closes the gap with an enforcement sweep (D6).
+
+### D3. Participants, seats and statuses
+
+`ParticipantStatus`: `waiting | active | left | removed` (`src/shared/protocol.ts`).
+
+- A **seat** is an `active` participant. `MAX_PARTICIPANTS = 4` is the number of seats, not the number of joins ever (that was the old bug: seats were never freed).
+- `MAX_JOINS_PER_SESSION = 24` bounds all joins ever (a leaked link cannot create unbounded participant records). `MAX_WAITING = 8` bounds the lobby.
+- Seats are freed by: host removal, the participant pressing "Leave the session" (only offered when nothing of theirs is still uploading), and **abandonment**: an `active`, non-host participant with no declared track, no event stream and `ABANDON_MS` (5 min) since they were last seen is treated as `left` when a seat is needed. The host never abandons.
+- Participant ids stay unique for the life of the session (`p<n>-<slug>` where n counts all joins).
+- A participant who left or was removed keeps their recorded tracks in the session and manifest (`ManifestParticipant.status`). One with no tracks at all is omitted from the manifest.
+- Cap 4 is a decision of the product owner (laptop load: each participant runs recorders plus the call). It is one constant.
+
+### D4. Lobby, lock and invite policy
+
+- `settings.lobby` (default **on**, env `LOBBY_DEFAULT=off` to change the default): a join through the invite link creates a `waiting` participant. They get a participant token that allows only: read the session view, open the event stream, leave. Everything else answers 403 `not_admitted`. The host sees waiting people in the roster and admits or denies them (`/admit`, `/deny`). Admission needs a free seat (else 409 `session_full`).
+- `settings.locked` (default off): no new joins (409 `session_locked`), including holders of valid invite links. A known participant (their own participant token) can always come back.
+- Invite token TTL is separate from the participant token TTL: `INVITE_TTL_HOURS` (default 24; participant tokens keep `TOKEN_TTL_HOURS` = 72 and slide). The invite stays multi-use; the lobby and the lock are the controls, not single-use links (a host that shares one link with a panel of guests must not have to mint one per guest).
+- Rate limits (in memory, per collector process, `RATE_LIMIT=on` by default): per client address and per session. Defaults: join 10 per minute per address and 30 per 10 minutes per session; call-token 30 per minute per participant; create-session 10 per hour per address. 429 `rate_limited` with `Retry-After`. The client address is the socket address, or the left-most `X-Forwarded-For` entry only when `TRUST_PROXY=on`. Limits are a class in `src/server/rate-limit.ts` with injected time, tested without sleeping.
+- Startup warns when the collector is reachable from outside (`HOST` is not loopback) and `SESSION_CREATE_KEY` is unset, because anybody could then create sessions and burn the host's LiveKit minutes.
+
+### D5. Host-controlled takes
+
+State machine in the collector (persisted in `SessionRecord.takes`):
+
+```
+idle --host: POST /take/start--> recording(n) --host: POST /take/stop--> idle
+recording(n) --session end--> idle (take n gets endedAtMs)
+```
+
+`take/start` while recording → 409 `take_running`; `take/stop` while idle → 409 `no_take`; both → 409 `session_ended` after the end. Each change broadcasts `{type:"take"}`.
+
+Client behaviour (contract for `Room`):
+
+1. Participants **pre-consent** in the conversation: consent, headphones/bleed confirmation and the storage check are done *before* the take, in the setup card, exactly as today. A participant who is `ready` (mic allowed, consent ticked, headphones confirmed or explicitly skipped) **starts recording automatically** on the `take` event with state `recording`. The take is one click for the host.
+2. A participant who is not ready sees a banner "A take is running since mm:ss. You are not recording" with the list of what is missing and a Start button (late join of a running take is a normal path, not an error). The host's roster shows who is not recording.
+3. The take stops for everyone on `take` event `idle` (`EndReason: takeStopped`). The session and the call go on; the participant returns to the setup state with devices re-opened. A participant can still stop their own recording (with confirmation) and start again while a take runs.
+4. The screen picker needs each person's own click (browser rule). A participant who is sharing in the call when a take starts is recorded from that same share (D8); one who is not sees "Share screen" as before.
+5. `End session` stays a separate, final host action. It also stops a running take.
+
+Manifest: `takes: [{number, startedAtServerMs, endedAtServerMs}]` is additive; `schemaVersion` stays 1. Post-production does not need it; it is provenance and lets the editor group segments by take later.
+
+### D6. Moderation
+
+All host-only (`host_only` otherwise). Routes in "API" below.
+
+- **Mute**: asks LiveKit to mute the participant's published microphone (`MutePublishedTrack`). Mute-all mutes every non-host participant. A participant can unmute themselves (standard "mute" semantics; there is no forced silence). The recording is unaffected (I1).
+- **Remove**: status `removed`, seat freed, LiveKit participant removed, event stream closed after a final `you` event. The removed client stops its own recorders with `EndReason: removed` and **still uploads what it has** (the data was recorded with consent; losing it would destroy the host's material). Their token no longer opens the call, declares tracks or sends status; `PUT data`, `finalize` and `trackState` of already declared tracks keep working.
+- **Enforcement sweep**: for `TOKEN_TTL` after a removal the collector lists the LiveKit room's participants every 5 s and removes any removed identity that reappeared with a cached token. Only runs while a removal is recent; no polling otherwise.
+- **Lobby/lock**: D4.
+- **Not built, by decision**: forced silence ("don't let them unmute"), per-participant volume, kick-and-ban. A removed person with the invite link can join again unless the host locked the room or uses the lobby: the lobby is the ban.
+
+### D7. The conversation does not need the recording setup (O8)
+
+Two entry paths on the room page, both reach the call with one click:
+
+- **Recorded participant** (Chromium desktop, the existing support check passes): "Join the conversation" asks for the microphone (and camera) itself; consent, headphones and storage can be completed afterwards, before a take. The call uses the setup preview tracks (clones), as before.
+- **Call-only participant** (the recording support check fails: Safari, Firefox, phone, no OPFS): the room page no longer refuses them. They get the conversation card only, with their own `getUserMedia` capture **with echo cancellation, noise suppression and auto gain on** (there is no recording to protect), and a notice that this device cannot be recorded. They occupy a seat, are marked `call only` in the roster, and cannot start a take. The page still checks `RTCPeerConnection`; without it the old "not supported" screen stays.
+
+### D8. Screen share is decoupled from takes (one picker, one capture)
+
+`Room` owns a `screenStream` independent of recorders: `shareScreen()` works any time the conversation is running (take or not), opens the picker once, the call publishes a clone, and if a take is running (or starts later) a screen recorder is fed from another clone of the same stream. `stopSharing()` stops the stream: the call unpublishes, the recorder (if any) ends its segment. Per-share segments (`screen-N.webm`, one scene each in post-production) are unchanged: one segment per recorder run. A share that spans a take boundary produces one segment per take.
+
+### D9. Echo and level policy (O10)
+
+- Recording mic stays **raw** (`echoCancellation:false`, `noiseSuppression:false`, `autoGainControl:false`): the master recording is never processed.
+- **Headphones confirmed** → the call publishes a clone of the raw track (as in PR #6).
+- **No headphones** (setup answer "skip") → the call publishes a *separate* capture of the same device with echo cancellation, noise suppression and auto gain **on**, so remote voices do not re-enter the call. Chromium may share or ignore constraints between two captures of one device; the client therefore checks `track.getSettings().echoCancellation` of the **recorded** track after both captures exist. If the recorded track turned out processed, the processed call capture is dropped, the participant is joined muted and told to use headphones. The recorded track's actual settings already go into the manifest.
+- **Live quiet-mic warning**: a level monitor (`src/web/lib/level-policy.ts`, pure, tested) watches the recorded mic during the conversation and the take. States: `silent` (below -60 dBFS for 6 s while the call mic is unmuted), `quiet` (speech present but peaks below -32 dBFS over 8 s), `clipping` (peaks above -1 dBFS in 3 of the last 10 s), else `ok`. The room page shows one short, dismissible warning per state change. It never changes the recording.
+
+### D10. Upload vs call bandwidth (O4)
+
+A pure policy (`src/web/lib/upload-policy.ts`) decides per moment: `full | trickle | paused`.
+
+- Not recording, or no call connected → `full`.
+- Take running and call connected → `trickle`: at most `TRICKLE_BYTES_PER_SECOND` (96 KiB/s) on average, in the existing 4 MiB batches paced by delay between batches, so the call keeps its uplink. Data is safe in OPFS either way.
+- LiveKit connection quality `poor` or `lost`, or `navigator.connection.saveData` → `paused` until quality recovers.
+- Take ends → `full` immediately, with the roster showing each participant's upload progress so the host knows when it is safe to end the session.
+- The server never enforces the policy; it only receives what the client sends.
+
+### D11. Post-production CPU guard (O12, part)
+
+While any session has a running take, the job runner **holds** the heavy kinds (`conform`, `transcribe`, `render`, `shorts`, `thumb`) in `queued` with stage `waiting for the take to end` and releases them when no take is running (config `POST_HOLD_DURING_TAKE`, default on). Light kinds and jobs already running are not touched (a running job keeps its `POST_NICE`). Reason: the SFU and the post jobs share one VPS.
+
+### D12. Server-side safety copy (egress): not built
+
+Only designed. LiveKit egress is a separate service with Redis and ≥4 CPU/4 GB per instance recommended; it re-encodes audio to stereo Opus. It would add `source: "server"` tracks to the manifest (conform already handles several tracks per participant). Needs a host decision (hosting and cost) and a card. Left as an optional later slice.
+
+### D13. Copy
+
+Every instance of "Google Meet / your call app" (home page, invite card, README, i18n en+pl) is replaced: this page *is* the call. "Join the conversation", "Start take" etc. An i18n key-parity test already exists and stays.
+
+### D14. Server side (OVH): prepared, not applied
+
+`deploy/livekit/` holds an idempotent compose + `livekit.yaml` template + Caddy layer-4 config for sharing 443 between wss signalling and TURN/TLS, `.env.example` placeholders, ACME and TURN-TLS docs and a real-network proof script. Nothing there changes a server by itself: `install.sh` refuses to run without `--apply` and without root-free preconditions it checks first. Applying anything on OVH (ports, DNS, firewall, Docker, secrets) is a decision card for Daniel.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Browser
+    UI[room view] --> R[Room: setup, take, share, policies]
+    R --> REC[TrackRecorder -> OPFS -> Uploader paced by upload-policy]
+    R --> CALL[Call: clones, call-only capture]
+  end
+  CALL <-- WebRTC / TURN-TLS 443 --> SFU[(LiveKit)]
+  R <-- REST + SSE --> COL[Collector]
+  REC -- PUT data --> COL
+  COL -- JWT, admin API: mute, remove, sweep --> SFU
+  COL --> SES[(session.json: participants, settings, takes)]
+  COL --> POST[Post jobs held during a take]
+```
+
+## API (collector)
+
+Existing routes are unchanged except where noted. All under `/api/sessions/:sid`.
+
+| Route | Who | Notes |
+| --- | --- | --- |
+| `POST /join` | invite token | creates `waiting` (lobby) or `active`; 409 `session_locked`, `session_full`, `join_limit`, `lobby_full`; rate limited |
+| `GET /` | any participant incl. waiting/removed | `SessionView` (`you`, `settings`, `take`, `seatsUsed`) |
+| `GET /events` | any participant incl. waiting | new events `settings`, `take`, `you`; roster built per recipient |
+| `POST /call-token` | `active` only | 403 `not_admitted` / `removed`; rate limited |
+| `POST /leave` | participant | status `left`, seat freed |
+| `PATCH /settings` | host | `{lobby?, locked?}` → `{settings}` |
+| `POST /take/start`, `POST /take/stop` | host | → `{take}` |
+| `POST /participants/:pid/admit` / `deny` / `remove` | host | → `{participantId, status, seatsUsed}` |
+| `POST /participants/:pid/mute`, `POST /participants/mute-all` | host | → `{muted: [pid]}`; 503 `call_disabled` |
+| tracks, status | `active` (removed: only already declared tracks' data/finalize/state) | 403 `removed` otherwise |
+
+## Test strategy
+
+Policies are pure modules with table tests (take state machine, seats and abandonment, lobby/lock, rate limiter, call-token grants, upload policy, level policy, call-only decision, CPU hold). HTTP behaviour goes through the real app (`tests/unit/*` with `startServer`). Real media is exercised in Playwright against a **local `livekit-server` binary** (`LIVEKIT_E2E_BIN`, fetched by `scripts/fetch-livekit-server.sh` with checksum verification): call, host take start/stop with a late joiner, moderation and lobby, call-only guest, recording intact with the media server killed. The e2e job runs in CI (`.github/workflows/e2e.yml`). No test calls a paid API.
+
+## Consequences
+
+- `session.json` gains `settings`, `takes`, participant `status` and `leftAtMs`; older sessions load with defaults (`normalizeSession`).
+- Seats are a runtime concept: `MAX_PARTICIPANTS` no longer bounds `participants.length`.
+- The host is now a live moderator: a host who loses their browser still recovers through the claim link (unchanged), and a take can only be started by a host.
+- Real-device behaviour (two captures of one microphone, hardware encoder load, hostile networks) is not provable in CI; the proof script and a manual checklist cover it and it is reported as unverified until run.

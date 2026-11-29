@@ -1,7 +1,12 @@
 // Types and constants shared by the collector and the web client.
 
 export const APP_NAME = "syncrecord";
+/** Seats: participants that are `active` at the same time. A seat is freed when a participant leaves or is removed. */
 export const MAX_PARTICIPANTS = 4;
+/** People waiting in the lobby at the same time (they hold no seat). */
+export const MAX_WAITING = 8;
+/** Joins ever accepted by one session, rejoins from a cleared browser included: bounds what a leaked invite link can do. */
+export const MAX_JOINS_PER_SESSION = 24;
 export const MANIFEST_SCHEMA_VERSION = 1;
 export const CONSENT_VERSION = "2026-11-v1";
 
@@ -33,19 +38,55 @@ export interface MarkerRecord {
   outputLatencyMs: number | null;
 }
 
+/**
+ * waiting: joined through the invite link, held in the lobby until the host admits them (no seat, no call, no recording).
+ * active: holds a seat. left / removed: seat freed; the tracks they already recorded stay in the session.
+ */
+export type ParticipantStatus = "waiting" | "active" | "left" | "removed";
+
 export interface RosterEntry {
   participantId: string;
   name: string;
   host: boolean;
   online: boolean;
+  /** The roster lists `waiting` and `active` participants only, and `waiting` ones only to the host. */
+  status: ParticipantStatus;
   state: PresenceState;
   kinds: TrackKind[];
+}
+
+/** Host controlled switches of a session. */
+export interface SessionSettings {
+  /** New joins wait in the lobby until the host admits them. */
+  lobby: boolean;
+  /** No new joins at all (existing participants can still come back). */
+  locked: boolean;
+}
+
+/**
+ * A take is one recording run of the whole session, started and stopped by the host. Between takes the conversation goes on.
+ * `number` counts the takes started so far (0 before the first one); `takeId` is `take-<number>` while recording, else null.
+ */
+export type TakeState = "idle" | "recording";
+export interface TakeView {
+  number: number;
+  state: TakeState;
+  takeId: string | null;
+  /** Server clock instant the running take was started at; null while idle. */
+  startedAtServerMs: number | null;
+  /** Server clock instant the last take ended at; null before the first take ended. */
+  endedAtServerMs: number | null;
 }
 
 export interface SessionView {
   sessionId: string;
   ended: boolean;
+  /** Seats (see MAX_PARTICIPANTS) and how many are taken. */
   maxParticipants: number;
+  seatsUsed: number;
+  you: { participantId: string; host: boolean; status: ParticipantStatus };
+  settings: SessionSettings;
+  take: TakeView;
   roster: RosterEntry[];
   /** True when the collector has a LiveKit server configured: the page then offers the call. */
   callEnabled: boolean;
@@ -72,6 +113,8 @@ export interface JoinResponse {
   sessionId: string;
   participantId: string;
   participantToken: string;
+  /** `waiting` when the session has a lobby: the participant is not in the session until the host admits them. */
+  status: ParticipantStatus;
 }
 
 export const CLAIM_MINUTES = 5;
@@ -139,7 +182,11 @@ export interface OffsetGapResponse {
   received: number;
 }
 
-export type EndReason = "stopped" | "trackEnded" | "sessionEnded" | "crash" | "forced" | "error";
+/**
+ * Why a track ended. `takeStopped`: the host stopped the take for everyone. `removed`: the host removed the participant
+ * (what was recorded so far is still uploaded and kept).
+ */
+export type EndReason = "stopped" | "takeStopped" | "removed" | "trackEnded" | "sessionEnded" | "crash" | "forced" | "error";
 
 export interface FinalizeRequest {
   totalBytes: number;
@@ -155,10 +202,36 @@ export interface MarkerEvent {
   atServerMs: number;
 }
 
+/** `you` is sent to one participant only; every other event goes to all connected participants (`roster` is built per recipient). */
 export type ServerEvent =
   | { type: "roster"; roster: RosterEntry[] }
   | { type: "marker"; marker: MarkerEvent }
+  | { type: "settings"; settings: SessionSettings }
+  | { type: "take"; take: TakeView }
+  | { type: "you"; status: ParticipantStatus }
   | { type: "ended" };
+
+// ---- host controls (all need the host token) ----------------------------------
+
+export interface UpdateSettingsRequest {
+  lobby?: boolean;
+  locked?: boolean;
+}
+export interface SettingsResponse {
+  settings: SessionSettings;
+}
+export interface TakeResponse {
+  take: TakeView;
+}
+/** `participants/:pid/mute` and `participants/mute-all`: the microphones the server asked LiveKit to mute (a participant can unmute again). */
+export interface MuteResponse {
+  muted: string[];
+}
+export interface ParticipantActionResponse {
+  participantId: string;
+  status: ParticipantStatus;
+  seatsUsed: number;
+}
 
 export type TrackOutputStatus = "receiving" | "pending" | "ok" | "failed";
 
@@ -199,6 +272,16 @@ export interface ManifestParticipant {
   consent: { version: string; atServerMs: number } | null;
   userAgent: string | null;
   tracks: ManifestTrack[];
+  /** Why the participant is not in the session any more; absent while they are. Additive: schemaVersion stays 1. */
+  status?: "left" | "removed";
+}
+
+/** One recording run the host started and stopped (additive field of the manifest). */
+export interface ManifestTake {
+  number: number;
+  startedAtServerMs: number;
+  /** Null while the take is still running (a manifest read during the take). */
+  endedAtServerMs: number | null;
 }
 
 export interface Manifest {
@@ -208,4 +291,6 @@ export interface Manifest {
   createdAtServerMs: number;
   endedAtServerMs: number | null;
   participants: ManifestParticipant[];
+  /** Takes in order. Absent in manifests written before host-controlled takes. */
+  takes?: ManifestTake[];
 }

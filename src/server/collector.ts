@@ -15,13 +15,14 @@ import {
   type ServerEvent,
   type SessionView,
   type StatusRequest,
+  type TakeView,
   type TrackKind,
   type TrackStateResponse,
 } from "../shared/protocol.js";
 import type { Config } from "./config.js";
 import { HttpError } from "./errors.js";
 import { buildManifest } from "./manifest.js";
-import type { ParticipantRecord, SessionRecord, TrackRecord } from "./model.js";
+import { normalizeSession, type ParticipantRecord, type SessionRecord, type TrackRecord } from "./model.js";
 import { remuxTrack } from "./remux.js";
 import type { Storage } from "./storage/index.js";
 import { issueToken, type TokenClaims } from "./tokens.js";
@@ -118,7 +119,15 @@ export class Collector {
       throw new HttpError(403, "create_key_invalid");
     }
     const id = randomBytes(10).toString("hex");
-    const record: SessionRecord = { id, createdAtMs: nowMs(), endedAtMs: null, participants: [], tracks: [] };
+    const record: SessionRecord = {
+      id,
+      createdAtMs: nowMs(),
+      endedAtMs: null,
+      participants: [],
+      tracks: [],
+      settings: { lobby: false, locked: false },
+      takes: [],
+    };
     const runtime = this.adopt(record);
     const host = this.addParticipant(runtime, name, true, userAgent);
     await this.persist(runtime);
@@ -133,11 +142,11 @@ export class Collector {
   async join(sid: string, name: string, userAgent: string | null) {
     const runtime = await this.load(sid);
     if (runtime.record.endedAtMs !== null) throw new HttpError(409, "session_ended");
-    if (runtime.record.participants.length >= MAX_PARTICIPANTS) throw new HttpError(409, "session_full");
+    if (runtime.record.participants.filter((participant) => participant.status === "active").length >= MAX_PARTICIPANTS) throw new HttpError(409, "session_full");
     const participant = this.addParticipant(runtime, name, false, userAgent);
     await this.persist(runtime);
     this.broadcastRoster(runtime);
-    return { sessionId: sid, participantId: participant.id, participantToken: this.participantToken(sid, participant) };
+    return { sessionId: sid, participantId: participant.id, participantToken: this.participantToken(sid, participant), status: participant.status };
   }
 
   async view(sid: string, pid: string): Promise<SessionView> {
@@ -149,6 +158,10 @@ export class Collector {
       sessionId: sid,
       ended: runtime.record.endedAtMs !== null,
       maxParticipants: MAX_PARTICIPANTS,
+      seatsUsed: runtime.record.participants.filter((participant) => participant.status === "active").length,
+      you: { participantId: caller.id, host: caller.host, status: caller.status },
+      settings: runtime.record.settings,
+      take: this.takeView(runtime.record),
       roster: this.roster(runtime),
       callEnabled: this.config.call !== null,
     };
@@ -180,7 +193,7 @@ export class Collector {
     used.push({ jti: claim.jti, exp: claim.exp });
     runtime.record.usedClaims = used;
     await this.persist(runtime);
-    return { sessionId: sid, participantId: host.id, participantToken: this.participantToken(sid, host), name: host.name };
+    return { sessionId: sid, participantId: host.id, participantToken: this.participantToken(sid, host), status: host.status, name: host.name };
   }
 
   clock(): ClockResponse {
@@ -394,7 +407,7 @@ export class Collector {
     if (cached) return cached;
     const raw = await this.storage.get(`session/${sid}/session.json`);
     if (!raw) throw new HttpError(404, "session_not_found");
-    const runtime = this.sessions.get(sid) ?? this.adopt(JSON.parse(raw.toString("utf8")) as SessionRecord);
+    const runtime = this.sessions.get(sid) ?? this.adopt(normalizeSession(JSON.parse(raw.toString("utf8")) as SessionRecord));
     this.scheduleRemux(runtime); // finishes work an earlier collector process did not complete
     return runtime;
   }
@@ -412,7 +425,9 @@ export class Collector {
       id: `p${runtime.record.participants.length + 1}-${slugify(name)}`,
       name,
       host,
+      status: "active",
       joinedAtMs: nowMs(),
+      leftAtMs: null,
       userAgent: userAgent ? userAgent.slice(0, 300) : null,
       consent: null,
     };
@@ -478,18 +493,34 @@ export class Collector {
     };
   }
 
+  private takeView(record: SessionRecord): TakeView {
+    const current = record.takes.at(-1);
+    const running = current !== undefined && current.endedAtMs === null;
+    const lastEnded = [...record.takes].reverse().find((take) => take.endedAtMs !== null);
+    return {
+      number: current?.number ?? 0,
+      state: running ? "recording" : "idle",
+      takeId: running ? `take-${current.number}` : null,
+      startedAtServerMs: running ? current.startedAtMs : null,
+      endedAtServerMs: lastEnded?.endedAtMs ?? null,
+    };
+  }
+
   private roster(runtime: SessionRuntime): RosterEntry[] {
-    return runtime.record.participants.map((participant) => {
-      const presence = runtime.presence.get(participant.id);
-      return {
-        participantId: participant.id,
-        name: participant.name,
-        host: participant.host,
-        online: (runtime.streams.get(participant.id)?.size ?? 0) > 0,
-        state: presence?.state ?? "idle",
-        kinds: presence?.kinds ?? [],
-      };
-    });
+    return runtime.record.participants
+      .filter((participant) => participant.status === "active" || participant.status === "waiting")
+      .map((participant) => {
+        const presence = runtime.presence.get(participant.id);
+        return {
+          participantId: participant.id,
+          name: participant.name,
+          host: participant.host,
+          online: (runtime.streams.get(participant.id)?.size ?? 0) > 0,
+          status: participant.status,
+          state: presence?.state ?? "idle",
+          kinds: presence?.kinds ?? [],
+        };
+      });
   }
 
   private broadcastRoster(runtime: SessionRuntime): void {
