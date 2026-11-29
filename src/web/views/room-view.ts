@@ -154,11 +154,16 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const take = takeCard(room);
   const membership = membershipCard(room);
   const callOnlyBanner = callOnlyNotice();
+  const callOffBanner = h("div", { class: "banner banner-warn", role: "status", "data-testid": "call-off-notice" });
+  const callOffTitle = h("strong", {});
+  const callOffBody = h("p", {});
+  callOffBanner.append(callOffTitle, callOffBody);
   const call = callCard(room);
   // On a narrow screen the two columns become one list; each part names its place in it (see `.room-grid` in styles.css), so the
   // conversation, the take bar and the moderation come before the recording setup.
   const slots: [HTMLElement, string][] = [
     [callOnlyBanner, "notice"],
+    [callOffBanner, "notice"],
     [membership.el, "membership"],
     [call.el, "call"],
     [take.el, "take"],
@@ -230,9 +235,10 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     highlightNote,
     recordingShareSlot,
   );
+  const inviteHint = h("p", { class: "hint" });
   setChildren(
     inviteBody,
-    h("p", { class: "hint" }, t("room.invite.hint", { max: MAX_PARTICIPANTS })),
+    inviteHint,
     inviteInput,
     inviteUntil,
     copyButton,
@@ -341,7 +347,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     setChildren(
       liveStorageSlot,
       liveStorage && liveStorage.level !== "ok"
-        ? banner(liveStorage.level === "critical" ? "error" : "warn", liveStorage.level === "critical" ? t("st.liveCritical", { minutes: liveStorage.minutes }) : t("st.liveLow", { free: formatBytes(liveStorage.free), minutes: liveStorage.minutes }), "storage-live")
+        ? banner(liveStorage.level === "critical" ? "error" : "warn", liveStorage.level === "critical" ? t("st.liveCritical", { free: formatBytes(liveStorage.free), minutes: liveStorage.minutes }) : t("st.liveLow", { free: formatBytes(liveStorage.free), minutes: liveStorage.minutes }), "storage-live")
         : null,
     );
     setChildren(trackList, ...currentRecordings().map((rec) => trackRow(rec, live.has(rec))));
@@ -443,6 +449,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     const token = room.creds.inviteToken;
     inviteCard.hidden = !room.isHost || !token;
     if (inviteCard.hidden) return;
+    inviteHint.textContent = t(room.callAvailable ? "room.invite.hint" : "room.invite.hint.noCall", { max: MAX_PARTICIPANTS });
     inviteInput.value = `${location.origin}/join/${room.sid}#${token}`;
     const until = inviteExpiresAtMs(token);
     inviteUntil.hidden = until === null;
@@ -505,6 +512,10 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     const inRoom = conversation || screen === "callOnly";
     membership.el.hidden = !outside;
     callOnlyBanner.hidden = screen !== "callOnly";
+    // Without a conversation on the server the call card is absent; say why, so nobody waits for faces and voices that cannot come.
+    callOffBanner.hidden = !(inRoom && room.session.loaded && !room.callAvailable && !room.ended);
+    callOffTitle.textContent = t("call.off.title");
+    callOffBody.textContent = t(room.isHost ? "call.off.host" : "call.off.guest");
     notes.hidden = !conversation;
     setupCard.hidden = !(conversation && room.phase === "setup");
     recordingCard.hidden = !(conversation && room.phase === "recording");
@@ -580,7 +591,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
       banners,
       lobbyAlert.el,
       // The notes (microphone, echo, upload) sit below the conversation and the take bar: when one appears, nothing above it moves.
-      h("div", { class: "room-grid" }, h("div", { class: "main-col" }, callOnlyBanner, call.el, take.el, notes, setupCard, recordingCard, finishedCard, resultsCard, membership.el), h("div", { class: "side-col" }, inviteCard, people.el, localCard)),
+      h("div", { class: "room-grid" }, h("div", { class: "main-col" }, callOnlyBanner, callOffBanner, call.el, take.el, notes, setupCard, recordingCard, finishedCard, resultsCard, membership.el), h("div", { class: "side-col" }, inviteCard, people.el, localCard)),
     ),
   );
 

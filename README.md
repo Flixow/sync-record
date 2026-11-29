@@ -443,6 +443,9 @@ has no screen capture, as on phones), leave and a grid of everyone who is in the
 full-width tile). A guest the host lets in from the lobby joins the conversation automatically. Recording is a second step,
 **Prepare your recording**. Participants join through the same invite link as for recording; there is no second link and no account.
 The interface is available in English and Polish.
+When the three variables are not all set, the room page says so on every device ("The conversation is off on this server"; the
+host's version names the variables), the invite text no longer promises a conversation, and the collector prints a startup
+warning. Everybody is still recorded; they just cannot see or hear each other in the page.
 
 - **Server.** `POST /api/sessions/:sid/call-token` (an `active` participant of a session that has not ended; 30 a minute per
   participant) returns a LiveKit access token (HS256 JWT signed with the API secret), the signalling URL, the room

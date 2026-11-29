@@ -39,12 +39,13 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
   const lockInput = h("input", { type: "checkbox", id: "toggle-lock", role: "switch", "data-testid": "toggle-lock" });
   lockInput.addEventListener("change", () => void room.setLocked(lockInput.checked));
   const muteAll = h("button", { type: "button", class: "btn btn-small", "data-testid": "mute-all", onclick: () => void room.muteAll() }, t("mod.muteAll"));
+  const muteAllBlock = h("div", { class: "stack" }, muteAll, h("p", { class: "hint" }, t("mod.muteAll.hint")));
   const settings = h(
     "div",
     { class: "stack", role: "group", "aria-label": t("mod.settings") },
     h("label", { class: "check", for: "toggle-lobby" }, lobbyInput, h("span", {}, t("mod.lobby"))),
     h("label", { class: "check", for: "toggle-lock" }, lockInput, h("span", {}, t("mod.lock"))),
-    h("div", { class: "stack" }, muteAll, h("p", { class: "hint" }, t("mod.muteAll.hint"))),
+    muteAllBlock,
   );
 
   const admitBlocked = banner("warn", t("mod.admitBlocked"), "admit-blocked");
@@ -131,6 +132,7 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
     settings.hidden = !host;
     lobbyInput.checked = room.session.settings.lobby;
     lockInput.checked = room.session.settings.locked;
+    muteAllBlock.hidden = !callEnabled; // the hint talks about a conversation: no conversation, no hint
     muteAll.hidden = !canMuteAll(host, callEnabled, entries);
 
     // The waiting list is the host's: lobby people are invisible to everybody else.

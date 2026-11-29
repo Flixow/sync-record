@@ -255,6 +255,11 @@ export class Room {
     return this.creds.host;
   }
 
+  /** Whether this collector runs the conversation (LiveKit). False: everybody is recorded but nobody sees or hears the others. */
+  get callAvailable(): boolean {
+    return this.callEnabled;
+  }
+
   /** True while this participant sits in the session (holds a seat). `waiting`, `left` and `removed` ones do not. */
   get isActive(): boolean {
     return this.session.status === "active";
