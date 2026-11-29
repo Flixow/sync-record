@@ -457,8 +457,13 @@ export async function expectBackInConversation(pages: readonly Page[], members: 
 
 // ---- media that flows ----
 
-/** Every picture in the call grid advances by at least `frames` frames within the timeout. */
+/**
+ * Every picture in the call grid advances by at least `frames` frames within the timeout. The grid is scrolled into view first: the
+ * call only subscribes to the pictures that are on screen (adaptive stream), so a page that an earlier click scrolled past the grid
+ * (the Stop button is far below it) gets no frames of the others by design.
+ */
 export async function expectVideoFlowing(page: Page, frames = 15): Promise<void> {
+  await page.getByTestId("call-grid").scrollIntoViewIfNeeded();
   const counts = () =>
     page
       .getByTestId("call-grid")
