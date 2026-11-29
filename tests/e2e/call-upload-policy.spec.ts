@@ -85,16 +85,22 @@ test("during a take with the call connected the upload trickles below the record
   const bound = (ageSec: number): number => TRICKLE_BYTES_PER_SECOND * ageSec + BATCH_BYTES;
   const samples: string[] = [];
   let last = { trickling: { bytes: 0, ageSec: 0 }, control: { bytes: 0, ageSec: 0 } };
+  let waits = 0; // sample intervals in which the trickling upload sent nothing while the control's went on
   while (last.trickling.ageSec < MEASURE_AFTER_SEC) {
     await bartek.waitForTimeout(5000);
+    const before = last;
     last = { trickling: await received("Bartek"), control: await received("Celina") };
+    if (before.trickling.bytes > 0 && last.trickling.bytes === before.trickling.bytes && last.control.bytes - before.control.bytes > 200 * 1024) waits += 1;
     samples.push(`${last.trickling.ageSec.toFixed(0)} s: in call ${(last.trickling.bytes / 1024).toFixed(0)} KiB, outside ${(last.control.bytes / 1024).toFixed(0)} KiB`);
     // one second of slack: the start of the track is an estimate on the server's clock
     expect(last.trickling.bytes, `the trickling upload stays within ${TRICKLE_BYTES_PER_SECOND} B/s + one batch (${samples.join("; ")})`).toBeLessThanOrEqual(bound(last.trickling.ageSec + 1));
   }
-  // the control uploads at the speed of the recording, which is well above the trickle rate (so the limit has something to hold back), and the trickle is behind it
+  // The control records faster than a trickle and uploads at the speed of the recording. The trickle sends in batches with pauses between
+  // them, so its total is lumpy (a ratio of the two totals depends on where the last batch fell): what shows the limit is that it paused
+  // while the control went on, and that it is behind the control at the end.
   expect(last.control.bytes, `the control's recording is faster than a trickle and its upload is not limited (${samples.join("; ")})`).toBeGreaterThan(TRICKLE_BYTES_PER_SECOND * last.control.ageSec * 1.3);
-  expect(last.trickling.bytes, `the call participant's upload is held back (${samples.join("; ")})`).toBeLessThan(last.control.bytes * 0.75);
+  expect(waits, `the trickling upload paused between batches while the control's went on (${samples.join("; ")})`).toBeGreaterThanOrEqual(1);
+  expect(last.trickling.bytes, `the call participant's upload is behind the control's (${samples.join("; ")})`).toBeLessThan(last.control.bytes);
   await expect(uploadLine(bartek)).toHaveAttribute("data-mode", "trickle");
   test.info().annotations.push({ type: "upload samples", description: samples.join("; ") });
 
