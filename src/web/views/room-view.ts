@@ -4,7 +4,7 @@ import { clientNowMs } from "../lib/clock.js";
 import { h, setChildren } from "../lib/dom.js";
 import type { LocalRecording } from "../lib/opfs.js";
 import type { Room } from "../lib/room.js";
-import type { TrackRecorder } from "../lib/recorder.js";
+import type { RecorderLike } from "../lib/room-env.js";
 import { segmentNumber } from "../lib/screen-share.js";
 import { formatBytes, formatDuration, minutesLeft, plannedBytes, PLANNED_HOURS, storageLevel } from "../lib/storage-math.js";
 import { getLang, t } from "../i18n/index.js";
@@ -12,7 +12,7 @@ import { callCard } from "./call-view.js";
 import { banner, card, header } from "./layout.js";
 
 /** "Screen", and "Screen #2" for the second share of this take. */
-function trackName(recording: LocalRecording, recorders: readonly TrackRecorder[]): string {
+function trackName(recording: LocalRecording, recorders: readonly RecorderLike[]): string {
   const name = t(`rec.track.${recording.meta.kind}`);
   const recorder = recorders.find((item) => item.recording === recording);
   const number = recorder ? segmentNumber(recorders, recorder) : 1;
@@ -89,7 +89,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const endButton = button("end-session", "btn btn-ghost", () => {
     if (confirm(t("rec.endConfirm"))) void room.endSession();
   });
-  const anotherButton = button("record-another", "btn btn-primary", () => void room.recordAnother());
   const forceButton = button("force-end", "btn btn-small btn-ghost", () => {
     const waiting = (room.results?.participants ?? []).filter((p) => p.tracks.some((track) => track.status === "receiving")).map((p) => p.displayName);
     if (confirm(t("res.forceConfirm", { names: waiting.length > 0 ? waiting.join(", ") : "-" }))) void room.endSession(true);
@@ -164,7 +163,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   shareButton.textContent = t("rec.screen.share");
   stopShareButton.textContent = t("rec.screen.stop");
   endButton.textContent = t("rec.end");
-  anotherButton.textContent = t("fin.again");
   forceButton.textContent = t("res.force");
   refreshButton.textContent = t("res.refresh");
   copyButton.textContent = t("room.invite.copy");
@@ -324,7 +322,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
         ? banner("info", t("fin.nothing"), "finished-nothing")
         : banner(allDone ? "ok" : "info", allDone ? t("fin.done") : t("fin.uploading"), allDone ? "finished-done" : "finished-uploading"),
       mine.length > 0 ? h("ul", { class: "plain-list" }, ...mine.map((rec) => trackRow(rec, false))) : null,
-      room.ended ? null : anotherButton,
       room.isHost && !room.ended ? endButton : null,
     );
     endButton.hidden = false;

@@ -149,8 +149,16 @@ Existing routes are unchanged except where noted. All under `/api/sessions/:sid`
 | `PATCH /settings` | host | `{lobby?, locked?}` → `{settings}` |
 | `POST /take/start`, `POST /take/stop` | host | → `{take}` |
 | `POST /participants/:pid/admit` / `deny` / `remove` | host | → `{participantId, status, seatsUsed}` |
-| `POST /participants/:pid/mute`, `POST /participants/mute-all` | host | → `{muted: [pid]}`; 503 `call_disabled` |
-| tracks, status | `active` (removed: only already declared tracks' data/finalize/state) | 403 `removed` otherwise |
+| `POST /participants/:pid/mute`, `POST /participants/mute-all` | host | → `{muted: [pid]}`; 503 `call_disabled`; 502 `call_unavailable` (mute-all lists what was muted before the failure); 409 `cannot_target_host`, `not_active` |
+| tracks, status | `active` (removed: only already declared tracks' data/finalize/state) | 403 `removed` otherwise; `not_admitted` for the lobby, `left` for someone who left |
+| `POST /rejoin` | participant (status `left`) | a seat again, ignoring lobby and lock (they were admitted before); 409 `session_full`; 403 `removed`; rate limited with `join`. Implementation detail the table above did not have: without it a participant who left, or whose abandoned seat was released, had no way back |
+
+Implementation notes (decisions taken while building the collector side):
+
+- The host cannot `leave` (409 `host_cannot_leave`): the host ends the session. Admit/deny/remove on the wrong status: 409 `not_waiting`; unknown participant: 404 `participant_not_found`. Deny sets the status to `removed`.
+- The roster is empty for anybody who is not `active` (a stranger in the lobby must not read who is talking); the host also gets the `waiting` entries. `settings`, `take` and `marker` events go to active participants only; `ended` goes to everybody; `you` only to its subject. A new event stream first receives `roster`, `settings`, `take` (current state), and `you` when the subscriber is not active.
+- Heavy post-production kinds held during a take: `conform`, `transcribe`, `render`, `short-preview`, `thumbnail`, `thumbnail-previews`; `cut-preview` (audio-only) is light.
+- Seats freed as abandoned are released lazily, only when a join, admission or rejoin needs the seat; `seatsUsed` in the view counts `active` participants as they are persisted.
 
 ## Test strategy
 
@@ -162,3 +170,25 @@ Policies are pure modules with table tests (take state machine, seats and abando
 - Seats are a runtime concept: `MAX_PARTICIPANTS` no longer bounds `participants.length`.
 - The host is now a live moderator: a host who loses their browser still recovers through the claim link (unchanged), and a take can only be started by a host.
 - Real-device behaviour (two captures of one microphone, hardware encoder load, hostile networks) is not provable in CI; the proof script and a manual checklist cover it and it is reported as unverified until run.
+
+## Room client contract
+
+What the view builds on (`src/web/lib/room.ts`; the view only reads fields and calls methods, `room.subscribe` fires after every change). `Room` takes a `RoomEnv` (`room-env.ts`) as its third constructor argument: the browser edges (devices, recorders, OPFS, WebAudio, event stream, LiveKit); `browserEnv()` is the real one and tests pass fakes.
+
+**Modes.** `room.mode`: `recorded` (this device records), `callOnly` (the recording check failed but WebRTC exists and the server has a conversation: takes are ignored, the mic is the processed capture, `missingToStart` explains why Start is off, `recordingMissing` lists what is missing), `unsupported` (neither; `missingFeatures` is filled and only then). `support.ts`: `supportedForRecording()`, `supportedForCall()`, `supported()` (= recording), `decideCaptureMode()`.
+
+**Session mirror.** `room.session = { loaded, settings, take, seatsUsed, maxParticipants, you: {participantId, host}, status }`, filled from `GET /` and kept current by the `settings`, `take`, `you` and `roster` events (`seatsUsed` = active entries of the roster). `room.isActive` = `status === "active"`. `waiting` gets only the lobby state and the event stream (no clock, devices, call or recording) until a `you: active` event; `removed` and `left` stop and release everything but keep uploading. `room.serverNowMs()` is the collector's clock (for "take running since" from `session.take.startedAtServerMs`).
+
+**Phases.** `phase` is `setup` (the conversation and the setup card; also between takes and after a participant's own Stop), `recording` (this participant's recorders run) or `finished` (the session ended only).
+
+**Takes.** The host calls `startTake()` / `stopTake()`. On a `take` event `recording` a *ready* participant (`missingToStart` empty) starts recording by itself, exactly once per take number (duplicates and the replay after an event stream reconnect never start it twice, and never restart a take that was stopped by hand); a not-ready one gets `room.takeNotice = { takeNumber, sinceServerMs, missing: string[] }` (`missing: []` = only Start is left) and Start works as a late start (`start()` works at any time and never needs the screen picker). On `idle` every recorder of the take ends with `takeStopped`, `phase` returns to `setup`, the devices are re-opened and the call stays connected. `stopMine()` is the participant's own Stop (the view asks for confirmation first). Take decisions and starts run one at a time, so a stop can never overtake a start that is still opening devices. The pure rules are in `take-controller.ts`.
+
+**Host actions** (all return a promise; a refusal becomes a notice): `startTake`, `stopTake`, `setLobby(bool)`, `setLocked(bool)`, `admit(pid)`, `deny(pid)`, `removeParticipant(pid)`, `muteParticipant(pid)`, `muteAll()`, `endSession(force?)`. Participant: `leaveSession()` (only when `canLeave`: nothing records and nothing is uploading), `joinConversation()` (asks for the mic and camera itself, then joins the call; consent, headphones and storage can follow).
+
+**Screen.** `screenStream` (null when not sharing), `shareScreen()` (needs the click; allowed while the call is connected or a recorder runs), `stopSharing()`, `screenControls` = `{ share, stop }`. The call publishes a clone; while this participant records, a screen recorder reads another clone (one segment per take and per share), so ending a take never ends a share. The browser's own "Stop sharing" ends the share and the segment.
+
+**Microphone and the call.** The recorded mic is raw. `micWarning` is `silent | quiet | clipping | null` (one per state change; `dismissMicWarning()` hides the current one until the state changes) from `level-policy.ts`. With headphones confirmed the call sends a clone of the raw recorded track; without, a separate processed capture of the same device (`call-capture.ts`); if the recorded track turned out processed, the extra capture is dropped, the call mic is muted and a notice says to use headphones. `room.call.micMuted` / `cameraMuted` follow the LiveKit publications, so a host mute shows (`call.micMutedByHost` tells it was not the participant's own).
+
+**Uploads.** `room.uploadMode` is `full | trickle | paused` (`upload-policy.ts`): `trickle` (at most 96 KiB/s on average, paced between the existing 4 MiB batches) while a take runs and the call is connected, `paused` on a poor or lost call connection or with `saveData`, `full` at once when the take ends or the session ends. A `paused` upload keeps its place and consumes no retries; `uploader.statusOf(rec).phase` is then `paused`.
+
+**Deviations and limits.** The roster has no `callOnly` flag (the protocol has no field for it), so a call-only participant looks idle in the host's roster. The call-only mic is not level-monitored (it is processed, so the levels would say nothing about a recording).

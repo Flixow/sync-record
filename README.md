@@ -100,7 +100,7 @@ Everything is read from the environment (see `.env.example`). Nothing is hardcod
 | `TOKEN_SIGNING_SECRET` | required | At least 16 characters. Signs invite and participant tokens. |
 | `SESSION_CREATE_KEY` | empty | When set, creating a session requires this key. Use it on any public deployment. |
 | `HOST`, `PORT` | `127.0.0.1`, `8080` | Listen address. |
-| `TOKEN_TTL_HOURS` | `72` | Lifetime of invite and participant tokens. A participant token is renewed every time the participant opens the session page; the host's invite link is renewed the same way, so it stays valid while the host keeps coming back. |
+| `TOKEN_TTL_HOURS` | `72` | Lifetime of participant tokens (the host's and every guest's). A participant token is renewed every time the participant opens the session page. The invite link has its own lifetime, `INVITE_TTL_HOURS`; the host's invite link is renewed the same way, so it stays valid while the host keeps coming back. |
 | `MAX_UPLOAD_BYTES` | `16777216` | Largest accepted upload request. |
 | `STORAGE_DRIVER` | `local` | `local` or `s3`. |
 | `STORAGE_LOCAL_DIR` | `./data` | Directory for the local driver. |
@@ -123,7 +123,12 @@ Everything is read from the environment (see `.env.example`). Nothing is hardcod
 | `LLM_API_KEY`, `LLM_API_KEY_FILE` | empty | Key for the endpoint (`Authorization: Bearer`; `x-api-key` for `anthropic`), from the environment or from a file (use the file with Docker/Kubernetes secrets); set at most one. Refused over plain `http://` unless the host is this machine, Docker's `host.docker.internal` or a Tailscale address. Never logged, never sent to the browser, never written to a job file. |
 | `ANTHROPIC_API_KEY` | empty | The key of `LLM_PROVIDER=anthropic` when `LLM_API_KEY` and `LLM_API_KEY_FILE` are not set. Ignored by every other provider. Without a key the model stays off and no request is ever made. |
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | empty | Optional in-page conversation on a LiveKit server you run (or LiveKit Cloud). All three or none; off when none is set. `LIVEKIT_URL` is the public `wss://` signalling URL without a path (`ws://` only for localhost); the secret must be at least 32 characters. See [Conversation](#conversation-optional). |
-| `LIVEKIT_TOKEN_TTL_SECONDS` | `600` | Lifetime of a call token, 60 to 3600. A token is needed only to connect; the LiveKit server refreshes it for a connected client. |
+| `LIVEKIT_TOKEN_TTL_SECONDS` | `120` | Lifetime of a call token, 60 to 3600. A token is needed only to connect or reconnect (the page asks for a new one); a person the host removed can reuse a cached token for at most this long, and the collector keeps removing them from the room for that time. |
+| `INVITE_TTL_HOURS` | `24` | Lifetime of the invite link the host shares (1 to 8760). The invite works for many people until it expires; the lobby and the lock control who gets in. Participant tokens use `TOKEN_TTL_HOURS`. |
+| `LOBBY_DEFAULT` | `on` | `on` or `off`. Whether a new session starts with a lobby, where a person who joins waits until the host admits them. The host switches it per session. |
+| `RATE_LIMIT` | `on` | `on` or `off`. In-memory limits per collector process: 10 joins a minute per address and 30 per 10 minutes per session, 30 call tokens a minute per participant, 10 new sessions an hour per address. A refusal is `429 rate_limited` with `Retry-After`. |
+| `TRUST_PROXY` | `off` | `on` or `off`. `on` takes the client address from the left-most `X-Forwarded-For` entry. Only behind a reverse proxy that replaces that header with the real client address (Caddy does by default; nginx needs `proxy_set_header X-Forwarded-For $remote_addr`); anywhere else the header is forgeable and the limits would be too. Off: the address of the TCP connection. |
+| `POST_HOLD_DURING_TAKE` | `on` | `on` or `off`. While any session has a take running, queued heavy post-production jobs (`conform`, `transcribe`, `render`, short and thumbnail previews) stay queued with the stage `waiting for the take to end`; jobs that already run are not touched. They start when the last running take ends or its session ends. |
 | `POSTHOG_KEY`, `POSTHOG_HOST` | empty | Optional telemetry to a PostHog instance you operate. Off unless both are set; see [Telemetry](#telemetry). |
 | `LLM_TIMEOUT_MS` | `60000` | Per-request timeout, 1000 to 600000. A timeout counts as a failure: the built-in rules answer instead. |
 | `SHORTS_TIMEOUT_MS` | `120000` | Timeout of the one request that cuts clips (the shorts agent), 1000 to 600000: its prompt holds a whole transcript and Opus may think first. A timeout falls back on the rule-based clips. |
@@ -433,12 +438,13 @@ Off by default. When `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` a
 call (remote screen shares get a full-width tile). Participants join through the same invite link as for recording; there
 is no second link and no account. The interface is available in English and Polish.
 
-- **Server.** `POST /api/sessions/:sid/call-token` (participant token required, session not ended) returns a LiveKit access
-  token (HS256 JWT signed with the API secret), the signalling URL, the room `sr-<sessionId>` (one room per session,
-  created by LiveKit on the first join) and the participant's identity (their participant id). The token lives
-  `LIVEKIT_TOKEN_TTL_SECONDS` (10 minutes by default). Everyone may publish microphone, camera and screen and may
-  subscribe, nothing else. The host additionally gets `roomAdmin` and a data channel, so mute and remove controls can be
-  added later without a new kind of token. Nobody gets `hidden` or `recorder`. The API secret never leaves the server; the
+- **Server.** `POST /api/sessions/:sid/call-token` (an `active` participant of a session that has not ended; 30 a minute per
+  participant) returns a LiveKit access token (HS256 JWT signed with the API secret), the signalling URL, the room
+  `sr-<sessionId>` (one room per session, created by LiveKit on the first join) and the participant's identity (their
+  participant id). The token lives `LIVEKIT_TOKEN_TTL_SECONDS` (2 minutes by default: it is only needed to connect or
+  reconnect, and the page asks again). A person waiting in the lobby, removed or gone gets `403` (`not_admitted`, `removed`, `left`).
+  Everyone may publish microphone, camera and screen and may subscribe, nothing else. The host additionally gets
+  `roomAdmin` and a data channel. Nobody gets `hidden` or `recorder`. The API secret never leaves the server; the
   browser only ever sees its own short-lived token. The page's Content-Security-Policy allows connections to that one
   LiveKit origin (`connect-src`) and no other. When the three variables are unset the endpoint answers `503`, the policy
   stays `connect-src 'self'`, and the `livekit-client` code is not even downloaded: the LiveKit client is loaded only
@@ -448,6 +454,39 @@ is no second link and no account. The interface is available in English and Poli
   The server needs the usual LiveKit ports open (443 for `wss://` and TURN/TLS, 7881/tcp, 7882/udp, 3478/udp).
 - **Joining muted.** If the participant has not confirmed headphones, the call is joined muted, so that speakers do not
   feed the call; unmuting is one click.
+
+### Running the room (collector API)
+
+The decisions are in [ADR 0001](docs/adr/0001-conversation-layer.md). What the collector enforces:
+
+- **Seats.** A seat is an `active` participant; there are four (`MAX_PARTICIPANTS`). A participant's status is `waiting`
+  (in the lobby, no seat), `active`, `left` or `removed`. Seats are freed by the host removing someone, by `POST /leave`,
+  and by abandonment: a guest (never the host) with no declared track, no open event stream and 5 minutes since their last
+  request is treated as gone when a seat is needed. A guest who has recorded something keeps the seat while offline.
+  `POST /join` answers `409` `session_full`, `session_locked`, `join_limit` (24 joins ever per session) or `lobby_full`
+  (8 waiting). A known participant who left comes back with `POST /rejoin` and their own token, also when the room is locked.
+- **Lobby and lock.** `PATCH /settings {lobby?, locked?}` (host). With the lobby on, `POST /join` creates a `waiting`
+  participant; the host admits (`POST /participants/:pid/admit`, needs a free seat) or denies. A person in the lobby may only
+  read the view, listen to events and leave; everything else is `403 not_admitted`. Only the host sees the lobby in the roster.
+- **Takes.** `POST /take/start` and `/take/stop` (host) move one persisted state machine: idle, recording(n), idle. `409`
+  `take_running`, `no_take`, `session_ended`. Each change is a `take` event; ending the session closes a running take.
+  The manifest gets `takes: [{number, startedAtServerMs, endedAtServerMs}]`.
+- **Moderation (host).** `POST /participants/:pid/mute`, `/participants/mute-all` ask LiveKit to mute microphones
+  (`503 call_disabled` without a call, `502 call_unavailable` when LiveKit does not answer); a participant can unmute
+  again. `POST /participants/:pid/remove` frees the seat, sends the person a final `you` event and closes their event
+  stream, and removes them from the LiveKit room. A LiveKit failure never blocks a removal: the collector is the authority,
+  and for `LIVEKIT_TOKEN_TTL_SECONDS` after a removal it checks the room every 5 seconds and removes the person again if a
+  cached token brought them back. A removed person keeps what they recorded: `PUT data`, `finalize` and `GET` of tracks they
+  already declared still work, new tracks, status and call tokens are `403 removed`. The manifest keeps their tracks with
+  `status: "removed"` (or `"left"`); a person who left or was removed without recording anything is left out.
+- **Rate limits.** See `RATE_LIMIT` and `TRUST_PROXY` above. The collector prints a warning at startup when `HOST` is not a
+  loopback address and `SESSION_CREATE_KEY` is unset: anybody who can reach it could create sessions and use up your
+  media server's minutes.
+- **Post-production.** While a take runs, heavy jobs wait (`POST_HOLD_DURING_TAKE`).
+
+Tests of the LiveKit side: `tests/unit/livekit-admin.test.ts` checks every request the collector sends to LiveKit against
+the SDK's own token verifier; `npm run test:integration` runs the same calls against the real server binary
+(`LIVEKIT_E2E_BIN="$(bash scripts/fetch-livekit-server.sh)" npm run test:integration`; skipped when the variable is unset).
 
 ### How the conversation relates to the recording
 

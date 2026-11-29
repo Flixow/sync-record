@@ -10,9 +10,14 @@ import type {
   JoinResponse,
   Manifest,
   MarkerEvent,
+  MuteResponse,
+  ParticipantActionResponse,
   SessionView,
+  SettingsResponse,
   StatusRequest,
+  TakeResponse,
   TrackStateResponse,
+  UpdateSettingsRequest,
   UploadResponse,
 } from "../../shared/protocol.js";
 
@@ -100,10 +105,27 @@ export class SessionApi {
       token: this.token,
       body,
       headers: { "x-sha256": sha256, "content-type": "application/octet-stream" },
-      timeoutMs: UPLOAD_BASE_TIMEOUT_MS + (body.byteLength / SLOWEST_UPLOAD_BYTES_PER_SECOND) * 1000,
+      timeoutMs: Math.ceil(UPLOAD_BASE_TIMEOUT_MS + (body.byteLength / SLOWEST_UPLOAD_BYTES_PER_SECOND) * 1000), // AbortSignal.timeout wants whole milliseconds
     });
   finalize = (tid: string, request: FinalizeRequest) =>
     call<TrackStateResponse>("POST", this.path(`/tracks/${tid}/finalize`), { token: this.token, json: request });
+
+  // ---- session membership and host controls (see the API table of ADR 0001) ----
+
+  /** The participant leaves the session: their seat is freed, what they recorded stays. */
+  leave = () => call<void>("POST", this.path("/leave"), { token: this.token, json: {} });
+  updateSettings = (request: UpdateSettingsRequest) => call<SettingsResponse>("PATCH", this.path("/settings"), { token: this.token, json: request });
+  takeStart = () => call<TakeResponse>("POST", this.path("/take/start"), { token: this.token, json: {} });
+  takeStop = () => call<TakeResponse>("POST", this.path("/take/stop"), { token: this.token, json: {} });
+  admit = (participantId: string) => call<ParticipantActionResponse>("POST", this.participantPath(participantId, "admit"), { token: this.token, json: {} });
+  deny = (participantId: string) => call<ParticipantActionResponse>("POST", this.participantPath(participantId, "deny"), { token: this.token, json: {} });
+  remove = (participantId: string) => call<ParticipantActionResponse>("POST", this.participantPath(participantId, "remove"), { token: this.token, json: {} });
+  mute = (participantId: string) => call<MuteResponse>("POST", this.participantPath(participantId, "mute"), { token: this.token, json: {} });
+  muteAll = () => call<MuteResponse>("POST", this.path("/participants/mute-all"), { token: this.token, json: {} });
+
+  private participantPath(participantId: string, action: string): string {
+    return this.path(`/participants/${encodeURIComponent(participantId)}/${action}`);
+  }
 
   /** The event stream authenticates with a query parameter because EventSource cannot set headers. */
   eventsUrl(): string {

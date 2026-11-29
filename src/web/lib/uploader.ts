@@ -1,11 +1,13 @@
 import type { SessionApi } from "./api.js";
 import { ApiError, sha256Hex } from "./api.js";
 import type { LocalRecording } from "./opfs.js";
+import { trickleDelayMs, type UploadMode } from "./upload-policy.js";
 
 /** Bytes per upload request: large enough to be efficient, small enough to retry cheaply. */
 export const BATCH_BYTES = 4 * 1024 * 1024;
 
-export type UploadPhase = "waiting" | "uploading" | "retrying" | "done" | "stopped";
+/** `paused`: the upload policy holds the data back (poor call quality or save-data); nothing is wrong. */
+export type UploadPhase = "waiting" | "uploading" | "paused" | "retrying" | "done" | "stopped";
 
 export interface UploadStatus {
   phase: UploadPhase;
@@ -13,7 +15,26 @@ export interface UploadStatus {
   error: string | null;
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+/** Time source of the uploader; injected by tests. */
+export interface UploaderClock {
+  /** Monotonic milliseconds. */
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
+
+export interface UploaderOptions {
+  /** Current upload mode (see upload-policy). Default: always `full`. Call `refreshPolicy` when its inputs change. */
+  mode?: () => UploadMode;
+  clock?: UploaderClock;
+}
+
+const realClock: UploaderClock = {
+  now: () => performance.now(),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
+
+/** Server answers after which retrying cannot succeed; the local copy stays. */
+const TERMINAL_CODES: readonly string[] = ["track_finalized", "session_ended", "removed", "not_admitted"];
 
 /**
  * Background upload of local recordings, with resume.
@@ -22,14 +43,26 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
  * track: ask the collector how many bytes it holds, send the next bytes from
  * exactly there, in order. After a crash or reconnect the same loop starts from
  * the collector's answer, and a recovered recording from OPFS follows the same path.
+ *
+ * Pacing (ADR D10): in `trickle` mode every batch is followed by a wait that keeps
+ * the average at TRICKLE_BYTES_PER_SECOND; in `paused` mode no batch starts.
+ * Declare, trackState and finalize are small and never gated.
  */
 export class Uploader {
   private readonly status = new Map<string, UploadStatus>();
   private readonly running = new Map<string, Promise<void>>();
   private readonly cancelled = new Set<string>();
   private readonly listeners = new Set<() => void>();
+  private readonly wakers = new Set<() => void>();
+  private readonly mode: () => UploadMode;
+  private readonly clock: UploaderClock;
 
-  constructor(private readonly api: SessionApi) {
+  constructor(
+    private readonly api: SessionApi,
+    options: UploaderOptions = {},
+  ) {
+    this.mode = options.mode ?? (() => "full");
+    this.clock = options.clock ?? realClock;
     window.addEventListener("online", () => this.notify());
   }
 
@@ -57,6 +90,12 @@ export class Uploader {
 
   cancel(recording: LocalRecording): void {
     this.cancelled.add(recording.meta.recordingId);
+    this.refreshPolicy();
+  }
+
+  /** Re-reads the upload mode: wakes every loop that waits for the policy (pause or pacing). */
+  refreshPolicy(): void {
+    for (const wake of [...this.wakers]) wake();
   }
 
   /** True while any upload is still in progress. */
@@ -71,6 +110,44 @@ export class Uploader {
 
   private notify(): void {
     for (const listener of this.listeners) listener();
+  }
+
+  /** Resolves on refreshPolicy(), on `online`, or after `timeoutMs` when given. */
+  private waitForWake(timeoutMs?: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      let done = false;
+      const finish = (): void => {
+        if (done) return;
+        done = true;
+        this.wakers.delete(finish);
+        window.removeEventListener("online", finish);
+        resolve();
+      };
+      this.wakers.add(finish);
+      window.addEventListener("online", finish);
+      if (timeoutMs !== undefined) void this.clock.sleep(timeoutMs).then(finish);
+    });
+  }
+
+  /** Holds back while the policy says `paused`. Touches neither backoff nor the retry state. Returns false when cancelled. */
+  private async passGate(id: string, uploaded: number): Promise<boolean> {
+    while (!this.cancelled.has(id) && this.mode() === "paused") {
+      this.set(id, { phase: "paused", uploaded, error: null });
+      await this.waitForWake();
+    }
+    return !this.cancelled.has(id);
+  }
+
+  /**
+   * After a batch in `trickle` mode: waits until the batch, from its start, cost
+   * `bytes / TRICKLE_BYTES_PER_SECOND`. Ends early on `full`; `paused` is left to the gate of the next batch.
+   */
+  private async pace(id: string, bytes: number, startedAt: number): Promise<void> {
+    while (!this.cancelled.has(id) && this.mode() === "trickle") {
+      const remaining = trickleDelayMs(bytes, this.clock.now() - startedAt);
+      if (remaining <= 0) return;
+      await this.waitForWake(remaining);
+    }
   }
 
   private async drive(recording: LocalRecording): Promise<void> {
@@ -101,7 +178,12 @@ export class Uploader {
         for (;;) {
           if (this.cancelled.has(id)) return;
           if (uploaded < recording.totalBytes) {
+            if (!(await this.passGate(id, uploaded))) {
+              this.set(id, { phase: "stopped", uploaded, error: null });
+              return;
+            }
             this.set(id, { phase: "uploading", uploaded, error: null });
+            const startedAt = this.clock.now();
             const blob = await recording.read(uploaded, BATCH_BYTES);
             const body = await blob.arrayBuffer();
             try {
@@ -114,6 +196,12 @@ export class Uploader {
               throw error;
             }
             backoff = 1000;
+            // A finished recording has nothing left to protect the call from: finalize straight away.
+            const closing = meta.state === "stopped" && uploaded >= recording.totalBytes;
+            if (!closing) {
+              this.set(id, { phase: "uploading", uploaded, error: null });
+              await this.pace(id, body.byteLength, startedAt);
+            }
             continue;
           }
           if (meta.state === "stopped") {
@@ -137,14 +225,15 @@ export class Uploader {
         }
       } catch (error) {
         if (this.cancelled.has(id)) return;
-        if (error instanceof ApiError && (error.code === "track_finalized" || error.code === "session_ended")) {
-          // The host already closed this track (or the session): retrying cannot succeed. The local copy stays.
+        if (error instanceof ApiError && TERMINAL_CODES.includes(error.code)) {
+          // The host already closed this track or the session, or this participant was removed or never admitted:
+          // retrying cannot succeed. The local copy stays.
           this.set(id, { phase: "stopped", uploaded, error: error.code });
           return;
         }
         const message = error instanceof Error ? error.message : "upload failed";
         this.set(id, { phase: "retrying", uploaded, error: message });
-        await Promise.race([sleep(backoff), new Promise<void>((resolve) => window.addEventListener("online", () => resolve(), { once: true }))]);
+        await Promise.race([this.clock.sleep(backoff), new Promise<void>((resolve) => window.addEventListener("online", () => resolve(), { once: true }))]);
         backoff = Math.min(backoff * 2, 30_000);
       }
     }
