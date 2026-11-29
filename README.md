@@ -452,6 +452,10 @@ is no second link and no account. The interface is available in English and Poli
 - **Deployment.** Point `LIVEKIT_URL` at your LiveKit server (the key and secret come from its configuration, for
   example `keys:` in `livekit.yaml`). Keep them in the environment or in your secret store, never in the repository.
   The server needs the usual LiveKit ports open (443 for `wss://` and TURN/TLS, 7881/tcp, 7882/udp, 3478/udp).
+  A complete, reviewable server setup for a single VPS (LiveKit plus a Caddy layer-4 front that shares 443 between `wss://`
+  and TURN/TLS, install script with a dry run, firewall, ACME, co-hosting limits and a real-network proof script) is prepared in
+  [`deploy/livekit/`](deploy/livekit) and described in [docs/livekit-server.md](docs/livekit-server.md); nothing in it is applied
+  by itself.
 - **Joining muted.** If the participant has not confirmed headphones, the call is joined muted, so that speakers do not
   feed the call; unmuting is one click.
 
