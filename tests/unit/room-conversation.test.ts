@@ -20,6 +20,20 @@ async function joinedRoom(options: Parameters<typeof createHarness>[0] = {}, hea
 const published = (harness: Harness, source: string) => harness.livekit.publications.filter((item) => item.source === source);
 const screenRecorders = (harness: Harness) => harness.recorders.filter((recorder) => recorder.kind === "screen");
 
+describe("a collector without a conversation", () => {
+  it("tells the page there is no call, so it can say so instead of leaving an unexplained empty room", async () => {
+    h = createHarness({ callEnabled: false });
+    await h.room.init();
+    expect(h.room.callAvailable).toBe(false);
+    expect(h.room.call).toBeNull();
+    h.room.dispose();
+    h = createHarness({ callEnabled: true });
+    await h.room.init();
+    expect(h.room.callAvailable).toBe(true);
+    expect(h.room.call).not.toBeNull();
+  });
+});
+
 describe("joining the conversation without the recording setup", () => {
   it("asks for the microphone itself and joins before consent or headphones are settled", async () => {
     h = createHarness({ callEnabled: true });

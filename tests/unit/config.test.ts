@@ -124,6 +124,8 @@ describe("loadConfig: conversation layer", () => {
 });
 
 describe("startupWarnings", () => {
+  const CALL = { url: "wss://rtc.example.test", apiKey: "key", apiSecret: "s".repeat(32), tokenTtlSeconds: 600 };
+
   it.each([
     { host: "127.0.0.1", createKey: null, warns: false },
     { host: "127.0.0.2", createKey: null, warns: false },
@@ -136,9 +138,16 @@ describe("startupWarnings", () => {
     { host: "example.test", createKey: null, warns: true },
     { host: "0.0.0.0", createKey: "a-create-key", warns: false },
   ])("host $host with createKey $createKey warns: $warns", ({ host, createKey, warns }) => {
-    const warnings = startupWarnings({ host, createKey });
+    const warnings = startupWarnings({ host, createKey, call: CALL });
     expect(warnings.length).toBe(warns ? 1 : 0);
     if (warns) expect(warnings[0]).toMatch(/SESSION_CREATE_KEY/);
+  });
+
+  it("says when the conversation is off, and stays quiet when it is configured", () => {
+    const off = startupWarnings({ host: "127.0.0.1", createKey: null, call: null });
+    expect(off).toHaveLength(1);
+    expect(off[0]).toMatch(/LIVEKIT_URL/);
+    expect(startupWarnings({ host: "127.0.0.1", createKey: null, call: CALL })).toEqual([]);
   });
 
   it("recognises loopback hosts only", () => {

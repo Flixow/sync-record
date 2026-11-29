@@ -80,8 +80,13 @@ export function isLoopbackHost(host: string): boolean {
 }
 
 /** Warnings to print once at startup (the process prints them; a function so that it can be tested). */
-export function startupWarnings(config: Pick<Config, "host" | "createKey">): string[] {
+export function startupWarnings(config: Pick<Config, "host" | "createKey" | "call">): string[] {
   const warnings: string[] = [];
+  if (config.call === null) {
+    warnings.push(
+      "warning: the conversation is off (LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET are not all set): participants are recorded but cannot see or hear each other, and the room page says so.",
+    );
+  }
   if (!isLoopbackHost(config.host) && config.createKey === null) {
     warnings.push(
       `warning: HOST=${config.host} is reachable from outside and SESSION_CREATE_KEY is not set: anybody who can reach this server can create sessions (and use your media server minutes). Set SESSION_CREATE_KEY.`,
