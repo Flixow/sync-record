@@ -1,0 +1,47 @@
+# LiveKit server configuration for SyncRecord. TEMPLATE: install.sh renders it to <install dir>/livekit.yaml,
+# filling in the PUBLIC_IP and TURN_HOST placeholders from .env. It holds no secret: the API key pair comes from LIVEKIT_KEYS
+# (docker-compose.yml, from .env). Reference: https://github.com/livekit/livekit/blob/v1.13.11/config-sample.yaml
+
+# Signalling (HTTP + WebSocket) is reachable only through Caddy on 443; nothing else may talk to it directly.
+port: 7880
+bind_addresses:
+  - 127.0.0.1
+
+rtc:
+  # ICE over TCP (clients whose UDP is blocked). Must be exposed on the node: not behind TLS, not behind the mux.
+  tcp_port: 7881
+  # One UDP port for all media (instead of a 50000-60000 range): one firewall rule, one conntrack pattern.
+  udp_port: 7882
+  use_external_ip: true
+  # Only the public address is a candidate: no tailscale0 (100.x), docker0 or loopback candidates leak to clients.
+  ips:
+    includes:
+      - ${PUBLIC_IP}/32
+
+turn:
+  enabled: true
+  # TURN/TLS is advertised to clients as turns:${TURN_HOST}:443 (LiveKit hardcodes 443). The hostname must differ from
+  # the signalling host because Caddy routes the two by SNI on the shared port.
+  domain: ${TURN_HOST}
+  udp_port: 3478
+  # Caddy terminates TLS (certificate of ${TURN_HOST}) and forwards plain TURN to this port, with a PROXY v2 header so
+  # that TURN sees the real client address. The port is bound on the public address but accepts connections only from
+  # that same address (the Caddy dial), so a direct connection from outside is closed before TURN reads a byte.
+  tls_port: 5349
+  external_tls: true
+  proxy_protocol: true
+  proxy_protocol_trusted_cidrs:
+    - ${PUBLIC_IP}/32
+  bind_addresses:
+    - ${PUBLIC_IP}
+  # Relay sockets exist only to hand packets to this host's own media port; no client ever connects to them from outside.
+  relay_range_start: 30000
+  relay_range_end: 30199
+
+# Prometheus metrics, loopback only (the host network namespace makes 127.0.0.1 the host's loopback).
+prometheus:
+  port: 6789
+
+logging:
+  level: info
+  pion_level: error
