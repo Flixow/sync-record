@@ -262,6 +262,11 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, input[ty
 .take-banner { border-width: 2px; padding: 0.9rem 1rem; }
 .take-banner strong { font-size: 1.05rem; }
 .take-banner .btn { margin-top: 0.25rem; }
+.lobby-alert { margin-bottom: 1rem; border-width: 2px; }
+.lobby-alert-list { margin: 0 0 0.4rem; }
+.lobby-alert-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.2rem 0; }
+.lobby-alert-text { font-weight: 600; }
+.lobby-alert .person-actions { grid-column: auto; margin-top: 0; }
 .readiness .roster-row { grid-template-columns: auto 1fr; }
 .people-head { justify-content: space-between; align-items: baseline; }
 .people-head h2 { margin: 0; }
@@ -314,7 +319,8 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, input[ty
 @media (max-width: 860px) {
   .grid-2 { grid-template-columns: minmax(0, 1fr); }
   /* One list instead of two columns; `data-slot` (room-view.ts) says where each part goes. */
-  .room-grid { display: flex; flex-direction: column; gap: 0; }
+  /* The grid above aligns its items to the start; in a column that would shrink short cards to their content. */
+  .room-grid { display: flex; flex-direction: column; gap: 0; align-items: stretch; }
   .room-grid > .main-col, .room-grid > .side-col { display: contents; }
   .room-grid [data-slot="notice"] { order: 1; }
   .room-grid [data-slot="membership"] { order: 2; }

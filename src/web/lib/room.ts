@@ -13,7 +13,7 @@ import {
   type TakeView,
   type TrackKind,
 } from "../../shared/protocol.js";
-import { ApiError, SessionApi, saveCredentials, type MembershipCode, type StoredCredentials } from "./api.js";
+import { ApiError, SessionApi, publicApi, saveCredentials, type MembershipCode, type StoredCredentials } from "./api.js";
 import { describeError } from "./api-errors.js";
 import { Call, type CallSource, type CallTrackWish } from "./call.js";
 import { CallCapture, isProcessed, planMic, type MicPlan } from "./call-capture.js";
@@ -26,6 +26,7 @@ import type { LocalRecording } from "./opfs.js";
 import { browserEnv, type EventStreamLike, type RecorderLike, type RoomEnv } from "./room-env.js";
 import { ScreenCapture } from "./screen-capture.js";
 import { screenControls, takeContinues, type ScreenControls } from "./screen-share.js";
+import { muteAllNotice, muteNotice } from "./mute-notice.js";
 import { minutesLeft, storageLevel, type StorageLevel } from "./storage-math.js";
 import { decideCaptureMode } from "./support.js";
 import { TakeController, sameTake, takeNotice, type TakeFacts, type TakeNotice } from "./take-controller.js";
@@ -63,7 +64,12 @@ export interface SessionMirror {
   maxParticipants: number;
   you: { participantId: string; host: boolean };
   status: ParticipantStatus;
+  /** This participant held a seat at some point. False in the lobby and for somebody who left it or was denied. */
+  admitted: boolean;
 }
+
+/** One step of "Prepare your recording" that must be done before the recording starts by itself. */
+export type SetupStep = "mic" | "consent" | "headphones";
 
 /** A warning about the recorded microphone; `ok` is never shown. */
 export type MicWarning = Exclude<LevelState, "ok">;
@@ -101,6 +107,7 @@ export class Room {
     maxParticipants: 0,
     you: { participantId: "", host: false },
     status: "active",
+    admitted: true,
   };
   fatal: "invalid" | "notFound" | null = null;
   lock: "checking" | "held" | "blocked" = "checking";
@@ -269,14 +276,25 @@ export class Room {
     return this.recorders.filter((recorder) => recorder.active).map((recorder) => recorder.kind);
   }
 
-  /** Reasons the Start button is still disabled. */
+  /** What is still missing before this participant records by themselves (the steps of "Prepare your recording"), in the order of the page. */
+  get missingToStartKeys(): SetupStep[] {
+    if (this.mode !== "recorded") return [];
+    const missing: SetupStep[] = [];
+    if (this.permission !== "granted" || !this.micStream) missing.push("mic");
+    if (!this.consent) missing.push("consent");
+    if (this.headphones === "unset") missing.push("headphones");
+    return missing;
+  }
+
+  /** The same, as words for the person. A device that is not recorded is never ready: its only "missing" is that notice. */
   get missingToStart(): string[] {
     if (this.mode !== "recorded") return [t("room.callOnly.notice")];
-    const missing: string[] = [];
-    if (this.permission !== "granted" || !this.micStream) missing.push(t("start.need.mic"));
-    if (!this.consent) missing.push(t("start.need.consent"));
-    if (this.headphones === "unset") missing.push(t("start.need.headphones"));
-    return missing;
+    return this.missingToStartKeys.map((step) => t(`start.need.${step}`));
+  }
+
+  /** The browser can share a screen (phones cannot): without it the page has no "Share screen". */
+  get canShareScreen(): boolean {
+    return this.env.canShareScreen();
   }
 
   private notice(kind: Notice["kind"], text: string): void {
@@ -417,6 +435,7 @@ export class Room {
       maxParticipants: view.maxParticipants,
       you: { participantId: view.you.participantId, host: view.you.host },
       status: view.you.status,
+      admitted: view.you.admitted,
     };
     if (this.mode === "callOnly" && !view.callEnabled) {
       // A device that cannot record is only useful with a conversation: without one it is as unsupported as before.
@@ -635,6 +654,9 @@ export class Room {
       this.lastPresence = ""; // the collector forgot the presence when the participant left
       await this.loadSession();
       await this.initActive();
+      // The lobby promised "you join automatically": somebody who was let in does not have to press "Join the conversation" as well.
+      // Coming back after leaving is a choice of their own, so that stays a click.
+      if (before === "waiting") void this.joinConversation();
     } else if (status === "removed" || status === "left") {
       await this.leaveForGood(status);
     }
@@ -922,10 +944,12 @@ export class Room {
   // ---- recording ---------------------------------------------------------
 
   /**
-   * Starts recording (the Start button, or a take that started and this participant is ready). While a take runs this is a
-   * late start; the screen is recorded only when it is already shared (there is no picker here, ADR D8).
+   * Starts recording for a take that is running: the late start of somebody who was not ready when it began (the "Start recording"
+   * button of the take banner). A participant who is ready records by themselves when the take starts. The screen is recorded only when it is already shared (there is no picker here, ADR D8).
    */
   start(): Promise<void> {
+    // Nothing is recorded outside a take: without one, "start" is not an action this participant has.
+    if (this.session.take.state !== "recording") return Promise.resolve();
     return this.enqueue(() => this.runStart());
   }
 
@@ -1258,6 +1282,27 @@ export class Room {
     if (this.session.status === "waiting") await this.leave();
   }
 
+  /**
+   * "Ask to join again" for somebody who left the lobby: a new join through the invite link kept in this browser, which waits in the
+   * lobby again (or is locked out, or full, like any new person). The old participant stays what it was. True when the join worked:
+   * the new credentials are saved and the page has to load the room afresh.
+   */
+  async askToJoinAgain(): Promise<boolean> {
+    const invite = this.creds.inviteToken;
+    if (!invite) {
+      this.notice("error", t("join.invalid"));
+      return false;
+    }
+    try {
+      const joined = await publicApi.join(this.sid, invite, this.creds.name);
+      saveCredentials(this.sid, { participantId: joined.participantId, participantToken: joined.participantToken, name: this.creds.name, host: false, inviteToken: invite });
+      return true;
+    } catch (error) {
+      this.notice("error", error instanceof ApiError && error.status === 401 ? t("join.invalid") : describeError(error, t));
+      return false;
+    }
+  }
+
   private async leave(): Promise<void> {
     try {
       await this.api.leave();
@@ -1343,11 +1388,18 @@ export class Room {
 
   /** Asks the media server to mute one participant's microphone. They can unmute themselves; their recording is unaffected. */
   async muteParticipant(participantId: string): Promise<void> {
-    await this.hostAction(() => this.api.mute(participantId));
+    const response = await this.hostAction(() => this.api.mute(participantId));
+    if (!response) return;
+    const name = this.roster.find((entry) => entry.participantId === participantId)?.name ?? "";
+    const note = muteNotice(response, name);
+    if (note) this.notice(note.kind, t(note.key, note.params));
   }
 
   async muteAll(): Promise<void> {
-    await this.hostAction(() => this.api.muteAll());
+    const response = await this.hostAction(() => this.api.muteAll());
+    if (!response) return;
+    const note = muteAllNotice(response);
+    if (note) this.notice(note.kind, t(note.key, note.params));
   }
 
   async endSession(force = false): Promise<void> {

@@ -53,6 +53,8 @@ export interface RoomEnv {
   openProcessedMic: (deviceId?: string) => Promise<MediaStream>;
   openCamera: (deviceId?: string) => Promise<MediaStream>;
   openScreen: () => Promise<MediaStream>;
+  /** The browser can share a screen at all (phones cannot). */
+  canShareScreen: () => boolean;
   streamSettings: (stream: MediaStream) => Record<string, number | string | boolean | null>;
   pickMime: (kind: TrackKind) => string | null;
   startRecorder: (init: RecorderInit) => Promise<RecorderLike>;
@@ -79,6 +81,7 @@ export function browserEnv(): RoomEnv {
     openProcessedMic,
     openCamera,
     openScreen,
+    canShareScreen: () => typeof navigator.mediaDevices?.getDisplayMedia === "function",
     streamSettings,
     pickMime,
     startRecorder: (init) => TrackRecorder.start(init),

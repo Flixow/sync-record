@@ -1,5 +1,7 @@
 import "./styles.css";
-import { SessionApi, loadCredentials, saveCredentials } from "./lib/api.js";
+import { ApiError, SessionApi, forgetCredentials, loadCredentials, saveCredentials, type StoredCredentials } from "./lib/api.js";
+import { inviteOpensJoinForm } from "./lib/invite-reentry.js";
+import { LocalRecording } from "./lib/opfs.js";
 import { ProjectApi } from "./lib/project-api.js";
 import { Room } from "./lib/room.js";
 import { initLang, onLangChange, t } from "./i18n/index.js";
@@ -42,6 +44,28 @@ function disposeRoom(): void {
   roomUnsubscribe = null;
   room?.dispose();
   room = null;
+}
+
+/**
+ * An invite link opened in a browser that already holds a participant of that session: the stored participant wins (it keeps the
+ * room, the recordings and the uploads), except when it has no seat to go back to and nothing left to upload; then the link opens
+ * the join form again (a new participant, through the lobby and the lock like anybody else).
+ */
+async function inviteOpensJoinFormAgain(sid: string, credentials: StoredCredentials): Promise<boolean> {
+  if (credentials.host) return false;
+  let unfinished = 0;
+  try {
+    unfinished = (await LocalRecording.list(sid)).filter((rec) => rec.meta.participantId === credentials.participantId && !rec.meta.complete).length;
+  } catch {
+    // a browser without local storage for recordings has none to protect
+  }
+  try {
+    const view = await new SessionApi(sid, credentials.participantToken).view();
+    return inviteOpensJoinForm({ host: false, status: view.you.status, admitted: view.you.admitted, unfinishedRecordings: unfinished });
+  } catch (error) {
+    // The stored token is not accepted any more (expired): somebody with a fresh link and nothing to upload starts again.
+    return error instanceof ApiError && error.status === 401 && unfinished === 0;
+  }
 }
 
 async function renderProject(sid: string, ticket: number): Promise<void> {
@@ -89,7 +113,13 @@ async function render(): Promise<void> {
     return;
   }
   const sid = match[1];
-  const credentials = loadCredentials(sid);
+  let credentials = loadCredentials(sid);
+  const invite = location.hash.startsWith("#") ? location.hash.slice(1) : "";
+  if (credentials && invite && (!room || room.sid !== sid) && (await inviteOpensJoinFormAgain(sid, credentials))) {
+    forgetCredentials(sid);
+    credentials = null;
+  }
+  if (ticket !== rendering) return;
   if (!credentials) {
     disposeRoom();
     const fragment = location.hash.startsWith("#") ? location.hash.slice(1) : "";

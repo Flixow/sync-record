@@ -20,7 +20,9 @@ directory or any S3-compatible bucket you choose.
 
 ## Features
 
-- Chromium only (Chrome, Edge, Brave) on Mac and Windows, up to 4 participants per session.
+- Recording needs a Chromium-based browser (Chrome, Edge, Brave) on Mac and Windows; up to 4 participants per session. A browser
+  that cannot record (Safari, Firefox, a phone) can still join the conversation as "call only" when the conversation is on: it
+  is not recorded.
 - Separate tracks per participant and kind: microphone audio, camera video, optional screen share (started with the take or
   with "Share screen" at any moment of it, and stopped and started again as often as needed). Recorded with
   `MediaRecorder` in 1 s slices as WebM (VP9 video, Opus audio), each kind in its own recorder so one failure never
@@ -53,7 +55,7 @@ directory or any S3-compatible bucket you choose.
 - Node.js 22 or newer.
 - **ffmpeg** (with `ffprobe`) on the collector machine. This is a required dependency: after a session every track is
   remuxed with `ffmpeg -c copy`. The Docker image includes it.
-- A Chromium-based browser for every participant. Camera and microphone access needs HTTPS, except on `localhost`.
+- A Chromium-based browser (Chrome, Edge, Brave) for every participant who records. Camera and microphone access needs HTTPS, except on `localhost`. Other browsers can only join the conversation, without a recording (see [Conversation](#conversation-optional)).
 
 ## Quick start
 
@@ -101,7 +103,7 @@ Everything is read from the environment (see `.env.example`). Nothing is hardcod
 | `TOKEN_SIGNING_SECRET` | required | At least 16 characters. Signs invite and participant tokens. |
 | `SESSION_CREATE_KEY` | empty | When set, creating a session requires this key. Use it on any public deployment. |
 | `HOST`, `PORT` | `127.0.0.1`, `8080` | Listen address. |
-| `TOKEN_TTL_HOURS` | `72` | Lifetime of participant tokens (the host's and every guest's). A participant token is renewed every time the participant opens the session page. The invite link has its own lifetime, `INVITE_TTL_HOURS`; the host's invite link is renewed the same way, so it stays valid while the host keeps coming back. |
+| `TOKEN_TTL_HOURS` | `72` | Lifetime of participant tokens (the host's and every guest's). A participant token is renewed every time the participant opens the session page. The invite link has its own lifetime, `INVITE_TTL_HOURS`. The host gets a new invite token on each visit, but links already sent stay valid only until their own expiry; the lobby and the room lock are the controls against a leaked link. |
 | `MAX_UPLOAD_BYTES` | `16777216` | Largest accepted upload request. |
 | `STORAGE_DRIVER` | `local` | `local` or `s3`. |
 | `STORAGE_LOCAL_DIR` | `./data` | Directory for the local driver. |
@@ -125,7 +127,7 @@ Everything is read from the environment (see `.env.example`). Nothing is hardcod
 | `ANTHROPIC_API_KEY` | empty | The key of `LLM_PROVIDER=anthropic` when `LLM_API_KEY` and `LLM_API_KEY_FILE` are not set. Ignored by every other provider. Without a key the model stays off and no request is ever made. |
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | empty | Optional in-page conversation on a LiveKit server you run (or LiveKit Cloud). All three or none; off when none is set. `LIVEKIT_URL` is the public `wss://` signalling URL without a path (`ws://` only for localhost); the secret must be at least 32 characters. See [Conversation](#conversation-optional). |
 | `LIVEKIT_TOKEN_TTL_SECONDS` | `120` | Lifetime of a call token, 60 to 3600. A token is needed only to connect or reconnect (the page asks for a new one); a person the host removed can reuse a cached token for at most this long, and the collector keeps removing them from the room for that time. |
-| `INVITE_TTL_HOURS` | `24` | Lifetime of the invite link the host shares (1 to 8760). The invite works for many people until it expires; the lobby and the lock control who gets in. Participant tokens use `TOKEN_TTL_HOURS`. |
+| `INVITE_TTL_HOURS` | `168` | Lifetime of the invite link the host shares (1 to 8760); the default is 7 days. The host's invite card shows "Works until <date, time>". The invite works for many people until it expires; the lobby and the lock control who gets in. Participant tokens use `TOKEN_TTL_HOURS`. |
 | `LOBBY_DEFAULT` | `on` | `on` or `off`. Whether a new session starts with a lobby, where a person who joins waits until the host admits them. The host switches it per session. |
 | `RATE_LIMIT` | `on` | `on` or `off`. In-memory limits per collector process: 10 joins a minute per address and 30 per 10 minutes per session, 30 call tokens a minute per participant, 10 new sessions an hour per address. A refusal is `429 rate_limited` with `Retry-After`. |
 | `TRUST_PROXY` | `off` | `on` or `off`. `on` takes the client address from the left-most `X-Forwarded-For` entry. Only behind a reverse proxy that replaces that header with the real client address (Caddy does by default; nginx needs `proxy_set_header X-Forwarded-For $remote_addr`); anywhere else the header is forgeable and the limits would be too. Off: the address of the TCP connection. |
@@ -436,9 +438,10 @@ keys with `openai-compatible`.
 
 Off by default. When `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` are set, the session page opens with the
 **Conversation** card at the top: one **Join the conversation** button (it needs no recording setup), mute and unmute,
-camera on and off, **Share screen** (shared with everyone, recorded only during takes), leave and a grid of everyone who
-is in the conversation (remote screen shares get a full-width tile). Recording is a second step, **Prepare your
-recording**. Participants join through the same invite link as for recording; there is no second link and no account.
+camera on and off, **Share screen** (shared with everyone, recorded only during takes; the button is hidden when the browser
+has no screen capture, as on phones), leave and a grid of everyone who is in the conversation (remote screen shares get a
+full-width tile). A guest the host lets in from the lobby joins the conversation automatically. Recording is a second step,
+**Prepare your recording**. Participants join through the same invite link as for recording; there is no second link and no account.
 The interface is available in English and Polish.
 
 - **Server.** `POST /api/sessions/:sid/call-token` (an `active` participant of a session that has not ended; 30 a minute per
@@ -459,19 +462,37 @@ The interface is available in English and Polish.
   and TURN/TLS, install script with a dry run, firewall, ACME, co-hosting limits and a real-network proof script) is prepared in
   [`deploy/livekit/`](deploy/livekit) and described in [docs/livekit-server.md](docs/livekit-server.md); nothing in it is applied
   by itself.
-- **Joining muted.** If the participant has not confirmed headphones, the call is joined muted, so that speakers do not
-  feed the call; unmuting is one click.
-- **Take bar.** The host sees **Start take** and **Stop take**, who is ready, recording or call only, and how many takes
-  are done. A guest sees "Waiting for the host to start a take", how long their own recording runs, or a banner with what
-  is still missing and a **Start recording** button. After a stop each person sees "Take N saved" with their upload
-  progress; the host sees who is still sending before **End session**. A take left running for 2 hours shows the host a
-  warning, because post-production jobs wait while a take runs.
+- **Headphones and echo.** The recorded microphone is always raw. Without confirmed headphones the call sends a separate
+  capture of the same device with echo cancellation, noise suppression and auto gain on, so the remote voices do not
+  re-enter the call. Only when the browser applied that processing to the recorded track too (it can share it between two
+  captures of one device) is the call joined muted and the participant told to use headphones; unmuting is one click. A
+  call-only device always uses the processed capture and joins unmuted.
+- **Take bar.** There is no "Start recording" button outside a running take. The host sees **Start take** and **Stop
+  take**, who is ready, recording or call only, and how many takes are done. In setup a guest sees "You are ready: your
+  recording starts by itself when the host starts a take"; once consent, microphone and headphones are done, the recording
+  of every guest starts by itself for each take. A guest who joined a running take, or stopped their own recording
+  mid-take, sees a banner with what is still missing and a **Start recording** button (a late start). The recording
+  card's own stop button is **Stop my recording only** (secondary): it stops only that person's tracks and the take goes
+  on. After a stop each person sees "Take N saved" with their upload progress; the host sees who is still sending before
+  ending the session. A take left running for 2 hours shows the host a warning, because post-production jobs wait while
+  a take runs. **End session for everyone** is a secondary button, with a confirmation, in the host's Takes card; a host on
+  a call-only device gets the take controls and End session too.
 - **Moderation.** The host sees seats ("3 of 4 seats"), the lobby and lock switches, the waiting list with **Let in** and
-  **Deny**, **Mute everyone**, and **Mute** and **Remove** for each person (removal keeps what the person recorded so
-  far). A guest waiting in the lobby, removed or gone sees a screen that says so; a guest who left comes back with **Join
-  the room again** (`POST /rejoin`).
+  **Deny** (Deny asks for confirmation), **Mute everyone**, and **Mute** and **Remove** for each person (removal keeps what
+  the person recorded so far). Roster rows show whether a person is in the conversation and whether they are muted; this is
+  taken from the host's own conversation connection, so it shows only while the host is in the conversation. When a mute
+  changes nothing the host sees a notice ("<name> is not in the conversation" or "<name>'s microphone is already off"). A person
+  waiting in the lobby is announced to the host by a banner at the top ("<name> wants to join · Let in · Deny"), a count in
+  the page title and an optional chime. A guest waiting in the lobby, denied, removed or gone sees a screen that says so:
+  "You left the waiting room" with **Ask to join again** (Leave in the lobby asks for confirmation), "The host did not let
+  you in", "You were removed". A guest who left a seat they held comes back with **Join the room again** (`POST /rejoin`).
+  A person who left the lobby before being admitted, was denied or was removed can open the join form again from the
+  invite link and joins as a new participant (new id and token); the old record stays, and their old local recordings can
+  be uploaded with the old token only while it still works. The lobby and the room lock are the control: the host can deny
+  again, lock the room or turn the lobby on.
 - **Devices that are not recorded.** A browser that can join the conversation but cannot record (ADR 0001, D7) shows the
-  conversation card and a short notice only, and the roster marks it "call only".
+  conversation card and a short notice only (it says to open the link in Chrome or Edge on a computer to be recorded), and
+  the roster marks it "call only". The host sees a hint naming the call-only participants who will not be recorded.
 - **Microphone and upload notes.** One short banner per microphone state (silent, quiet, too loud) with what to do, an
   explanation once when there are no headphones, and a calm line while uploads are slowed to keep the conversation smooth.
 
@@ -484,7 +505,9 @@ The decisions are in [ADR 0001](docs/adr/0001-conversation-layer.md). What the c
   and by abandonment: a guest (never the host) with no declared track, no open event stream and 5 minutes since their last
   request is treated as gone when a seat is needed. A guest who has recorded something keeps the seat while offline.
   `POST /join` answers `409` `session_full`, `session_locked`, `join_limit` (24 joins ever per session) or `lobby_full`
-  (8 waiting). A known participant who left comes back with `POST /rejoin` and their own token, also when the room is locked.
+  (8 waiting). A known participant who left a seat they held comes back with `POST /rejoin` and their own token, also when
+  the room is locked. One who left the lobby before being admitted, was denied or was removed gets `403` there (`not_admitted`
+  or `removed`) and can only join again through the invite link as a new participant, through the lobby and the lock.
 - **Lobby and lock.** `PATCH /settings {lobby?, locked?}` (host). With the lobby on, `POST /join` creates a `waiting`
   participant; the host admits (`POST /participants/:pid/admit`, needs a free seat) or denies. A person in the lobby may only
   read the view, listen to events and leave; everything else is `403 not_admitted`. Only the host sees the lobby in the roster.
@@ -493,7 +516,8 @@ The decisions are in [ADR 0001](docs/adr/0001-conversation-layer.md). What the c
   The manifest gets `takes: [{number, startedAtServerMs, endedAtServerMs}]`.
 - **Moderation (host).** `POST /participants/:pid/mute`, `/participants/mute-all` ask LiveKit to mute microphones
   (`503 call_disabled` without a call, `502 call_unavailable` when LiveKit does not answer); a participant can unmute
-  again. `POST /participants/:pid/remove` frees the seat, sends the person a final `you` event and closes their event
+  again. The answer lists the muted participants (`muted: [...]`); when a single mute changes nothing, `muted` is empty
+  and `skipped` says why (`not_in_call` or `mic_off`). `POST /participants/:pid/remove` frees the seat, sends the person a final `you` event and closes their event
   stream, and removes them from the LiveKit room. A LiveKit failure never blocks a removal: the collector is the authority,
   and for `LIVEKIT_TOKEN_TTL_SECONDS` after a removal it checks the room every 5 seconds and removes the person again if a
   cached token brought them back. A removed person keeps what they recorded: `PUT data`, `finalize` and `GET` of tracks they
@@ -529,10 +553,13 @@ Consequences you can rely on:
   both. Your own screen is not drawn back to you.
 - The conversation continues between takes. Ending the session (by the host) leaves everyone's call.
 - Camera in the conversation follows "Record my camera": without a recorded camera there is nothing to send.
-- Echo: the microphone is raw on purpose (no echo cancellation), because it is the master recording. Use headphones, as the
-  setup already asks; without them the other side may hear themselves. Joining muted is the safeguard, not a cure.
-- Not covered here: a participant that is not on a Chromium desktop browser cannot record, so they cannot be part of
-  the conversation either (the conversation takes its devices from the recording setup).
+- Echo: the recorded microphone is raw on purpose (no echo cancellation), because it is the master recording. Use
+  headphones, as the setup already asks. Without them the call sends a separate capture of the same device with echo
+  cancellation, noise suppression and auto gain on, so the other side does not hear themselves; the recording is not
+  touched. If the browser shares the processing between the two captures, the call is joined muted and the participant is
+  told to use headphones.
+- Not covered here: a participant whose browser cannot record (not Chromium, a phone) takes part in the conversation as
+  "call only" and is not recorded: there is no recording setup on that device and no track of theirs in the manifest.
 
 ## Telemetry
 
@@ -596,8 +623,8 @@ The sample with the smallest round trip gives the offset. A track's start time i
 event, converted with the offset. A short beep plays when recording starts, and the host can trigger a beep for everyone
 at a scheduled server time. With headphones the beep does not reach the microphone, so the UI also asks for one clap.
 
-**Consent and visibility.** Nothing is recorded until a participant ticks the consent box and clicks "Start
-recording". The consent text says what is recorded and where it goes. Every participant sees the roster with who is
+**Consent and visibility.** Nothing is recorded until a participant ticks the consent box and the host starts a take (or the
+participant clicks "Start recording" in the take banner of a running take). The consent text says what is recorded and where it goes. Every participant sees the roster with who is
 recording which tracks. The collector stores the consent version and time per participant in the manifest.
 
 **Headphones.** Browsers have no headphone API. The setup screen pre-fills the "I am wearing headphones" checkbox from
@@ -652,8 +679,8 @@ E2E_CDP_URL=http://127.0.0.1:9222 npm run test:e2e
 Everything runs with one worker because the participants share the machine, and without retries: a test that needs a retry
 is a flake to fix. The browser is software-rendered with fake devices, up to four encoders and a LiveKit room at once, so
 the default 5 s of `expect` is too short; `playwright.config.ts` sets 20 s for UI checks (waits that are slower by nature, such as
-the start of a take, state their own limit: 60 s for the recording badge). Measured on a shared 4-core VPS, from the click on
-"Start recording" to the recording badge: 4.4 to 6.6 s with nobody in the conversation (`session.spec.ts`, three runs) and 2.5 to
+the start of a take, state their own limit: 60 s for the recording badge). Measured on a shared 4-core VPS, from the click that
+started the take (then "Start recording"; the host's "Start take" has not been re-measured) to the recording badge: 4.4 to 6.6 s with nobody in the conversation (`session.spec.ts`, three runs) and 2.5 to
 11.1 s with both participants in it (`call.spec.ts` and `call-dead-server.spec.ts`, ten runs, two participants each). The load of
 the machine, which was shared with other work, moved these numbers more than the conversation did: the quietest runs of both
 kinds were about 2.5 to 3 s. Every spec that starts a take prints its own measurement (`take start` in the run output and in the
@@ -692,10 +719,11 @@ and, during the take, stop that share and share again (a second screen track); s
 
 ## Limits and honest notes
 
-- Chromium only. Safari and Firefox are not supported.
+- Recording works in Chromium-based browsers only (Chrome, Edge, Brave). Safari and Firefox (and phones) can join the conversation as call only, without a recording.
 - The conversation (see above) needs a LiveKit server you run; UDP and TCP media fallbacks and TURN depend on its deployment.
   A guest who cannot reach it still records normally.
-- There is no rate limiting and no session expiry on the collector. Put it behind a reverse proxy and use
+- Rate limiting is in memory, per collector process (`RATE_LIMIT`, `TRUST_PROXY`): it resets on a restart and is not shared
+  between processes. There is no session expiry on the collector. Put it behind a reverse proxy and use
   `SESSION_CREATE_KEY` if it is reachable from the internet.
 - Tokens are passed in the `Authorization` header, except the live event stream, which uses a query parameter because
   `EventSource` cannot set headers. Do not log request URLs on the collector's proxy.
@@ -729,8 +757,9 @@ and, during the take, stop that share and share again (a second screen track); s
   upload. The automated tests use the local driver; the driver was also tried once end to end (a two-person session,
   remuxed tracks and manifest written to the bucket) against a local SeaweedFS S3 gateway with path-style addressing.
 - Only one browser tab per session and device can record; a second tab is asked to wait until the first one is closed.
-- A participant who joins twice (for example after clearing site data) uses up a second place; there is no way to remove
-  a participant.
+- A participant who joins twice (for example after clearing site data) is a second participant and, once admitted, holds a
+  second seat until the host removes the first one or it is released as abandoned (a guest with no declared track, no open
+  event stream and 5 minutes since last seen). The host can remove any participant.
 - Remuxing browser output with `-c copy` can log `non monotonically increasing dts` warnings for variable frame rate
   screen captures. The files stay valid and seekable; drift and frame-rate fixes belong to post-production.
 - A single collector process owns a session; running several replicas against one bucket is not supported.

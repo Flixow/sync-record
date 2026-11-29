@@ -245,7 +245,7 @@ export function loadConfig(env: Env = process.env): Config {
     tokenSecret,
     createKey: text(env, "SESSION_CREATE_KEY") ?? null,
     tokenTtlMs: integer(env, "TOKEN_TTL_HOURS", 72, 1, 24 * 365) * 3_600_000,
-    inviteTtlMs: integer(env, "INVITE_TTL_HOURS", 24, 1, 24 * 365) * 3_600_000,
+    inviteTtlMs: integer(env, "INVITE_TTL_HOURS", 168, 1, 24 * 365) * 3_600_000,
     lobbyDefault: onOff(env, "LOBBY_DEFAULT", true),
     rateLimit: onOff(env, "RATE_LIMIT", true),
     trustProxy: onOff(env, "TRUST_PROXY", false),

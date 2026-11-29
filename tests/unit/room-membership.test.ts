@@ -76,12 +76,67 @@ describe("the lobby", () => {
     expect(h.room.session.seatsUsed).toBe(2);
   });
 
-  it("leaving the lobby ends the visit with the 'left' state", async () => {
+  it("somebody who was let in joins the conversation by themselves, as the lobby promised; coming back after leaving stays a click", async () => {
+    h = createHarness({ status: "waiting", callEnabled: true });
+    h.collector.admitted = false;
+    await h.room.init();
+    expect(h.room.session.admitted).toBe(false);
+    expect(h.room.call).toBeNull(); // no conversation for somebody in the lobby
+
+    h.collector.status = "active";
+    h.collector.admitted = true;
+    h.events.emit({ type: "you", status: "active" });
+    await until(() => h!.room.call?.connected === true, "in the conversation without a click");
+    expect(h.room.session.admitted).toBe(true);
+
+    await h.room.leaveSession();
+    await h.room.rejoin();
+    await settle(5);
+    expect(h.room.session.status).toBe("active");
+    expect(h.room.call?.state).toBe("off");
+  });
+
+  it("leaving the lobby ends the visit with the 'left' state, and the page knows the person never held a seat", async () => {
     h = createHarness({ status: "waiting" });
+    h.collector.admitted = false;
     await h.room.init();
     await h.room.leaveLobby();
     expect(h.room.session.status).toBe("left");
     expect(h.collector.count("POST", "/leave")).toBe(1);
+    expect(h.room.session.admitted).toBe(false);
+  });
+
+  it("asks to join again through the invite link kept in this browser: a new participant is stored, the old one stays what it was", async () => {
+    h = createHarness({ status: "waiting" });
+    h.collector.admitted = false;
+    h.room.creds.inviteToken = "the-invite";
+    await h.room.init();
+    await h.room.leaveLobby();
+
+    expect(await h.room.askToJoinAgain()).toBe(true);
+    expect(h.collector.joinedWith).toBe("the-invite");
+    expect(loadCredentials(h.room.sid)).toMatchObject({ participantId: "p9-again", participantToken: "joined-token", host: false, inviteToken: "the-invite" });
+  });
+
+  it("says the link is no good when the invite has expired, and keeps the stored participant", async () => {
+    h = createHarness({ status: "waiting" });
+    h.collector.admitted = false;
+    h.collector.joinAnswer = null;
+    h.room.creds.inviteToken = "old-invite";
+    await h.room.init();
+    await h.room.leaveLobby();
+    const before = loadCredentials(h.room.sid);
+
+    expect(await h.room.askToJoinAgain()).toBe(false);
+    expect(h.room.notices.at(-1)?.text).toMatch(/fresh link/);
+    expect(loadCredentials(h.room.sid)).toEqual(before);
+  });
+
+  it("has nothing to ask with when this browser never kept an invite", async () => {
+    h = createHarness({ status: "waiting" });
+    await h.room.init();
+    expect(await h.room.askToJoinAgain()).toBe(false);
+    expect(h.collector.joinedWith).toBeNull();
   });
 });
 

@@ -103,6 +103,7 @@ export function callCard(room: Room): { el: HTMLElement; shareSlot: HTMLElement;
     joinHint.hidden = inCall;
     // A device that is not recorded has no recording to prepare and nothing to promise about one.
     const callOnly = room.mode === "callOnly";
+    const recordingKinds = room.recordingKinds;
     hint.textContent = t(callOnly ? "call.hint.callOnly" : "call.hint");
     joinHint.textContent = t(callOnly ? "call.joinHint.callOnly" : "call.joinHint");
     joinButton.disabled = connecting || room.mode === "unsupported";
@@ -114,13 +115,17 @@ export function callCard(room: Room): { el: HTMLElement; shareSlot: HTMLElement;
     cameraButton.textContent = call.cameraMuted ? t("call.cameraOn") : t("call.cameraOff");
     cameraButton.setAttribute("aria-pressed", String(call.cameraMuted));
     cameraButton.disabled = !call.hasCamera;
-    status.textContent = inCall ? (call.state === "reconnecting" ? t("call.state.reconnecting") : call.members.length <= 1 ? t("call.alone") : t("call.state.connected")) : "";
+    status.textContent = inCall ? (call.state === "reconnecting" ? t("call.state.reconnecting") : call.members.length <= 1 ? t(room.isHost ? "call.alone.host" : "call.alone") : t("call.state.connected")) : "";
     setChildren(
       messages,
       room.permission === "denied" && !inCall ? banner("error", t("call.denied"), "call-denied") : null,
       call.error ? banner("error", call.error, "call-error") : null,
       inCall && call.micMuted && call.micMutedByHost ? banner("info", t("call.muted.byHost"), "call-muted-by-host") : null,
-      inCall && call.micMuted && !call.micMutedByHost && room.mode === "recorded" && room.headphones !== "yes" ? banner("info", t("call.joinedMuted"), "call-joined-muted") : null,
+      // Only when the echo policy joined this person muted: muting yourself is your own choice and needs no explanation.
+      inCall && call.micMuted && call.micJoinedMuted && room.mode === "recorded" ? banner("info", t("call.joinedMuted"), "call-joined-muted") : null,
+      // A toggle in the conversation never touches the recording: while one runs, say so next to the control.
+      inCall && call.micMuted && recordingKinds.includes("audio") ? h("p", { class: "hint", "data-testid": "call-mic-recorded" }, t("call.stillRecorded.mic")) : null,
+      inCall && call.cameraMuted && call.hasCamera && recordingKinds.includes("camera") ? h("p", { class: "hint", "data-testid": "call-camera-recorded" }, t("call.stillRecorded.camera")) : null,
       inCall && !call.hasCamera && room.permission === "granted" && room.mode === "recorded" ? h("p", { class: "hint" }, t("call.noCamera")) : null,
       inCall && call.audioBlocked ? h("div", { class: "banner banner-warn" }, h("p", {}, t("call.soundBlocked")), soundButton) : null,
     );

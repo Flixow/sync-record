@@ -33,14 +33,16 @@ describe("mute", () => {
     const admin = new FakeCallAdmin();
     const host = await roomOf(admin);
     const [bob, carol, dan] = [await guest(host, "Bob"), await guest(host, "Carol"), await guest(host, "Dan")];
-    admin.present.set(bob.participantId, "live").set(carol.participantId, "muted").set(dan.participantId, "none");
+    admin.present.set(bob.participantId, "live").set(carol.participantId, "none"); // Dan has not joined the call
     const mute = (pid: string) => post(route(host.sessionId, `/participants/${pid}/mute`), host.participantToken);
 
     expect(await mute(bob.participantId)).toMatchObject({ status: 200, body: { muted: [bob.participantId] } });
     expect(admin.present.get(bob.participantId)).toBe("muted");
     expect(admin.calls).toEqual([`mute sr-${host.sessionId} ${bob.participantId}`]);
-    expect((await mute(carol.participantId)).body).toEqual({ muted: [] });
-    expect((await mute(dan.participantId)).body).toEqual({ muted: [] });
+    // The host is told why nothing happened: the person is not in the conversation, or their microphone is not live.
+    expect((await mute(carol.participantId)).body).toEqual({ muted: [], skipped: "mic_off" });
+    expect((await mute(bob.participantId)).body).toEqual({ muted: [], skipped: "mic_off" }); // muted a moment ago
+    expect((await mute(dan.participantId)).body).toEqual({ muted: [], skipped: "not_in_call" });
   });
 
   it("never mutes the host, an unknown id, or someone who is not in the session", async () => {

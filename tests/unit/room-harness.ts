@@ -172,6 +172,8 @@ export class FakeCollector {
   status: ParticipantStatus = "active";
   take: TakeView = { number: 0, state: "idle", takeId: null, startedAtServerMs: null, endedAtServerMs: null };
   ended = false;
+  /** Whether this participant ever held a seat (the lobby leaver and the denied did not). */
+  admitted = true;
   callEnabled = false;
   /** What the collector tells an ACTIVE participant about the room; everybody else gets an empty roster and a seat count of 0 (ADR D3). */
   roster: RosterEntry[] = [];
@@ -188,6 +190,12 @@ export class FakeCollector {
   failUploads = false;
   /** While set, clock requests wait for it: holds a start that is waiting for its clock handshake. */
   clockGate: Promise<void> | null = null;
+  /** What muting one person, or everybody, answers. */
+  muteAnswer: { muted: string[]; skipped?: "not_in_call" | "mic_off" } = { muted: [] };
+  /** What `POST /join` (the invite link) answers; `null` refuses the invite as expired. */
+  joinAnswer: { participantId: string; participantToken: string; status: ParticipantStatus } | null = { participantId: "p9-again", participantToken: "joined-token", status: "waiting" };
+  /** The invite token of the last `POST /join`. */
+  joinedWith: string | null = null;
 
   constructor(private readonly sid: string) {}
 
@@ -197,7 +205,7 @@ export class FakeCollector {
       ended: this.ended,
       maxParticipants: 4,
       seatsUsed: this.status === "active" ? this.seatsUsed : 0,
-      you: { participantId: "p1-host", host: true, status: this.status },
+      you: { participantId: "p1-host", host: true, status: this.status, admitted: this.admitted },
       settings: this.settings,
       take: this.take,
       roster: this.status === "active" ? this.roster : [],
@@ -232,6 +240,11 @@ export class FakeCollector {
       this.status = "active";
       return json({ sessionId: this.sid, participantId: "p1-host", participantToken: this.rejoinToken, status: "active" });
     }
+    if (method === "POST" && path === "/join") {
+      this.joinedWith = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "") ?? null;
+      return this.joinAnswer ? json({ sessionId: this.sid, ...this.joinAnswer }, 201) : json({ error: "invalid_token" }, 401);
+    }
+    if (method === "POST" && /^\/participants\/[^/]+\/mute$|^\/participants\/mute-all$/.test(path)) return json(this.muteAnswer);
     if (method === "GET" && path === "/manifest") return this.manifest ? json(this.manifest) : json({ error: "not_found" }, 404);
     if (path === "/clock") {
       await this.clockGate;
@@ -474,6 +487,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       screens.push(stream);
       return asStream(stream);
     },
+    canShareScreen: () => true,
     streamSettings: () => ({ label: "fake" }),
     pickMime: () => "video/webm",
     startRecorder: async (init) => {

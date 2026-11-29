@@ -132,7 +132,7 @@ function baseURL(): string {
 
 // ---- the recording setup, the conversation, the take ----
 
-/** Microphone allowed, headphones step skipped, consent given: "Start recording" is enabled. */
+/** Microphone allowed, headphones step skipped, consent given: the setup says this device is ready to record. */
 export async function prepareRecorder(page: Page): Promise<void> {
   const allow = page.getByTestId("allow-media");
   const mic = page.getByTestId("mic-select");
@@ -141,7 +141,7 @@ export async function prepareRecorder(page: Page): Promise<void> {
   await expect(mic).toBeVisible();
   await page.getByTestId("hp-skip").click();
   await page.getByTestId("consent").check();
-  await expect(page.getByTestId("start-recording")).toBeEnabled();
+  await expect(page.getByTestId("prepare-status")).toHaveAttribute("data-ready", "true");
 }
 
 /**
@@ -177,10 +177,25 @@ export function noteTakeStart(label: string, clickedAtMs: number): number {
   return elapsed;
 }
 
-/** Clicks "Start recording" and waits for the recording badge: how long a take takes to start under this load, in ms (see `noteTakeStart`). */
-export async function startRecording(page: Page, label: string): Promise<number> {
+/**
+ * The host starts the take (their "Start take"); every page in `recording` shows the recording badge once its recorders run. Returns how long
+ * the slowest page took, in ms (see `noteTakeStart`). Recording starts only this way: there is no per-person "Start recording" outside a take.
+ */
+export async function startTake(host: Page, recording: readonly Page[], label: string): Promise<number> {
   const clicked = Date.now();
-  await page.getByTestId("start-recording").click();
+  await host.getByTestId("start-take").click();
+  let slowest = 0;
+  for (const page of recording) {
+    await expect(page.getByTestId("rec-badge")).toBeVisible({ timeout: 60_000 });
+    slowest = Math.max(slowest, noteTakeStart(`${label}, ${page === host ? "host" : "guest"}`, clicked));
+  }
+  return slowest;
+}
+
+/** A person who joined a take that is already running: the banner's own "Start recording" puts them into it. */
+export async function joinRunningTake(page: Page, label: string): Promise<number> {
+  const clicked = Date.now();
+  await page.getByTestId("take-banner-start").click();
   await expect(page.getByTestId("rec-badge")).toBeVisible({ timeout: 60_000 });
   return noteTakeStart(label, clicked);
 }
@@ -193,13 +208,14 @@ export async function expectUploadsComplete(page: Page): Promise<void> {
 }
 
 /**
- * The host stops the take, waits for their uploads and ends the session; the other participants see the end and finish their
- * uploads, and the results list shows every track as received (none pending or failed).
+ * The host stops the take (everybody's recorders end with it) or, with `how: "ownRecording"`, only their own recording, so the others are
+ * still recording when the session ends. Then they wait for their uploads and end the session; the other participants see the end and finish
+ * their uploads, and the results list shows every track as received (none pending or failed). The page must accept dialogs (the confirmations).
  */
-export async function stopTakeAndEndSession(host: Page, others: readonly Page[]): Promise<void> {
-  await host.getByTestId("stop-recording").click();
+export async function stopTakeAndEndSession(host: Page, others: readonly Page[], how: "take" | "ownRecording" = "take"): Promise<void> {
+  await host.getByTestId(how === "take" ? "stop-take" : "stop-recording").click();
   await expectUploadsComplete(host);
-  await host.getByTestId("end-session-setup").click();
+  await host.getByTestId("end-session").click();
   await expect(host.getByTestId("finished-done")).toBeVisible({ timeout: 60_000 });
   for (const page of others) {
     await expect(page.getByTestId("session-ended")).toBeVisible({ timeout: 30_000 });

@@ -84,18 +84,21 @@ describe("rate limits over HTTP", () => {
 });
 
 describe("invite and participant tokens have their own lifetimes", () => {
-  it("expires an invite after INVITE_TTL_HOURS (24 by default) while the participant token lives for TOKEN_TTL_HOURS", async () => {
+  it("expires an invite after INVITE_TTL_HOURS (7 days by default) while the participant token lives for TOKEN_TTL_HOURS (3 days)", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       server = await startServer();
       const host = await createSession(server);
-      vi.advanceTimersByTime(23 * 3_600_000);
+      vi.advanceTimersByTime(71 * 3_600_000);
       expect((await joinAs(server, host, "InTime")).status).toBe(201);
-      vi.advanceTimersByTime(2 * 3_600_000); // 25 h
-      expect((await joinAs(server, host, "TooLate")).status).toBe(401);
       expect((await api(server, "GET", route(host.sessionId), { token: host.participantToken })).status).toBe(200); // still valid up to 72 h
-      vi.advanceTimersByTime(48 * 3_600_000); // 73 h
+      vi.advanceTimersByTime(2 * 3_600_000); // 73 h: the participant token is gone, the link sent on day one still works
       expect((await api(server, "GET", route(host.sessionId), { token: host.participantToken })).status).toBe(401);
+      expect((await joinAs(server, host, "DayThree")).status).toBe(201);
+      vi.advanceTimersByTime(94 * 3_600_000); // 167 h
+      expect((await joinAs(server, host, "LastDay")).status).toBe(201);
+      vi.advanceTimersByTime(2 * 3_600_000); // 169 h
+      expect((await joinAs(server, host, "TooLate")).status).toBe(401);
     } finally {
       vi.useRealTimers();
     }

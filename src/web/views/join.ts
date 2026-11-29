@@ -36,7 +36,7 @@ export function joinView(sid: string, inviteToken: string | null, navigate: (pat
         publicApi
           .join(sid, inviteToken, name.value.trim())
           .then((joined) => {
-            saveCredentials(sid, { participantId: joined.participantId, participantToken: joined.participantToken, name: name.value.trim(), host: false });
+            saveCredentials(sid, { participantId: joined.participantId, participantToken: joined.participantToken, name: name.value.trim(), host: false, inviteToken });
             navigate(`/join/${sid}`);
           })
           .catch((cause: unknown) => {

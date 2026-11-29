@@ -8,10 +8,12 @@ import type { RecorderLike } from "../lib/room-env.js";
 import { roomScreen } from "../lib/room-screen.js";
 import { segmentNumber } from "../lib/screen-share.js";
 import { formatBytes, formatDuration, minutesLeft, plannedBytes, PLANNED_HOURS, storageLevel } from "../lib/storage-math.js";
-import { stillUploading, uploadModeLine } from "../lib/upload-view-model.js";
+import { uploadModeLine } from "../lib/upload-view-model.js";
 import { getLang, t } from "../i18n/index.js";
+import { inviteExpiresAtMs, formatInviteExpiry } from "../lib/invite-expiry.js";
 import { callCard } from "./call-view.js";
 import { banner, card, header } from "./layout.js";
+import { lobbyBanner } from "./lobby-banner.js";
 import { callOnlyNotice, membershipCard } from "./membership-view.js";
 import { peoplePanel } from "./people-panel.js";
 import { takeCard } from "./take-bar.js";
@@ -71,8 +73,8 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const hpTestButton = button("hp-test", "btn btn-small", () => void room.runBleedTest());
   const hpSkipButton = button("hp-skip", "btn btn-small btn-ghost", () => room.setHeadphones("skipped"));
   const hpUndoButton = button("hp-undo", "btn btn-small", () => room.setHeadphones("unset"));
-  const startButton = button("start-recording", "btn btn-primary btn-large", () => void room.start());
-  const stopButton = button("stop-recording", "btn btn-danger", () => {
+  // The take's Stop is the host's "Stop take"; this one ends only this person's own recording and the take goes on, so it is quiet.
+  const stopButton = button("stop-recording", "btn btn-ghost", () => {
     if (confirm(t("rec.stopConfirm"))) void room.stopMine("stopped");
   });
   const beepButton = button("host-beep", "btn", () => void room.hostBeep());
@@ -90,7 +92,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const shareNote = h("span", { class: "hint", role: "status", "data-testid": "screen-share-state" });
   const highlightButton = button("mark-highlight", "btn", () => void room.markHighlight());
   const highlightNote = h("p", { class: "hint", role: "status", "data-testid": "highlight-note" });
-  const endButton = button("end-session", "btn btn-ghost", () => endSession());
   const forceButton = button("force-end", "btn btn-small btn-ghost", () => {
     const waiting = (room.results?.participants ?? []).filter((p) => p.tracks.some((track) => track.status === "receiving")).map((p) => p.displayName);
     if (confirm(t("res.forceConfirm", { names: waiting.length > 0 ? waiting.join(", ") : "-" }))) void room.endSession(true);
@@ -101,14 +102,13 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const inviteInput = h("input", { type: "text", readonly: true, "aria-label": t("room.invite.label"), "data-testid": "invite-link" });
   inviteInput.addEventListener("focus", () => inviteInput.select());
   const copiedNote = h("span", { class: "hint", role: "status" });
-  const timerEl = h("span", { class: "timer", "data-testid": "rec-timer" });
+  const inviteUntil = h("p", { class: "hint", "data-testid": "invite-until" });
 
   // ---- containers -----------------------------------------------------------
   const banners = h("div", { class: "banners" });
   const devicesBody = h("div", { class: "stack" });
   const hpBody = h("div", { class: "stack" });
   const storageBody = h("div", { class: "stack" });
-  const startBody = h("div", { class: "stack" });
   const recordingBody = h("div", { class: "stack" });
   const trackList = h("ul", { class: "plain-list" });
   const clapSlot = h("div");
@@ -140,19 +140,17 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     h("section", { class: "step" }, h("h3", {}, t("setup.devices.title")), devicesBody),
     h("section", { class: "step" }, h("h3", {}, t("hp.title")), hpBody),
     h("section", { class: "step" }, h("h3", {}, t("st.title")), storageBody),
-    h("section", { class: "step" }, h("h3", {}, t("consent.title")), consentBlock, startBody),
+    h("section", { class: "step" }, h("h3", {}, t("consent.title")), consentBlock),
   );
   setupCard.classList.add("card-secondary");
   setupCard.dataset.testid = "prepare-card";
-  const setupEndButton = button("end-session-setup", "btn btn-small btn-ghost", () => endSession());
-  setupEndButton.textContent = t("rec.end");
-  setupCard.append(h("div", { class: "row end-row" }, setupEndButton));
   const recordingCard = card(t("rec.title"), recordingBody);
   const finishedCard = card(t("fin.title"), finishedBody);
   const resultsCard = card(t("res.title"), h("p", { class: "hint" }, t("res.body")), resultsList);
   const localCard = card(t("local.title"), localBody, h("p", { class: "hint" }, t("local.note")));
   const inviteCard = card(t("room.invite.title"), inviteBody);
   const people = peoplePanel(room);
+  const lobbyAlert = lobbyBanner(room);
   const take = takeCard(room);
   const membership = membershipCard(room);
   const callOnlyBanner = callOnlyNotice();
@@ -185,7 +183,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   beepButton.title = t("rec.beepHint");
   shareButton.textContent = t("rec.screen.share");
   stopShareButton.textContent = t("rec.screen.stop");
-  endButton.textContent = t("rec.end");
   forceButton.textContent = t("res.force");
   refreshButton.textContent = t("res.refresh");
   copyButton.textContent = t("room.invite.copy");
@@ -224,12 +221,12 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
 
   setChildren(
     recordingBody,
-    h("div", { class: "rec-head" }, h("span", { class: "rec-badge", "data-testid": "rec-badge" }, h("span", { class: "dot-live" }), t("rec.live")), timerEl),
+    h("div", { class: "rec-head" }, h("span", { class: "rec-badge", "data-testid": "rec-badge" }, h("span", { class: "dot-live" }), t("rec.live"))),
     clapSlot,
     liveStorageSlot,
     trackList,
     h("p", { class: "hint" }, t("rec.keepOpen")),
-    h("div", { class: "row" }, highlightButton, stopButton, beepButton, endButton),
+    h("div", { class: "row" }, highlightButton, beepButton, stopButton),
     highlightNote,
     recordingShareSlot,
   );
@@ -237,16 +234,10 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     inviteBody,
     h("p", { class: "hint" }, t("room.invite.hint", { max: MAX_PARTICIPANTS })),
     inviteInput,
+    inviteUntil,
     copyButton,
     copiedNote,
   );
-
-  /** "End session": the host's final action, with a hint about uploads that are still running. */
-  function endSession(): void {
-    const uploading = stillUploading(room.uploads, room.unfinishedRecordings.length > 0, room.creds.name);
-    const hint = uploading.length > 0 ? `\n\n${t("end.uploading", { names: uploading.join(", ") })}` : "";
-    if (confirm(t("rec.endConfirm") + hint)) void room.endSession();
-  }
 
   // ---- update helpers -------------------------------------------------------
   function updateDevices(): void {
@@ -318,13 +309,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     );
   }
 
-  function updateStart(): void {
-    const missing = room.missingToStart;
-    startButton.disabled = missing.length > 0 || room.starting;
-    startButton.textContent = room.starting ? t("start.starting") : t("start.button");
-    setChildren(startBody, startButton, missing.length > 0 ? h("p", { class: "hint", "data-testid": "start-missing" }, t("start.missing", { list: missing.join(", ") })) : null);
-  }
-
   function trackRow(recording: LocalRecording, live: boolean): HTMLElement {
     const status = room.uploader.statusOf(recording);
     const uploaded = recording.meta.complete ? recording.totalBytes : status.uploaded;
@@ -346,9 +330,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
 
   function updateRecording(): void {
     const live = new Set(room.recorders.filter((r) => r.active).map((r) => r.recording));
-    timerEl.textContent = t("rec.elapsed", { time: formatDuration((clientNowMs() - (room.startedAtMs ?? clientNowMs())) / 1000) });
     beepButton.hidden = !room.isHost;
-    endButton.hidden = !room.isHost;
     const lastHighlight = room.highlights[room.highlights.length - 1];
     highlightNote.textContent = lastHighlight === undefined ? t("rec.highlightHint") : t("rec.highlightLast", { time: formatDuration(lastHighlight), count: room.highlights.length });
     setChildren(
@@ -374,9 +356,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
         ? banner("info", t("fin.nothing"), "finished-nothing")
         : banner(allDone ? "ok" : "info", allDone ? t("fin.done") : t("fin.uploading"), allDone ? "finished-done" : "finished-uploading"),
       mine.length > 0 ? h("ul", { class: "plain-list" }, ...mine.map((rec) => trackRow(rec, false))) : null,
-      room.isHost && !room.ended ? endButton : null,
     );
-    endButton.hidden = false;
   }
 
   function updateResults(): void {
@@ -464,12 +444,16 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     inviteCard.hidden = !room.isHost || !token;
     if (inviteCard.hidden) return;
     inviteInput.value = `${location.origin}/join/${room.sid}#${token}`;
+    const until = inviteExpiresAtMs(token);
+    inviteUntil.hidden = until === null;
+    if (until !== null) inviteUntil.textContent = t("room.invite.until", { when: formatInviteExpiry(until, getLang()) });
     copyButton.onclick = () => void navigator.clipboard.writeText(inviteInput.value).then(() => (copiedNote.textContent = t("room.invite.copied")));
   }
 
   function updateShare(): void {
     const slot = room.call !== null ? call.shareSlot : recordingShareSlot;
     if (shareRow.parentElement !== slot) slot.append(shareRow);
+    shareRow.hidden = !room.canShareScreen; // a phone has no screen to share: no button that cannot work
     const controls = room.screenControls;
     shareButton.disabled = !controls.share;
     stopShareButton.disabled = !controls.stop;
@@ -523,7 +507,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     callOnlyBanner.hidden = screen !== "callOnly";
     notes.hidden = !conversation;
     setupCard.hidden = !(conversation && room.phase === "setup");
-    setupEndButton.hidden = !room.isHost || room.ended;
     recordingCard.hidden = !(conversation && room.phase === "recording");
     finishedCard.hidden = !(conversation && room.phase === "finished");
     resultsCard.hidden = !(inRoom && room.isHost && room.ended);
@@ -534,7 +517,9 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     // Local copies stay reachable (download, delete) even when the token expired, the participant was removed or left.
     localCard.hidden = !(room.mode === "recorded" && room.lock === "held" && screen !== "lobby" && screen !== "loading");
     inviteCard.hidden = true;
-    take.el.hidden = !conversation;
+    // The host on a device that is not recorded still runs the takes and ends the session.
+    take.el.hidden = !(conversation || (screen === "callOnly" && room.isHost));
+    lobbyAlert.el.hidden = !(inRoom && room.isHost);
 
     if (outside) membership.update();
     if (!inRoom) {
@@ -544,9 +529,10 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
 
     updateShare();
     if (!call.el.hidden) call.update();
+    if (!take.el.hidden) take.update();
+    if (!lobbyAlert.el.hidden) lobbyAlert.update();
     if (conversation) {
       updateNotes();
-      take.update();
       if (room.phase === "setup") {
         updatePrepare();
       } else if (room.phase === "recording") {
@@ -559,6 +545,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     if (!people.el.hidden) people.update();
     updateLocal();
     updateInvite();
+    document.title = lobbyAlert.title(`${t("room.session", { id: room.sid.slice(0, 8) })} · ${t("brand.name")}`);
   }
 
   function updatePrepare(): void {
@@ -568,7 +555,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     updateDevices();
     updateHeadphones();
     updateStorage();
-    updateStart();
   }
 
   let meterAriaAt = 0;
@@ -592,6 +578,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
       { class: "page room" },
       heading,
       banners,
+      lobbyAlert.el,
       // The notes (microphone, echo, upload) sit below the conversation and the take bar: when one appears, nothing above it moves.
       h("div", { class: "room-grid" }, h("div", { class: "main-col" }, callOnlyBanner, call.el, take.el, notes, setupCard, recordingCard, finishedCard, resultsCard, membership.el), h("div", { class: "side-col" }, inviteCard, people.el, localCard)),
     ),
