@@ -12,6 +12,12 @@
 #   wss      additive 443 server block for ${RTC_HOST} -> 127.0.0.1:7880; nginx -t, reload
 # Every step is idempotent (unchanged files are left alone, nothing restarts without a change). nginx steps never reload a config that
 # fails `nginx -t`: the files of that step are put back first, so a failed step leaves nginx as it was.
+#
+# Existing stream split mode (SPLIT_MODE=yes below): the host already has wss, the certificate (with its own deploy hook) and the 443 stream
+# split, so nginx and letsencrypt are never touched and acme, certs and wss are refused. The steps are:
+#   livekit  as above, but it needs the certificate pair the host's hook keeps (stops if missing), installs no hook, and its health check
+#            also needs a TLS handshake on 127.0.0.1:5349 (the upstream of the stream split)
+#   check    read-only, no --run needed: certificate pair, service, 127.0.0.1:7880 and the TLS handshake on 127.0.0.1:5349
 set -euo pipefail
 shopt -u patsub_replacement 2> /dev/null || true
 
@@ -29,15 +35,30 @@ LIVEKIT_USER="${LIVEKIT_USER}"
 LIVEKIT_CONF_DIR="${LIVEKIT_CONF_DIR}"
 LIVEKIT_CONFIG="${LIVEKIT_CONFIG}"
 SYSTEMD_DIR="${SYSTEMD_DIR}"
+SPLIT_MODE="${SPLIT_MODE}"
+TURN_CERT_FILE="${TURN_CERT_FILE}"
+TURN_KEY_FILE="${TURN_KEY_FILE}"
 
 run=0
 steps=()
-usage() { sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 for arg in "$@"; do
   case "$arg" in
     --run) run=1 ;;
     -h | --help) usage; exit 0 ;;
-    acme | certs | livekit | wss) steps+=("$arg") ;;
+    acme | certs | wss)
+      if [ "$SPLIT_MODE" = yes ]; then
+        echo "root-steps.sh: step $arg is refused: this host already has an nginx stream split on 443 (existing stream split mode), with wss for $RTC_HOST," >&2
+        echo "  its certificate and the renewal hook done by the host; this plan must not touch nginx or letsencrypt. The steps here: livekit, check." >&2
+        exit 2
+      fi
+      steps+=("$arg")
+      ;;
+    livekit) steps+=("$arg") ;;
+    check)
+      [ "$SPLIT_MODE" = yes ] || { echo "root-steps.sh: step check exists only in the existing stream split mode" >&2; exit 2; }
+      steps+=("$arg")
+      ;;
     *) echo "root-steps.sh: unknown argument: $arg" >&2; usage >&2; exit 2 ;;
   esac
 done
@@ -114,15 +135,29 @@ step_certs() {
   say "renewal is certbot.timer's job (systemctl list-timers certbot.timer); the hooks above reload nginx / restart LiveKit on renewal"
 }
 
+# A TLS handshake with LiveKit's TURN/TLS listener on loopback: what the host's nginx stream split does for every non-HTTP client of 443.
+turn_tls_ok() {
+  local out
+  command -v openssl > /dev/null 2>&1 || return 1
+  out="$(timeout 5 openssl s_client -connect 127.0.0.1:5349 -servername "$RTC_HOST" < /dev/null 2>&1 || true)"
+  grep -q 'BEGIN CERTIFICATE' <<< "$out"
+}
+
 step_livekit() {
   need systemctl "systemd"
   if [ "$run" = 1 ]; then
     systemctl cat "$LIVEKIT_UNIT" > /dev/null 2>&1 || die "unit $LIVEKIT_UNIT does not exist: this topology keeps the existing native livekit.service"
-    [ -f "$LETSENCRYPT_LIVE_DIR/$TURN_HOST/fullchain.pem" ] || die "no certificate for $TURN_HOST yet: run step certs first (LiveKit would not start without cert_file)"
+    if [ "$SPLIT_MODE" = yes ]; then
+      [ -f "$TURN_CERT_FILE" ] && [ -f "$TURN_KEY_FILE" ] || die "no certificate pair at $TURN_CERT_FILE / $TURN_KEY_FILE: the host's own deploy hook writes it (ls $LETSENCRYPT_HOOK_DIR); LiveKit would not start without cert_file"
+    else
+      [ -f "$LETSENCRYPT_LIVE_DIR/$TURN_HOST/fullchain.pem" ] || die "no certificate for $TURN_HOST yet: run step certs first (LiveKit would not start without cert_file)"
+    fi
+  elif [ "$SPLIT_MODE" = yes ]; then
+    say "needs: $TURN_CERT_FILE and $TURN_KEY_FILE (written by the host's own deploy hook); --run stops if either is missing"
   fi
   local lk_group
   lk_group="$(id -gn "$LIVEKIT_USER" 2> /dev/null || echo "$LIVEKIT_USER")"
-  act env RENEWED_LINEAGE="$LETSENCRYPT_LIVE_DIR/$TURN_HOST" bash "$here/deploy-hook-turn.sh"
+  if [ "$SPLIT_MODE" != yes ]; then act env RENEWED_LINEAGE="$LETSENCRYPT_LIVE_DIR/$TURN_HOST" bash "$here/deploy-hook-turn.sh"; fi
   if [ ! -e "$LIVEKIT_CONFIG.pre-syncrecord" ] && [ -f "$LIVEKIT_CONFIG" ] && ! cmp -s "$here/livekit.yaml" "$LIVEKIT_CONFIG"; then
     act cp -p "$LIVEKIT_CONFIG" "$LIVEKIT_CONFIG.pre-syncrecord"
   fi
@@ -131,7 +166,11 @@ step_livekit() {
   put "$here/livekit-syncrecord.conf" "$SYSTEMD_DIR/$LIVEKIT_UNIT.service.d/50-syncrecord.conf" 0644 root root
   if [ "$run" = 0 ]; then
     say "+ systemctl daemon-reload && systemctl restart $LIVEKIT_UNIT   (only when a file above changed; active calls drop for a few seconds)"
-    say "+ health: curl http://127.0.0.1:7880/ must answer OK within 30 s, else the files above are put back and LiveKit is restarted again"
+    if [ "$SPLIT_MODE" = yes ]; then
+      say "+ health: curl http://127.0.0.1:7880/ must answer OK and 127.0.0.1:5349 must complete a TLS handshake within 30 s, else the files above are put back and LiveKit is restarted again"
+    else
+      say "+ health: curl http://127.0.0.1:7880/ must answer OK within 30 s, else the files above are put back and LiveKit is restarted again"
+    fi
     return 0
   fi
   [ "$changed" = 1 ] || { say "nothing changed: $LIVEKIT_UNIT not restarted"; return 0; }
@@ -139,16 +178,26 @@ step_livekit() {
   systemctl restart "$LIVEKIT_UNIT"
   local healthy=0 _
   for _ in $(seq 1 15); do
-    if systemctl is-active --quiet "$LIVEKIT_UNIT" && [ "$(curl -fsS --max-time 2 http://127.0.0.1:7880/ 2> /dev/null || true)" = "OK" ]; then healthy=1; break; fi
+    if systemctl is-active --quiet "$LIVEKIT_UNIT" && [ "$(curl -fsS --max-time 2 http://127.0.0.1:7880/ 2> /dev/null || true)" = "OK" ] && { [ "$SPLIT_MODE" != yes ] || turn_tls_ok; }; then healthy=1; break; fi
     sleep 2
   done
   if [ "$healthy" = 0 ]; then
     rollback
     systemctl daemon-reload
     systemctl restart "$LIVEKIT_UNIT" || true
-    die "$LIVEKIT_UNIT did not become healthy with the new config (journalctl -u $LIVEKIT_UNIT); the previous files were put back and it was restarted"
+    die "$LIVEKIT_UNIT did not become healthy with the new config (journalctl -u $LIVEKIT_UNIT)$([ "$SPLIT_MODE" != yes ] || echo '; in the stream split mode this includes a TLS handshake on 127.0.0.1:5349'); the previous files were put back and it was restarted"
   fi
   say "$LIVEKIT_UNIT answers OK on 127.0.0.1:7880"
+  if [ "$SPLIT_MODE" = yes ]; then say "127.0.0.1:5349 completes a TLS handshake (TURN/TLS, the upstream of the 443 stream split)"; fi
+}
+
+step_check() { # read-only: the facts the livekit step waits for, readable any time (reading /etc/livekit needs root)
+  local bad=0
+  if [ -f "$TURN_CERT_FILE" ] && [ -f "$TURN_KEY_FILE" ]; then say "ok:   certificate pair $TURN_CERT_FILE / $TURN_KEY_FILE exists"; else say "FAIL: certificate pair $TURN_CERT_FILE / $TURN_KEY_FILE is missing or not readable (root needed)"; bad=1; fi
+  if systemctl is-active --quiet "$LIVEKIT_UNIT"; then say "ok:   $LIVEKIT_UNIT is active"; else say "FAIL: $LIVEKIT_UNIT is not active"; bad=1; fi
+  if [ "$(curl -fsS --max-time 2 http://127.0.0.1:7880/ 2> /dev/null || true)" = "OK" ]; then say "ok:   127.0.0.1:7880 answers OK (signalling, behind nginx)"; else say "FAIL: 127.0.0.1:7880 does not answer OK"; bad=1; fi
+  if turn_tls_ok; then say "ok:   127.0.0.1:5349 completes a TLS handshake (TURN/TLS, the upstream of the 443 stream split)"; else say "FAIL: no TLS handshake on 127.0.0.1:5349 (is turn.tls_port 5349 and reachable on loopback? openssl installed?)"; bad=1; fi
+  [ "$bad" = 0 ] || die "check failed"
 }
 
 step_wss() {
@@ -161,7 +210,9 @@ step_wss() {
 }
 
 for step in "${steps[@]}"; do
-  printf '\n== step %s%s\n' "$step" "$([ "$run" = 1 ] || echo ' (print only: nothing is changed; add --run)')"
+  header=""
+  if [ "$run" = 0 ] && [ "$step" != check ]; then header=' (print only: nothing is changed; add --run)'; fi
+  printf '\n== step %s%s\n' "$step" "$header"
   changed=0
   undo=()
   "step_$step"

@@ -462,7 +462,8 @@ The interface is available in English and Polish.
   resource limits for the existing service, an additive nginx block for `wss://`, certbot, an install script that is a dry
   run by default, firewall card, co-hosting limits and a real-network proof script) is prepared in
   [`deploy/livekit/`](deploy/livekit) and described in [docs/livekit-server.md](docs/livekit-server.md); nothing in it is applied
-  by itself.
+  by itself. A host that already splits 443 with an nginx `stream` (ssl_preread) is detected (`EXISTING_STREAM_SPLIT`, default `auto`)
+  and planned with one root step, no DNS, ACME or nginx change.
 - **Headphones and echo.** The recorded microphone is always raw. Without confirmed headphones the call sends a separate
   capture of the same device with echo cancellation, noise suppression and auto gain on, so the remote voices do not
   re-enter the call. Only when the browser applied that processing to the recorded track too (it can share it between two

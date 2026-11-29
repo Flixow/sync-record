@@ -123,6 +123,7 @@ EOF
 shim "$shims" openssl << 'EOF'
 case "$1" in
   rand) n="$3"; for _ in $(seq 1 "$n"); do printf 'ab'; done ;;
+  s_client) echo "openssl $*" >> "$FAKE_LOG/openssl.log"; [ "${FAKE_TLS_5349:-up}" = up ] && echo '-----BEGIN CERTIFICATE-----'; exit 0 ;;
 esac
 EOF
 shim "$work/bin" livekit-server << 'EOF'
@@ -156,7 +157,7 @@ scenario() { # name -> sets the world: the existing OVH host in a sandbox
   export FAKE_STATE="$s/state" FAKE_LOG="$work/logs/$1" INSTALL="$s/install" FIXTURES="$fixtures"
   export NGINX_DIR="$s/nginx" LIVEKIT_CONF_DIR="$s/etc/livekit" SYSTEMD_DIR="$s/etc/systemd" ACME_WEBROOT="$s/www"
   export LETSENCRYPT_LIVE_DIR="$s/le/live" LETSENCRYPT_HOOK_DIR="$s/le/hooks" LIVEKIT_MEMINFO="$s/meminfo" LIVEKIT_BIN="$work/bin/livekit-server"
-  unset FAKE_UID FAKE_DF_KIB FAKE_NTP FAKE_LK_STATE FAKE_NGINX_STATE FAKE_NGINX_T_RC FAKE_NO_UNIT FAKE_LK_VERSION FAKE_CURL_BODY
+  unset FAKE_UID FAKE_DF_KIB FAKE_NTP FAKE_LK_STATE FAKE_NGINX_STATE FAKE_NGINX_T_RC FAKE_NO_UNIT FAKE_LK_VERSION FAKE_CURL_BODY FAKE_TLS_5349
   # the unit of the existing service, with its config path inside the sandbox
   sed "s|/etc/livekit|$LIVEKIT_CONF_DIR|g" "$fixtures/livekit.service" > "$s/unit"
   export FAKE_UNIT="$s/unit"
@@ -486,7 +487,7 @@ assert_has "everything else goes to the http sites behind it" "$st" "default    
 assert_has "the real client address is passed on" "$st" "proxy_protocol on;"
 assert_has "the plan says the split is not part of root-steps.sh" "$out" "NOT part of root-steps.sh"
 assert_has "the plan names the target of the manual file" "$out" "modules-enabled/60-syncrecord-turn443.conf (MANUAL"
-expect_not "root-steps.sh does not install the stream file" grep -q 'stream' "$INSTALL/bundle/root-steps.sh"
+expect_not "root-steps.sh does not install the stream file" grep -q 'turn443' "$INSTALL/bundle/root-steps.sh"
 printf 'LISTEN 0 511 127.0.0.1:8444 0.0.0.0:*\n' > "$FAKE_STATE/ss-t"
 run_install
 assert_has "the split fails when 8444 is taken" "$out" "port 8444/tcp (nginx http sites behind the stream split) is already bound"
@@ -702,6 +703,277 @@ else
 fi
 expect_not "no Caddy file or reference is left in deploy/livekit (the preflight may look for a running caddy)" grep -rliE 'caddy' "$lk" --exclude=run.sh --exclude=preflight-readonly.sh
 
+# ------------------------------------------------------------------------------------- existing stream split mode (OVH host)
+echo
+echo "existing stream split mode (fixture: the real nginx / certbot / unit files of the OVH host, capture Z-8213)"
+split_scenario() { # name: the sandbox holds the real files of the OVH host (fixtures/existing-split)
+  local x="$fixtures/existing-split"
+  scenario "$1"
+  rm -r "$s/nginx"
+  mkdir -p "$s/nginx/conf.d" "$s/nginx/modules-enabled" "$s/nginx/sites-enabled" "$s/le/renewal" "$s/le/hooks"
+  cp "$x/nginx.conf" "$s/nginx/nginx.conf"
+  cp "$x"/modules-enabled/* "$s/nginx/modules-enabled/"
+  cp "$x"/sites-enabled/* "$s/nginx/sites-enabled/"
+  cp "$x"/letsencrypt/renewal/* "$s/le/renewal/"
+  sed "s|/etc/livekit|$LIVEKIT_CONF_DIR|g" "$x/letsencrypt/renewal-hooks/deploy/livekit.sh" > "$s/le/hooks/livekit.sh"
+  chmod 755 "$s/le/hooks/livekit.sh"
+  sed "s|/etc/livekit|$LIVEKIT_CONF_DIR|g" "$x/livekit.service" > "$s/unit"
+}
+configure_split() { # all Daniel supplies in this mode: the key pair. ACME email and turn DNS stay as they are (placeholder / no record)
+  install -m 600 "$lk/.env.example" "$INSTALL/.env"
+  set_env LIVEKIT_API_KEY srk0123456789abcdef
+  set_env LIVEKIT_API_SECRET 0123456789abcdef0123456789abcdef
+  printf 'rtc.syncgrowth.pl 141.94.31.211\n' > "$FAKE_STATE/dns"
+}
+turn_section() { grep -v '^ *#' "$1" | sed -n '/^turn:/,/^[a-z]/p'; }
+
+split_scenario splitdry
+configure_split
+before="$(tree_hash "$s")"
+run_install
+assert_rc "split mode: the dry run passes with the ACME placeholder and no turn DNS record" "$rc" 0
+assert_has "split mode is auto-detected from modules-enabled" "$out" "existing stream split mode ($s/nginx/modules-enabled/60-rtc-stream.conf: listen 141.94.31.211:443 (ssl_preread on))"
+assert_has "the stream split is reported in the nginx section" "$out" "the host's stream split: $s/nginx/modules-enabled/60-rtc-stream.conf: listen 141.94.31.211:443 (ssl_preread on)"
+assert_has "the plan says it adds nothing to nginx" "$out" "this plan adds nothing to nginx"
+assert_has "the 5349 upstream of the split is verified" "$out" "the stream has an upstream to 127.0.0.1:5349"
+assert_has "the existing wss of nginx is verified" "$out" "nginx already serves rtc.syncgrowth.pl and proxies it to 127.0.0.1:7880"
+assert_has "the existing certbot lineage is kept" "$out" "the existing certbot lineage of rtc.syncgrowth.pl is $s/le/renewal/rtc.syncgrowth.pl.conf"
+assert_has "the existing deploy hook is recognised by the cert path" "$out" "$s/le/hooks/livekit.sh"
+assert_has "the ACME email is not needed" "$out" "TURN_HOST, ACME_EMAIL and ACME_CA are not used in this mode"
+assert_has "5349 is checked on loopback as the upstream" "$out" "port 5349/tcp held on"
+assert_lacks "no turn DNS card in this mode" "$out" "DNS: turn.rtc.syncgrowth.pl"
+assert_lacks "no ACME placeholder failure in this mode" "$out" "ACME_EMAIL is still a placeholder"
+assert_has "rtc DNS is still checked" "$out" "DNS: rtc.syncgrowth.pl -> 141.94.31.211"
+assert_has "the only root step is livekit" "$out" "root-steps.sh --run livekit"
+assert_lacks "no acme step" "$out" "root-steps.sh --run acme"
+assert_lacks "no certs step" "$out" "root-steps.sh --run certs"
+assert_lacks "no wss step" "$out" "root-steps.sh --run wss"
+assert_has "the read-only check is part of the plan" "$out" "root-steps.sh check"
+assert_has "the firewall card names the needed ports and 5349 as internal" "$out" "5349/tcp is only the internal upstream"
+assert_lacks "the firewall card does not ask to open 5349" "$out" "7882/udp, 3478/udp, 5349/tcp"
+assert_has "0 failed checks" "$out" "0 failed check(s)"
+expect "the dry run wrote nothing" [ "$before" = "$(tree_hash "$s")" ]
+
+split_scenario splitapply
+configure_split
+nginx_before="$(tree_hash "$NGINX_DIR")"
+le_before="$(tree_hash "$s/le")"
+run_install --apply
+assert_rc "split mode: --apply succeeds" "$rc" 0
+b="$INSTALL/bundle"
+expect "the bundle holds only the LiveKit files (no nginx snippet, no deploy hook)" [ "$(cd "$b" && LC_ALL=C ls | tr '\n' ' ')" = "livekit-syncrecord.conf livekit.env livekit.yaml root-steps.sh " ]
+y="$b/livekit.yaml"
+[ -z "${LIVEKIT_TEST_KEEP:-}" ] || { mkdir -p "$LIVEKIT_TEST_KEEP"; cp "$y" "$LIVEKIT_TEST_KEEP/livekit.yaml"; cp "$b/root-steps.sh" "$LIVEKIT_TEST_KEEP/root-steps.sh"; printf '%s\n' "$out" > "$LIVEKIT_TEST_KEEP/install.out"; }
+assert_has "the TURN domain is the RTC host (the certificate nginx already serves)" "$(turn_section "$y")" "domain: rtc.syncgrowth.pl"
+assert_has "TURN/TLS stays on 5349" "$(turn_section "$y")" "tls_port: 5349"
+assert_has "TURN/UDP stays on 3478" "$(turn_section "$y")" "udp_port: 3478"
+assert_has "TURN reads the cert file the host's deploy hook writes" "$(turn_section "$y")" "cert_file: $LIVEKIT_CONF_DIR/tls/fullchain.pem"
+assert_has "TURN reads the key file the host's deploy hook writes" "$(turn_section "$y")" "key_file: $LIVEKIT_CONF_DIR/tls/privkey.pem"
+assert_lacks "TURN has no bind restriction: 127.0.0.1:5349 stays reachable for the stream" "$(turn_section "$y")" "bind_addresses"
+assert_lacks "no PROXY protocol towards the host's stream (it sends none)" "$(cat "$y")" "proxy_protocol"
+assert_has "signalling stays on loopback 7880" "$(cat "$y")" "port: 7880"
+assert_has "signalling is bound to 127.0.0.1 only" "$(sed -n '/^bind_addresses:/,/^[a-z]/p' "$y")" "- 127.0.0.1"
+assert_has "media TCP is unchanged" "$(cat "$y")" "tcp_port: 7881"
+assert_has "media UDP is unchanged" "$(cat "$y")" "udp_port: 7882"
+assert_has "the public address is still the only ICE address" "$(cat "$y")" "141.94.31.211/32"
+assert_lacks "no secret in the rendered yaml" "$(cat "$y")" "0123456789abcdef0123456789abcdef"
+assert_lacks "no unreplaced placeholder" "$(cat "$y")" '${'
+assert_has "the drop-in keeps the collector safe: CPU quota" "$(cat "$b/livekit-syncrecord.conf")" "CPUQuota=200%"
+assert_has "the drop-in: memory cap" "$(cat "$b/livekit-syncrecord.conf")" "MemoryMax=1G"
+assert_has "the drop-in: no swap" "$(cat "$b/livekit-syncrecord.conf")" "MemorySwapMax=0"
+assert_has "the script knows it is in split mode" "$(cat "$b/root-steps.sh")" 'SPLIT_MODE="yes"'
+assert_lacks "the script does not carry the ACME email" "$(cat "$b/root-steps.sh")" "example.invalid"
+expect "applying the plan touched nothing in nginx" [ "$nginx_before" = "$(tree_hash "$NGINX_DIR")" ]
+expect "applying the plan touched nothing in letsencrypt" [ "$le_before" = "$(tree_hash "$s/le")" ]
+
+# root-steps.sh in split mode (pretend root)
+mkdir -p "$LIVEKIT_CONF_DIR"
+printf 'port: 7880\n# the host config nobody could read\n' > "$LIVEKIT_CONF_DIR/livekit.yaml"
+hook_before="$(tree_hash "$s/le/hooks")"
+tree_before="$(tree_hash "$s")"
+for st in acme certs wss; do
+  run_root --run "$st"
+  assert_rc "split mode: root-steps.sh --run $st is refused" "$rc" 2
+  assert_has "the refusal names the stream split ($st)" "$out" "step $st is refused: this host already has an nginx stream split on 443"
+done
+expect "refused steps changed nothing" [ "$tree_before" = "$(tree_hash "$s")" ]
+expect "refused steps ran no certbot" [ ! -s "$FAKE_LOG/certbot.log" ]
+expect "refused steps ran no systemctl" [ ! -s "$FAKE_LOG/systemctl.log" ]
+run_root --run livekit
+assert_rc "split mode: livekit stops without the host's certificate pair" "$rc" 1
+assert_has "it names the missing pair" "$out" "$LIVEKIT_CONF_DIR/tls/fullchain.pem"
+expect "the missing pair left the config alone" [ "$(cat "$LIVEKIT_CONF_DIR/livekit.yaml")" = "$(printf 'port: 7880\n# the host config nobody could read')" ]
+expect "nothing was restarted without a certificate" [ ! -s "$FAKE_LOG/systemctl.log" ]
+mkdir -p "$LIVEKIT_CONF_DIR/tls"
+printf 'CERT rtc\n' > "$LIVEKIT_CONF_DIR/tls/fullchain.pem"
+printf 'KEY rtc\n' > "$LIVEKIT_CONF_DIR/tls/privkey.pem"
+tree_before="$(tree_hash "$s")"
+out="$(PATH="$shims:$real" bash "$b/root-steps.sh" livekit 2>&1)"
+assert_lacks "print mode mentions no nginx" "$out" "nginx"
+assert_lacks "print mode mentions no certbot" "$out" "certbot"
+expect "print mode changed nothing" [ "$tree_before" = "$(tree_hash "$s")" ]
+run_root --run livekit
+assert_rc "split mode: the livekit step runs" "$rc" 0
+assert_has "it checks the TLS handshake on 127.0.0.1:5349" "$out" "127.0.0.1:5349"
+expect "the new yaml is installed" grep -q 'domain: rtc.syncgrowth.pl' "$LIVEKIT_CONF_DIR/livekit.yaml"
+expect "the old config is kept once" grep -q 'host config nobody could read' "$LIVEKIT_CONF_DIR/livekit.yaml.pre-syncrecord"
+expect "the key file is installed" [ -s "$LIVEKIT_CONF_DIR/livekit.env" ]
+expect "the limits drop-in is installed" grep -q 'MemoryMax=1G' "$SYSTEMD_DIR/livekit.service.d/50-syncrecord.conf"
+expect "LiveKit was restarted exactly once" [ "$(count "$FAKE_LOG/systemctl.log" 'restart livekit')" = 1 ]
+expect "nginx was never reloaded" [ "$(count "$FAKE_LOG/systemctl.log" 'reload nginx')" = 0 ]
+expect "no certbot ran" [ ! -e "$FAKE_LOG/certbot.log" ]
+expect "no nginx -t ran (nothing of nginx is changed)" [ ! -e "$FAKE_LOG/nginx.log" ]
+expect "the host's deploy hook is untouched and no hook was added" [ "$hook_before" = "$(tree_hash "$s/le/hooks")" ]
+expect "nginx is untouched" [ "$nginx_before" = "$(tree_hash "$NGINX_DIR")" ]
+expect "the letsencrypt tree is untouched" [ "$le_before" = "$(tree_hash "$s/le")" ]
+expect "the certificate pair is untouched" [ "$(cat "$LIVEKIT_CONF_DIR/tls/fullchain.pem")" = "CERT rtc" ]
+after="$(tree_hash "$s")"
+run_root --run livekit
+assert_rc "second run succeeds" "$rc" 0
+expect "second run changes no file" [ "$after" = "$(tree_hash "$s")" ]
+expect "second run restarts nothing" [ "$(count "$FAKE_LOG/systemctl.log" 'restart livekit')" = 1 ]
+run_root check
+assert_rc "split mode: check passes on a healthy service" "$rc" 0
+assert_has "check says the handshake works" "$out" "TLS handshake"
+expect "check changed nothing" [ "$after" = "$(tree_hash "$s")" ]
+FAKE_TLS_5349=down run_root check
+assert_rc "split mode: check fails when 5349 does not answer" "$rc" 1
+assert_has "check names the failing upstream" "$out" "127.0.0.1:5349"
+
+split_scenario splitbad
+configure_split
+run_install --apply
+mkdir -p "$LIVEKIT_CONF_DIR/tls"
+printf 'CERT rtc\n' > "$LIVEKIT_CONF_DIR/tls/fullchain.pem"
+printf 'KEY rtc\n' > "$LIVEKIT_CONF_DIR/tls/privkey.pem"
+printf 'port: 7880\n# the host config nobody could read\n' > "$LIVEKIT_CONF_DIR/livekit.yaml"
+FAKE_TLS_5349=down run_root --run livekit
+assert_rc "split mode: a dead 5349 handshake rolls the step back" "$rc" 1
+expect "the previous config is restored" [ "$(cat "$LIVEKIT_CONF_DIR/livekit.yaml")" = "$(printf 'port: 7880\n# the host config nobody could read')" ]
+expect "the new drop-in was removed again" [ ! -e "$SYSTEMD_DIR/livekit.service.d/50-syncrecord.conf" ]
+expect "LiveKit was restarted twice: with the new files, then with the old" [ "$(count "$FAKE_LOG/systemctl.log" 'restart livekit')" = 2 ]
+
+split_scenario splitbadhttp
+configure_split
+run_install --apply
+mkdir -p "$LIVEKIT_CONF_DIR/tls"
+printf 'CERT rtc\n' > "$LIVEKIT_CONF_DIR/tls/fullchain.pem"
+printf 'KEY rtc\n' > "$LIVEKIT_CONF_DIR/tls/privkey.pem"
+printf 'port: 7880\n' > "$LIVEKIT_CONF_DIR/livekit.yaml"
+FAKE_CURL_BODY=down run_root --run livekit
+assert_rc "split mode: a signalling endpoint that does not say OK rolls the step back" "$rc" 1
+expect "the previous config is restored after the signalling failure" [ "$(cat "$LIVEKIT_CONF_DIR/livekit.yaml")" = "port: 7880" ]
+
+scenario nsplitcheck
+configure
+run_install --apply
+run_root check
+assert_rc "the default mode has no check step" "$rc" 2
+assert_has "check says it belongs to the stream split mode" "$out" "existing stream split mode"
+
+# overrides, negative controls and scanner edge cases
+split_scenario splitno
+configure
+set_env EXISTING_STREAM_SPLIT no
+run_install
+assert_rc "NEGATIVE CONTROL: EXISTING_STREAM_SPLIT=no on the OVH host is refused" "$rc" 1
+assert_has "the old plan is caught as a CONFLICT with the stream listener" "$out" "CONFLICT: this plan would add nginx-wss.conf with 'listen 141.94.31.211:443' (an http listener)"
+assert_has "the conflict names the existing stream listener" "$out" "nginx already has a stream listener on that address ($s/nginx/modules-enabled/60-rtc-stream.conf: listen 141.94.31.211:443 (ssl_preread on))"
+assert_has "it is the only failed check" "$out" "1 failed check(s)"
+set_env TURN_ON_443 yes
+run_install
+assert_has "the optional 443 stream is a second stream listener conflict" "$out" "(a second stream listener)"
+assert_has "both conflicts fail the plan" "$out" "2 failed check(s)"
+
+split_scenario splitenv
+configure
+EXISTING_STREAM_SPLIT=no run_install
+assert_has "the environment overrides the setting file too" "$out" "CONFLICT"
+
+split_scenario splitturn443
+configure_split
+set_env TURN_ON_443 yes
+run_install
+assert_rc "TURN_ON_443=yes is refused in split mode" "$rc" 1
+assert_has "the refusal says the host already has the stream listener" "$out" "TURN_ON_443=yes would add a second stream listener on 141.94.31.211:443"
+
+split_scenario splitnopreread
+configure
+sed -i '/ssl_preread on;/d' "$s/nginx/modules-enabled/60-rtc-stream.conf"
+run_install
+assert_has "a stream on 443 without ssl_preread is no split" "$out" "nginx has a stream listener on 443"
+assert_lacks "and it does not switch the mode" "$out" "EXISTING_STREAM_SPLIT=auto: existing stream split mode"
+assert_has "and the old plan collides with it" "$out" "CONFLICT"
+
+split_scenario splitcommented
+configure
+sed -i 's/^/#/' "$s/nginx/modules-enabled/60-rtc-stream.conf"
+run_install
+assert_lacks "a commented-out stream is not a split" "$out" "EXISTING_STREAM_SPLIT=auto: existing stream split mode"
+assert_lacks "and not a conflict" "$out" "CONFLICT"
+assert_rc "and the primary plan is unchanged" "$rc" 0
+
+split_scenario splitotherport
+configure
+sed -i 's/141.94.31.211:443/127.0.0.1:9443/' "$s/nginx/modules-enabled/60-rtc-stream.conf"
+run_install
+assert_lacks "a stream on another address is not the 443 split" "$out" "EXISTING_STREAM_SPLIT=auto: existing stream split mode"
+assert_lacks "and no conflict" "$out" "CONFLICT"
+
+split_scenario splitwild
+configure_split
+sed -i 's/141.94.31.211:443/443/' "$s/nginx/modules-enabled/60-rtc-stream.conf"
+run_install
+assert_has "a wildcard stream listen on 443 is the split too" "$out" "existing stream split mode"
+
+split_scenario splitmain
+configure_split
+cat "$s/nginx/modules-enabled/60-rtc-stream.conf" >> "$s/nginx/nginx.conf"
+rm "$s/nginx/modules-enabled/60-rtc-stream.conf"
+run_install
+assert_has "a stream block inside nginx.conf is found too" "$out" "existing stream split mode ($s/nginx/nginx.conf: listen 141.94.31.211:443 (ssl_preread on))"
+
+scenario splitforcedbare
+configure_split
+set_env EXISTING_STREAM_SPLIT yes
+run_install
+assert_rc "EXISTING_STREAM_SPLIT=yes without any stream is refused" "$rc" 1
+assert_has "it says what is missing" "$out" "EXISTING_STREAM_SPLIT=yes, but no stream"
+
+split_scenario splitbadvalue
+configure_split
+set_env EXISTING_STREAM_SPLIT sometimes
+run_install
+assert_rc "an invalid EXISTING_STREAM_SPLIT is refused" "$rc" 1
+assert_has "it lists the values" "$out" "EXISTING_STREAM_SPLIT must be auto, yes or no"
+
+split_scenario splitwarn
+configure_split
+rm "$s/nginx/sites-enabled/rtc.conf"
+sed -i 's/127.0.0.1:5349/127.0.0.1:5350/' "$s/nginx/modules-enabled/60-rtc-stream.conf"
+rm "$s/le/hooks/livekit.sh"
+run_install
+assert_has "a missing wss is a warning, not a plan change" "$out" "no readable nginx server_name for rtc.syncgrowth.pl proxies to 127.0.0.1:7880"
+assert_has "a stream without the 5349 upstream is a warning" "$out" "no stream upstream to 127.0.0.1:5349 was found"
+assert_has "a missing deploy hook is a warning" "$out" "no readable file in"
+
+split_scenario splitcert
+configure_split
+set_env TURN_CERT_FILE /srv/tls/chain.pem
+set_env TURN_KEY_FILE /srv/tls/key.pem
+run_install --apply
+assert_has "TURN_CERT_FILE is rendered" "$(turn_section "$INSTALL/bundle/livekit.yaml")" "cert_file: /srv/tls/chain.pem"
+assert_has "TURN_KEY_FILE is rendered" "$(turn_section "$INSTALL/bundle/livekit.yaml")" "key_file: /srv/tls/key.pem"
+set_env TURN_CERT_FILE relative/chain.pem
+run_install
+assert_has "a relative cert path is refused" "$out" "TURN_CERT_FILE must be an absolute path"
+
+scenario nsplitcert
+configure
+set_env TURN_CERT_FILE /srv/tls/chain.pem
+run_install
+assert_has "outside the split mode TURN_CERT_FILE is ignored, loudly" "$out" "apply only in the existing stream split mode: ignored"
+
 echo
 echo "preflight-readonly.sh"
 scenario pre
@@ -748,6 +1020,12 @@ out="$(bash "$lk/proof.sh" --bogus 2>&1 || true)"
 assert_has "an unknown option is a usage error" "$out" "unknown argument"
 out="$(bash "$lk/proof.sh" --turn-tls-port x 2>&1 || true)"
 assert_has "a non-numeric port is a usage error" "$out" "must be numbers"
+out="$(LIVEKIT_API_KEY=testkey1234567890 LIVEKIT_API_SECRET=testsecret-do-not-print-0123456789 bash "$lk/proof.sh" --split --rtc-host rtc.test --connect-ip 127.0.0.1 --https-port "$port" --tcp-port "$port" --udp-port "$port" --turn-udp-port "$port" --browser relay-tls 2>&1 || true)"
+assert_has "--split: TURN/TLS is expected on the advertised port, on the RTC host" "$out" "FAIL   turn/tls $port (via the stream split)"
+assert_has "--split: 5349 is informational, never a failure" "$out" "INFO   turn/tls 5349 (internal)"
+assert_lacks "--split: no failed row for 5349" "$out" "FAIL   turn/tls 5349"
+assert_lacks "--split: the turn host is not a second name to resolve or verify" "$out" "turn.rtc.syncgrowth.pl"
+assert_has "--split: relay-tls fails clearly when the split does not answer" "$out" "nothing serves TURN/TLS there"
 
 echo
 echo "node tests"

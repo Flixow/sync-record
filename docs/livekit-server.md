@@ -4,12 +4,70 @@
 real OVH host as the read-only preflight saw it (Ubuntu 26.04, 6 vCPU, 11.4 GiB, no swap, a native `livekit.service`, nginx, the
 collector in Docker, tailscaled). Where a fact could not be read without root it is marked **unknown** and the plan says so.
 
+**The OVH host already has a 443 stream split, wss and a certificate hook** (root capture Z-8213): for it, read "Existing stream
+split mode" first. The generic plan (the cards, topology, ports and TLS sections after it) is the topology for a host without
+that, and is what `install.sh` plans when it finds no split.
+
+## Existing stream split mode (the OVH host as captured on 2026-11-29)
+
+**This is the plan for the OVH host.** A root capture of the real files (Z-8213, read-only, nothing changed) showed that the host
+already does what card 8 below describes: an nginx `stream` block in `/etc/nginx/modules-enabled/60-rtc-stream.conf` listens on
+`141.94.31.211:443` with `ssl_preread on` and sends clients that offer ALPN `h2`/`http/1.1` to the http sites on `127.0.0.1:8443`
+and everything else (TURN/TLS) to LiveKit on `127.0.0.1:5349` (no PROXY protocol). `sites-enabled/rtc.conf` already serves
+`rtc.syncgrowth.pl` (port 80 with the ACME root `/var/www/acme`, and `127.0.0.1:8443 ssl http2` proxying to `127.0.0.1:7880`); one
+Let's Encrypt lineage `rtc.syncgrowth.pl` (webroot) is kept fresh by `/etc/letsencrypt/renewal-hooks/deploy/livekit.sh`, which copies
+the pair to `/etc/livekit/tls/{fullchain,privkey}.pem` (0640 root:livekit), reloads nginx and restarts LiveKit.
+
+The generic plan of the cards below would have broken that host in four ways: a new http `listen 141.94.31.211:443` collides with
+the stream listener (`nginx -t` passes, the reload fails with `bind() ... Address already in use`); `turn.bind_addresses: [public
+ip]` makes LiveKit stop listening on `127.0.0.1:5349`, the stream's upstream (reproduced with the real binary: the bound listener
+refuses 127.0.0.1, `test/proof-loopback.sh`); a second port-80 server block would shadow the existing `default_server` that serves
+the ACME root; a second lineage and hook would duplicate what already works.
+
+`install.sh` therefore **detects the split** (`EXISTING_STREAM_SPLIT=auto`: a `stream` server in `nginx.conf` or
+`modules-enabled/*.conf` with `listen <public ip | * | 0.0.0.0>:443` and `ssl_preread on`; `yes` / `no` force it) and plans only
+this:
+
+| | Generic plan | Existing stream split mode |
+| --- | --- | --- |
+| DNS | `turn.rtc.syncgrowth.pl` A record | nothing: the TURN domain is `rtc.syncgrowth.pl` (browsers are told `turns:rtc.syncgrowth.pl:443`) |
+| ACME email, certbot | new lineage, new hook | nothing: the existing lineage and hook are kept |
+| nginx | ACME block + wss block | nothing: no file, no reload, no `nginx -t` |
+| LiveKit config | TURN/TLS bound to the public IP, own certificate | TURN/TLS keeps listening on all addresses, so `127.0.0.1:5349` stays reachable; certificate = the hook's `/etc/livekit/tls/{fullchain,privkey}.pem` (`TURN_CERT_FILE` / `TURN_KEY_FILE` override) |
+| Root steps | `acme`, `certs`, `livekit`, `wss` | `livekit` only (`root-steps.sh` refuses `acme`, `certs`, `wss` here), plus the read-only `check` |
+| Firewall from outside | 80, 443, 7881/tcp, 7882/udp, 3478/udp, 5349/tcp | 80, 443, 7881/tcp, 7882/udp, 3478/udp (5349 is internal: it is only the upstream of the split) |
+
+A stream listener that the plan would collide with is never planned over: with the mode off (`EXISTING_STREAM_SPLIT=no`) or with
+`TURN_ON_443=yes`, the dry run fails with `CONFLICT: this plan would add ... but nginx already has a stream listener on that
+address`. `TURN_ON_443=yes` is refused in the mode (the host already has that listener).
+
+### Cards in this mode
+
+- **Card 1** (keep LiveKit, change only its configuration) applies as written, minus the "small addition to nginx".
+- **Cards 2 (DNS, ACME email), 4 (certificates), 6 (nginx wss) and 8 (443 relay) do not apply**: the host already has them. No DNS
+  record, no `ACME_EMAIL`.
+- **Card 3 (ports)** is reduced as the table says; reading ufw / the OVH panel stays a root or panel step and is **unknown**.
+- **Card 5 (replace the LiveKit configuration, restart)** is the single root step, `bash ~/livekit-setup/bundle/root-steps.sh
+  --run livekit` after its print. It stops if the certificate pair is missing, saves the old config once as
+  `livekit.yaml.pre-syncrecord`, installs the new one, `livekit.env` (key pair, 0600) and the limits drop-in (card 7), restarts
+  LiveKit once and requires `GET 127.0.0.1:7880/` = `OK` and a TLS handshake on `127.0.0.1:5349`; otherwise it restores the old
+  files and restarts again. Calls drop for seconds: do it between sessions.
+- **Cards 7, 9, 10** as written; the go-live check is `proof.sh --split` (below).
+
+Reversal: `cp /etc/livekit/livekit.yaml.pre-syncrecord /etc/livekit/livekit.yaml; rm /etc/systemd/system/livekit.service.d/50-syncrecord.conf
+/etc/livekit/livekit.env; systemctl daemon-reload; systemctl restart livekit`. Nothing else was touched, so nothing else needs undoing.
+
+Still unknown (needs root; the plan says so instead of guessing): the content of the present `/etc/livekit/livekit.yaml` (it is
+replaced whole, the copy is kept), ufw and the OVH-edge firewall, whether the key pair of the old config is used by anything else.
+
 ## Decision cards for Daniel
 
 Each card is a decision in product terms: what it is, why, the risk, what happens if the answer is no. They are ordered; later
 cards need the earlier ones. **Nobody applies anything before its card is approved.** "Root" steps are run by a human with a root
 shell on the VPS (Daniel, or whoever he names; the agents never have root and never ssh there). Every root step first prints what it
 would do (`bash root-steps.sh <step>`) and only changes the host with `--run`.
+
+Cards 2, 4, 6 and 8 do not apply in the existing stream split mode (above): the host has what they would add.
 
 ### Card 1: Keep the LiveKit that already runs, change only its configuration
 
@@ -273,6 +331,10 @@ take** (ADR 0001 D11, `POST_HOLD_DURING_TAKE`).
    `bash bundle/root-steps.sh --run acme`; then `certs`, `livekit` (between sessions), `wss`. Each step is idempotent.
 6. **Card 9** (collector variables), **card 10** (go-live check).
 
+   **Existing stream split mode** (the dry run says `existing stream split mode`): steps `acme`, `certs` and `wss` do not exist
+   (`root-steps.sh` refuses them); the whole root part is `bash bundle/root-steps.sh --run livekit`, then `bundle/root-steps.sh check`
+   whenever the health of the running service is in question.
+
 ### Go-live check
 
 ```sh
@@ -280,6 +342,8 @@ export LIVEKIT_API_KEY=... LIVEKIT_API_SECRET=...      # the pair; the script ne
 bash deploy/livekit/proof.sh --expect-ip 141.94.31.211 --browser udp
 # with the optional 443 split (card 8) also:
 bash deploy/livekit/proof.sh --expect-ip 141.94.31.211 --browser udp,relay-tls --turn-tls-port 443
+# in the existing stream split mode (the OVH host): TURN/TLS is on 443 on the RTC host's own name; 5349 is an internal INFO row
+bash deploy/livekit/proof.sh --split --expect-ip 141.94.31.211 --browser udp,relay-tls
 ```
 
 Run it from **two networks**: a normal line and a restrictive one (a phone hotspot, a guest network). Needs `bash`, `curl`,
@@ -295,6 +359,8 @@ ends `VERDICT: PASS|FAIL|INCOMPLETE` (exit 0/1/3).
 | `signalling join (wss)` | a WebSocket join works over TLS; shows the advertised TURN URLs |
 | `turn/tls 5349` | STUN inside TLS to the turn name on its own port answers with the right certificate |
 | `turn/tls on 443 (advertised)` | what browsers use; INFO when not served (card 8 off), PASS when the split works |
+| `turn/tls 443 (via the stream split)` (`--split`) | required: STUN inside TLS on 443, on the RTC host's name and certificate, through the host's stream split |
+| `turn/tls 5349 (internal)` (`--split`) | INFO only: 5349 is the split's upstream on loopback and is not needed from outside |
 | `ice/tcp 7881`, `turn/udp 3478` | the ports answer |
 | `ice/udp 7882` | no ICMP unreachable (silence is expected; informational) |
 | `browser join: udp` | real audio between two participants; selected pair is UDP to 7882 |
@@ -334,6 +400,9 @@ binary on the VPS between sessions and restart `livekit`.
 | firewall rules | `ufw delete allow <rule>` | ports closed again |
 | everything | the above, then remove the DNS record | state before |
 
+In the existing stream split mode only the first two rows (and the collector and firewall rows if they were done) apply: nothing of
+nginx, certbot or DNS was changed, so there is nothing to delete there.
+
 ## Facts of the host: confirmed and unknown
 
 Confirmed by the preflight (read-only, as `ubuntu`, 2026-11-29): native `livekit.service` (user `livekit`, `/usr/local/bin/livekit-server`)
@@ -347,6 +416,12 @@ Unknown, needs root (the plan reads them or says so): ufw and OVH-edge state, co
 deploy user can) and `/etc/livekit`, which process owns which socket, the exact unit file (the preflight prints it with secrets
 redacted). `test/fixtures/livekit.service` and `test/fixtures/nginx/` are **assumed** shapes for the tests, not copies of the host.
 
+In the existing stream split mode the capture of 2026-11-29 (root, read-only, Z-8213) replaces the assumed shapes for nginx, the
+unit and the certbot hook: `test/fixtures/existing-split/` holds the real files verbatim, and the tests run on them. Facts: nginx
+1.28.3; LiveKit listens on `*:5349`, `*:3478/udp`, `*:7881`, `141.94.31.211:7882/udp`, `127.0.0.1:7880`; `livekit.service` has no
+drop-in and `MemoryMax=infinity`; the certificate is an ECDSA lineage valid until 2027-02-25; 5349 is filtered from outside;
+`turn.rtc.syncgrowth.pl` has no DNS record. Still unknown: `/etc/livekit/livekit.yaml` (unreadable for the deploy user) and ufw.
+
 ## Troubleshooting
 
 | Symptom | Likely cause | Look at |
@@ -355,6 +430,10 @@ redacted). `test/fixtures/livekit.service` and `test/fixtures/nginx/` are **assu
 | dry run: `server_name` already names the rtc host | an existing nginx block | the file the plan prints |
 | dry run: DNS resolves to another address | proxy on, or record missing | DNS panel: grey cloud |
 | certbot fails | port 80 closed, DNS not propagated, rate limit | `/var/log/letsencrypt/`, use staging first |
+| `existing stream split mode` is not reported but the host has a stream split | the stream is not on `PUBLIC_IP:443`, has no `ssl_preread on`, or is not readable for the deploy user | set `EXISTING_STREAM_SPLIT=yes` after checking `nginx -T` as root |
+| dry run: `CONFLICT: this plan would add ... stream listener` | the generic plan against a host that already splits 443 | leave `EXISTING_STREAM_SPLIT=auto` (the split mode adds nothing to nginx) |
+| `root-steps.sh --run livekit` stops: no certificate pair | the host's certbot hook has not written `/etc/livekit/tls/` | `ls -l /etc/livekit/tls`, `certbot renew --run-deploy-hooks` as root, or set `TURN_CERT_FILE` / `TURN_KEY_FILE` |
+| `root-steps.sh check` or `proof.sh --split`: no TLS answer on 443 or 127.0.0.1:5349 | LiveKit not listening on loopback (a `turn.bind_addresses` restriction), or the stream upstream differs | `ss -ltnp \| grep 5349`; the stream file's upstream |
 | `turn/tls 5349` fails, signalling passes | turn record missing or its certificate not copied | `ls -l /etc/livekit/tls/turn` |
 | `token validation` 401 | the collector's pair differs from `/etc/livekit/livekit.env` | card 9 |
 | `browser join: udp` fails | 7882/udp closed by ufw or the OVH edge | card 3 |

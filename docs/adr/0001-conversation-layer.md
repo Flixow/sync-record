@@ -133,6 +133,13 @@ preflight showed otherwise: a native `livekit.service` already holds 7880 (loopb
 - **Nothing is applied by the repository.** `install.sh` is a dry run by default, never uses sudo and only writes a key file and a bundle
   in the deploy user's home; everything that touches the host is in `root-steps.sh`, run by a human with root after each decision
   card. Ports, DNS, firewall, certificates, the LiveKit restart and the nginx reload are decision cards for Daniel (`docs/livekit-server.md`).
+- **Amendment (root capture of the OVH host, Z-8213): the host already splits 443.** An nginx `stream` with `ssl_preread` on
+  `141.94.31.211:443` sends ALPN h2/http/1.1 to the http sites on `127.0.0.1:8443` and everything else (TURN/TLS) to LiveKit on
+  `127.0.0.1:5349`, and nginx, a certbot lineage (`rtc.syncgrowth.pl`) and a deploy hook already serve wss. The additive plan above
+  would have collided with it (a second `listen 141.94.31.211:443` fails on reload with `bind()`; `turn.bind_addresses` on the
+  public IP would stop LiveKit listening on `127.0.0.1:5349`). `install.sh` now detects the split (`EXISTING_STREAM_SPLIT=auto`) and
+  plans only the LiveKit step: TURN domain = the RTC host, TURN/TLS unrestricted on 5349, the hook's certificate files, no DNS, ACME
+  or nginx change; the old plan against a stream listener is a dry-run `CONFLICT`. The 443 relay of this host needs no card 8.
 
 ## Architecture
 

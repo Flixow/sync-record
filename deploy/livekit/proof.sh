@@ -14,6 +14,9 @@
 #   --browser LIST      comma list of udp,relay-tls: real media in headless Chrome (CDP_URL, --chrome or CHROME is used);
 #                       relay-tls needs TURN/TLS served on 443 (optional split), because LiveKit tells browsers turns:<turn host>:443
 #   --chrome PATH       Chrome for --browser when CDP_URL is not set (default: google-chrome)
+#   --split             the host already has an nginx stream split on 443 (existing stream split mode of install.sh): TURN/TLS is expected
+#                       on 443 (the advertised port), on the RTC host's own name and certificate (--turn-host defaults to --rtc-host,
+#                       --turn-tls-port to --https-port); 5349 is only the internal upstream and is not required from outside
 #
 # The key pair comes from the environment only and is never printed. Run it from the network you want to prove: a home
 # network and a restrictive one (UDP blocked; relay-tls there once 443 is split).
@@ -35,19 +38,23 @@ plain=0
 browser_modes=""
 chrome="${CHROME:-google-chrome}"
 min_days=20
+split=0
+turn_host_set=0
+turn_tls_port_set=0
 
-usage() { sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   flag="$1"
   case "$flag" in
     --plain) plain=1 ;;
+    --split) split=1 ;;
     -h | --help) usage; exit 0 ;;
     --rtc-host | --turn-host | --expect-ip | --connect-ip | --https-port | --tcp-port | --udp-port | --turn-udp-port | --turn-tls-port | --cacert | --browser | --chrome | --min-days)
       [ $# -ge 2 ] || { echo "proof.sh: $flag needs a value" >&2; exit 2; }
       shift
       case "$flag" in
-        --rtc-host) rtc_host="$1" ;; --turn-host) turn_host="$1" ;; --expect-ip) expect_ip="$1" ;; --connect-ip) connect_ip="$1" ;;
-        --https-port) https_port="$1" ;; --tcp-port) tcp_port="$1" ;; --udp-port) udp_port="$1" ;; --turn-udp-port) turn_udp_port="$1" ;; --turn-tls-port) turn_tls_port="$1" ;;
+        --rtc-host) rtc_host="$1" ;; --turn-host) turn_host="$1"; turn_host_set=1 ;; --expect-ip) expect_ip="$1" ;; --connect-ip) connect_ip="$1" ;;
+        --https-port) https_port="$1" ;; --tcp-port) tcp_port="$1" ;; --udp-port) udp_port="$1" ;; --turn-udp-port) turn_udp_port="$1" ;; --turn-tls-port) turn_tls_port="$1"; turn_tls_port_set=1 ;;
         --cacert) cacert="$1" ;; --browser) browser_modes="$1" ;; --chrome) chrome="$1" ;; --min-days) min_days="$1" ;;
       esac
       ;;
@@ -55,6 +62,10 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+if [ "$split" = 1 ]; then
+  [ "$turn_host_set" = 1 ] || turn_host="$rtc_host"
+  [ "$turn_tls_port_set" = 1 ] || turn_tls_port="$https_port"
+fi
 for n in "$https_port" "$tcp_port" "$udp_port" "$turn_udp_port" "$turn_tls_port" "$min_days"; do
   [[ "$n" =~ ^[0-9]{1,5}$ ]] || { echo "proof.sh: ports and --min-days must be numbers" >&2; exit 2; }
 done
@@ -97,7 +108,9 @@ dns_a() {
 if [ -n "$connect_ip" ]; then
   row INFO "dns" "skipped: connecting to $connect_ip directly"
 else
-  for host in "$rtc_host" "$turn_host"; do
+  dns_hosts=("$rtc_host")
+  [ "$turn_host" = "$rtc_host" ] || dns_hosts+=("$turn_host")
+  for host in "${dns_hosts[@]}"; do
     answers="$(dns_a "$host" | sort -u | tr '\n' ' ')"
     answers="${answers% }"
     if [ -z "$answers" ]; then
@@ -174,7 +187,16 @@ fi
 
 # ------------------------------------------------------------------------------------------------------ TURN / ICE
 turn443_ok=unknown
-if [ "$turn_tls_port" = "$https_port" ]; then
+if [ "$split" = 1 ]; then
+  # The host's nginx stream split serves TURN/TLS on the advertised port (443): that row is required. 5349 is only the split's upstream on 127.0.0.1.
+  out="$(node "$probe" stun-tls "$(target "$turn_host")" "$turn_tls_port" "$turn_host" "$cacert" 2>&1)" && s=PASS || s=FAIL
+  row "$s" "turn/tls $turn_tls_port (via the stream split)" "$out"
+  [ "$s" = PASS ] && turn443_ok=yes || turn443_ok=no
+  if [ "$turn_tls_port" != 5349 ] && [ "$plain" != 1 ]; then
+    out="$(node "$probe" stun-tls "$(target "$turn_host")" 5349 "$turn_host" "$cacert" 2>&1)" || true
+    row INFO "turn/tls 5349 (internal)" "${out:-no answer} (not required from outside: it is only the upstream of the stream split on 127.0.0.1)"
+  fi
+elif [ "$turn_tls_port" = "$https_port" ]; then
   out="$(node "$probe" stun-tls "$(target "$turn_host")" "$turn_tls_port" "$turn_host" "$cacert" 2>&1)" && s=PASS || s=FAIL
   row "$s" "turn/tls $turn_tls_port (also 443)" "$out"
   [ "$s" = PASS ] && turn443_ok=yes || turn443_ok=no
