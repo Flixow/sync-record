@@ -229,7 +229,7 @@ export class Collector {
       ended: runtime.record.endedAtMs !== null,
       maxParticipants: MAX_PARTICIPANTS,
       seatsUsed: seatsUsed(runtime.record.participants),
-      you: { participantId: caller.id, host: caller.host, status: caller.status },
+      you: { participantId: caller.id, host: caller.host, status: caller.status, admitted: caller.admitted !== false },
       settings: runtime.record.settings,
       take: takeView(runtime.record),
       roster: this.rosterFor(runtime, caller),
@@ -344,8 +344,12 @@ export class Collector {
     const target = this.target(runtime, targetPid);
     if (target.host) throw new HttpError(409, "cannot_target_host");
     if (target.status !== "active") throw new HttpError(409, "not_active");
+    const room = callRoomName(sid);
     try {
-      return { muted: (await admin.muteMicrophone(callRoomName(sid), target.id)) ? [target.id] : [] };
+      if (await admin.muteMicrophone(room, target.id)) return { muted: [target.id] };
+      // Nothing was muted: say whether the person is not in the conversation at all or their microphone is simply not live.
+      const inCall = (await admin.listParticipants(room)).some((entry) => entry.identity === target.id);
+      return { muted: [], skipped: inCall ? "mic_off" : "not_in_call" };
     } catch {
       throw new HttpError(502, "call_unavailable");
     }

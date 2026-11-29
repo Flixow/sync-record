@@ -326,6 +326,24 @@ describe("rejoin and the lobby", () => {
     expect(await joinAs(server, host, "Sneaky")).toMatchObject({ status: 201, body: { status: "waiting" } });
   });
 
+  it("tells the page whether this participant ever held a seat: the lobby leaver and the denied did not, the removed did", async () => {
+    server = await startServer({ LOBBY_DEFAULT: "on" });
+    const host = await createSession(server);
+    const view = async (who: { participantToken: string }) => (await api(server, "GET", route(host.sessionId), { token: who.participantToken })).body.you;
+    const leaver = (await joinAs(server, host, "Leaver")).guest;
+    const denied = (await joinAs(server, host, "Denied")).guest;
+    const kicked = (await joinAs(server, host, "Kicked")).guest;
+    expect(await view(leaver)).toMatchObject({ status: "waiting", admitted: false });
+    await post(route(host.sessionId, "/leave"), leaver.participantToken);
+    await post(route(host.sessionId, `/participants/${denied.participantId}/deny`), host.participantToken);
+    await post(route(host.sessionId, `/participants/${kicked.participantId}/admit`), host.participantToken);
+    await post(route(host.sessionId, `/participants/${kicked.participantId}/remove`), host.participantToken);
+    expect(await view(leaver)).toMatchObject({ status: "left", admitted: false });
+    expect(await view(denied)).toMatchObject({ status: "removed", admitted: false });
+    expect(await view(kicked)).toMatchObject({ status: "removed", admitted: true });
+    expect(await view(host)).toMatchObject({ status: "active", admitted: true });
+  });
+
   it("works for somebody the host admitted, who left and comes back", async () => {
     server = await startServer({ LOBBY_DEFAULT: "on" });
     const host = await createSession(server);

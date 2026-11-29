@@ -1,10 +1,11 @@
 import type { RosterEntry } from "../../shared/protocol.js";
 import { h, placeChildren } from "../lib/dom.js";
-import { readinessOf } from "../lib/take-bar-view-model.js";
+import { readinessDot, readinessOf } from "../lib/take-bar-view-model.js";
 import { canMuteAll, rosterActions, seatInfo } from "../lib/roster-actions.js";
 import type { Room } from "../lib/room.js";
 import { t } from "../i18n/index.js";
 import { banner, card } from "./layout.js";
+import { confirmDeny } from "./lobby-banner.js";
 
 interface PersonRow {
   li: HTMLElement;
@@ -63,6 +64,14 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
     if (confirm(t("left.leaveConfirm"))) void room.leaveSession();
   }
 
+  /** From the viewer's own conversation connection: "in" with a live microphone, "muted", or null (not in the call, or the viewer is not in it to see). */
+  function callState(participantId: string): "in" | "muted" | null {
+    const call = room.call;
+    if (!call?.connected) return null;
+    const member = call.members.find((item) => item.identity === participantId);
+    return member ? (member.micOn ? "in" : "muted") : null;
+  }
+
   const people = new Map<string, PersonRow>();
   const queue = new Map<string, WaitingRow>();
 
@@ -99,7 +108,7 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
     const id = entry.participantId;
     const name = h("span", { class: "roster-name" });
     const admit = h("button", { type: "button", class: "btn btn-small btn-primary", "data-testid": `admit-${id}`, onclick: () => void room.admit(id) });
-    const deny = h("button", { type: "button", class: "btn btn-small btn-ghost", "data-testid": `deny-${id}`, onclick: () => void room.deny(id) });
+    const deny = h("button", { type: "button", class: "btn btn-small btn-ghost", "data-testid": `deny-${id}`, onclick: () => confirmDeny(room, id) });
     admit.textContent = t("mod.admit");
     deny.textContent = t("mod.deny");
     const li = h("li", { class: "roster-row waiting-row", "data-testid": `waiting-${id}` }, name, h("div", { class: "row person-actions" }, admit, deny));
@@ -151,12 +160,14 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
         const set = rosterActions({ viewer: { participantId: room.creds.participantId, host }, target: entry, callEnabled, seatsUsed: seatFacts.used, maxSeats: seatFacts.max });
         row.li.dataset.state = entry.state;
         row.li.dataset.readiness = readiness;
-        row.dot.className = `dot ${readiness === "recording" ? "dot-rec" : entry.online ? "dot-on" : "dot-off"}`;
+        // The same dot and the same words as the readiness list of the take bar.
+        row.dot.className = `dot ${readinessDot(readiness)}`;
         row.name.textContent = entry.name;
+        const inCall = callState(entry.participantId);
         row.tags.replaceChildren(
-          ...[mine ? t("roster.you") : null, entry.host ? t("roster.host") : null].flatMap((label) => (label ? [h("span", { class: "tag" }, label)] : [])),
+          ...[mine ? t("roster.you") : null, entry.host ? t("roster.host") : null, inCall === "muted" ? t("roster.muted") : inCall === "in" ? t("roster.inCall") : null].flatMap((label) => (label ? [h("span", { class: "tag" }, label)] : [])),
         );
-        row.text.textContent = readiness === "lost" ? t("roster.lost") : readiness === "offline" ? t("roster.offline") : readiness === "callOnly" ? t("roster.state.callOnly") : t(`roster.state.${readiness === "notReady" ? "idle" : readiness}`);
+        row.text.textContent = t(`take.ready.${readiness}`);
         row.text.textContent += entry.kinds.length > 0 ? ` · ${entry.kinds.map((kind) => t(`rec.track.${kind}`)).join(", ")}` : "";
         row.actions.hidden = set.actions.length === 0;
         row.mute.hidden = !set.actions.includes("mute");

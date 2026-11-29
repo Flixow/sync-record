@@ -8,6 +8,11 @@ import type { RosterEntry, TakeView, TrackKind } from "../../shared/protocol.js"
  */
 export const LONG_TAKE_MS = 2 * 60 * 60 * 1000;
 
+/** The dot of a readiness, in every list that shows one (the take bar and the people panel use the same). */
+export function readinessDot(readiness: Readiness): "dot-rec" | "dot-on" | "dot-off" {
+  return readiness === "recording" ? "dot-rec" : readiness === "ready" ? "dot-on" : "dot-off";
+}
+
 /**
  * `ready`: finished the setup, will record by itself. `notReady`: has not finished it (microphone, consent or headphones: the
  * collector does not know which). `recording`: records now. `lost`: was recording and the connection dropped (the recording
@@ -47,7 +52,9 @@ export function summarize(rows: readonly ReadinessRow[]): ReadinessSummary {
 
 export interface TakeBarFacts {
   viewerIsHost: boolean;
-  /** This device records (not a call-only device). */
+  /** The viewer's participant id (the host's own row is never a call-only hint about somebody else). */
+  viewerId: string;
+  /** This device records (not a call-only device). A call-only device has no take of its own, but its host still runs the takes. */
   recordedDevice: boolean;
   /** The viewer holds a seat. */
   active: boolean;
@@ -65,7 +72,7 @@ export interface TakeBarFacts {
 
 /** What the viewer is told about themselves. */
 export type OwnLine =
-  | { kind: "recordingSince" }
+  | { kind: "recording" }
   /** A take runs and this participant does not record: the banner with what is missing (empty list: only Start is left). */
   | { kind: "banner"; missing: string[] }
   | { kind: "waitingForHost" }
@@ -82,8 +89,11 @@ export interface TakeBarModel {
   elapsedMs: number | null;
   /** The take runs longer than LONG_TAKE_MS (the host sees a warning). */
   longRunning: boolean;
-  /** Host only; null for everybody else. */
-  host: { canStart: boolean; canStop: boolean; hint: "nobodyReady" | "someNotReady" | null } | null;
+  /**
+   * Host only; null for everybody else. `callOnly` names the people in the room whose device cannot record: a take will not have
+   * their voice, and the host is told before starting (and while it runs, in case somebody joined from such a device).
+   */
+  host: { canStart: boolean; canStop: boolean; hint: "nobodyReady" | "someNotReady" | null; callOnly: string[] } | null;
   own: OwnLine;
   rows: ReadinessRow[];
   summary: ReadinessSummary;
@@ -94,8 +104,9 @@ export function takeBarModel(facts: TakeBarFacts): TakeBarModel {
   const summary = summarize(rows);
   const running = facts.take.state === "recording";
   const elapsedMs = running && facts.take.startedAtServerMs !== null ? Math.max(0, facts.nowServerMs - facts.take.startedAtServerMs) : null;
-  // A call-only device has no take UI at all (ADR D7); nobody sees a take bar once the session is over or when they hold no seat.
-  const visible = facts.recordedDevice && facts.active && !facts.ended;
+  // A guest on a call-only device has no take UI (ADR D7); the host on one still runs the takes. Nobody sees a take bar once the
+  // session is over or when they hold no seat.
+  const visible = (facts.recordedDevice || facts.viewerIsHost) && facts.active && !facts.ended;
   const takesDone = running ? Math.max(0, facts.take.number - 1) : facts.take.number;
 
   let host: TakeBarModel["host"] = null;
@@ -106,12 +117,13 @@ export function takeBarModel(facts: TakeBarFacts): TakeBarModel {
       canStop: visible && running,
       // Nobody recording yet: starting is allowed (people can join a running take), the host is just told what to expect.
       hint: running ? null : summary.ready === 0 ? "nobodyReady" : waiting > 0 ? "someNotReady" : null,
+      callOnly: rows.filter((row) => row.readiness === "callOnly" && row.participantId !== facts.viewerId).map((row) => row.name),
     };
   }
 
   let own: OwnLine = { kind: "none" };
-  if (visible) {
-    if (running) own = facts.recording ? { kind: "recordingSince" } : { kind: "banner", missing: [...facts.missingToStart] };
+  if (visible && facts.recordedDevice) {
+    if (running) own = facts.recording ? { kind: "recording" } : { kind: "banner", missing: [...facts.missingToStart] };
     else if (!facts.viewerIsHost) own = { kind: "waitingForHost" };
   }
 

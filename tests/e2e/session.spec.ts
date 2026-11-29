@@ -4,7 +4,7 @@ import path from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { E2E_DATA_DIR } from "../../playwright.config.js";
 import { prepareEpisode } from "../support/project-page.js";
-import { RoomHarness, launchE2EBrowser, noteTakeStart, stopTakeAndEndSession } from "../support/room-e2e.js";
+import { RoomHarness, joinRunningTake, launchE2EBrowser, startTake, stopTakeAndEndSession } from "../support/room-e2e.js";
 
 interface ManifestTrack {
   kind: string;
@@ -67,13 +67,13 @@ async function setUp(page: Page): Promise<void> {
   // The button disappears by itself when the browser had already granted access.
   await allow.click({ timeout: 2000 }).catch(() => undefined);
   await expect(mic).toBeVisible();
-  await expect(page.getByTestId("start-recording")).toBeDisabled();
-  await expect(page.getByTestId("start-missing")).toContainText(/consent/i);
+  await expect(page.getByTestId("prepare-status")).toHaveAttribute("data-ready", "false");
+  await expect(page.getByTestId("prepare-status")).toContainText(/consent/i);
   // Headphones: one click skips the step.
   await page.getByTestId("hp-skip").click();
   await expect(page.getByTestId("hp-skipped")).toBeVisible();
   await page.getByTestId("consent").check();
-  await expect(page.getByTestId("start-recording")).toBeEnabled();
+  await expect(page.getByTestId("prepare-status")).toHaveAttribute("data-ready", "true");
 }
 
 const newParticipantContext = (): Promise<BrowserContext> => rooms.newContext();
@@ -92,6 +92,7 @@ test("two participants record, one tab is killed and resumes, the collector outp
   await host.getByTestId("create-session").click();
   await expect(host.getByTestId("session-id")).toBeVisible();
   await expect(host.getByTestId("invite-link")).toHaveValue(/\/join\/[0-9a-f]{20}#/);
+  await expect(host.getByTestId("invite-until")).toContainText(/Works until/); // the link says when it stops working
   const invite = await host.getByTestId("invite-link").inputValue();
   const sessionId = /\/join\/([0-9a-f]+)#/.exec(invite)?.[1] ?? "";
 
@@ -111,13 +112,10 @@ test("two participants record, one tab is killed and resumes, the collector outp
   await expect(host.getByTestId("roster")).not.toContainText("recording");
 
   const sharesAtStart = process.env.E2E_SCREEN !== "0";
-  const clicked = Date.now();
-  await guest.getByTestId("start-recording").click();
-  await host.getByTestId("start-recording").click();
-  await expect(host.getByTestId("rec-badge")).toBeVisible({ timeout: 60_000 });
-  noteTakeStart("host, no conversation joined", clicked);
-  await expect(guest.getByTestId("rec-badge")).toBeVisible({ timeout: 60_000 });
-  noteTakeStart("guest, no conversation joined", clicked);
+  // there is no per-person "Start recording" outside a take: recording starts with the host's take
+  await expect(host.getByTestId("start-recording")).toHaveCount(0);
+  await expect(guest.getByTestId("start-recording")).toHaveCount(0);
+  await startTake(host, [host, guest], "no conversation joined");
   // the screen picker needs the guest's own click: the share starts a screen recorder of the running take
   if (sharesAtStart) await guest.getByTestId("share-screen").click();
   await expect(host.getByTestId("clap-prompt")).toBeVisible();
@@ -175,14 +173,13 @@ test("two participants record, one tab is killed and resumes, the collector outp
   // the local copy is still there after the upload
   await expect(host.getByTestId("delete-audio")).toBeVisible();
 
-  // ---- the host records a second take after the crash ----
+  // ---- the take is still running for everybody else: the host sets up again and records the rest of it (a late start) ----
   await setUp(host);
-  await host.getByTestId("start-recording").click();
-  await expect(host.getByTestId("rec-badge")).toBeVisible();
+  await joinRunningTake(host, "host, after the crash");
   await host.waitForTimeout(3000);
 
-  // ---- the host stops and ends the session while the guest is still recording ----
-  await stopTakeAndEndSession(host, [guest]);
+  // ---- the host stops their own recording and ends the session while the guest is still recording ----
+  await stopTakeAndEndSession(host, [guest], "ownRecording");
 
   // ---- what the collector wrote ----
   const sessionDir = path.join(E2E_DATA_DIR, "session", sessionId);
@@ -196,14 +193,16 @@ test("two participants record, one tab is killed and resumes, the collector outp
   const guestEntry = manifest.participants[1];
   if (!hostEntry || !guestEntry) throw new Error("participants missing");
 
-  // host: first take (killed) and second take are separate segments of each kind
+  // host: the segment of the killed tab and the late start after the crash are separate segments of each kind
   const hostAudio = hostEntry.tracks.filter((track) => track.kind === "audio");
   expect(hostAudio.map((track) => track.segment)).toEqual([1, 2]);
   expect(hostAudio[0]?.endReason).toBe("crash");
   expect(hostAudio[0]?.markers.some((marker) => marker.kind === "highlight")).toBe(true);
   expect(hostAudio[1]?.endReason).toBe("stopped");
   // the guest was still recording when the host ended the session
-  expect(guestEntry.tracks.find((track) => track.kind === "audio")?.endReason).toBe("sessionEnded");
+  // (ending the session ends the running take, so a guest's recorder stops with the take or with the session, whichever event reaches the page first)
+  const endedWithSession = /^(takeStopped|sessionEnded)$/;
+  expect(guestEntry.tracks.find((track) => track.kind === "audio")?.endReason).toMatch(endedWithSession);
   expect(hostEntry.tracks.some((track) => track.kind === "camera" && track.segment === 2)).toBe(true);
 
   for (const participant of manifest.participants) {
@@ -233,7 +232,7 @@ test("two participants record, one tab is killed and resumes, the collector outp
   expect(guestEntry.tracks.map((track) => track.kind).sort()).toEqual(sharesAtStart ? ["audio", "camera", "screen", "screen"] : ["audio", "camera", "screen"]);
   expect(guestScreens.map((track) => track.segment)).toEqual(sharesAtStart ? [1, 2] : [1]);
   if (sharesAtStart) expect(guestScreens[0]?.endReason).toBe("stopped");
-  expect(guestScreens[guestScreens.length - 1]?.endReason).toBe("sessionEnded");
+  expect(guestScreens[guestScreens.length - 1]?.endReason).toMatch(endedWithSession);
 
   // Both participants started within a plausible window of each other on the server clock.
   const starts = [hostAudio[0], guestEntry.tracks.find((track) => track.kind === "audio")].map((track) => track?.startServerMsEstimated ?? 0);

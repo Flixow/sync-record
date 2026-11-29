@@ -328,3 +328,29 @@ describe("host actions", () => {
     expect(harness.room.notices.at(-1)?.text).toBe("A take is already running.");
   });
 });
+
+describe("nothing is recorded outside a take", () => {
+  it("start() without a running take does nothing: the late start belongs to a take that is running", async () => {
+    const harness = createHarness();
+    await harness.room.init();
+    await harness.room.requestPermissions();
+    harness.room.setConsent(true);
+    harness.room.setHeadphones("yes");
+    expect(harness.room.missingToStart).toEqual([]);
+
+    await harness.room.start();
+    await settle(5);
+    expect(harness.recorders).toHaveLength(0);
+    expect(harness.room.phase).toBe("setup");
+    harness.room.dispose();
+  });
+
+  it("names the setup steps that are missing, in the order of the page, for the banner that takes people to them", async () => {
+    const harness = createHarness();
+    await harness.room.init();
+    expect(harness.room.missingToStartKeys).toEqual(["consent", "headphones"]);
+    harness.room.setConsent(true);
+    expect(harness.room.missingToStartKeys).toEqual(["headphones"]);
+    harness.room.dispose();
+  });
+});

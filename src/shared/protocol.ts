@@ -86,7 +86,11 @@ export interface SessionView {
   /** Seats (see MAX_PARTICIPANTS) and how many are taken. */
   maxParticipants: number;
   seatsUsed: number;
-  you: { participantId: string; host: boolean; status: ParticipantStatus };
+  /**
+   * `admitted`: this participant held a seat at some point (the host and everybody the host let in, or who joined without a lobby).
+   * False for somebody who is in the lobby or never got out of it (left the lobby, or was denied): such a person has nothing in the session.
+   */
+  you: { participantId: string; host: boolean; status: ParticipantStatus; admitted: boolean };
   settings: SessionSettings;
   take: TakeView;
   roster: RosterEntry[];
@@ -227,9 +231,16 @@ export interface SettingsResponse {
 export interface TakeResponse {
   take: TakeView;
 }
-/** `participants/:pid/mute` and `participants/mute-all`: the microphones the server asked LiveKit to mute (a participant can unmute again). */
+/** Why a single mute did nothing: the person is not in the conversation, or their microphone is not live (muted already, or none published). */
+export type MuteSkipped = "not_in_call" | "mic_off";
+
+/**
+ * `participants/:pid/mute` and `participants/mute-all`: the microphones the server asked LiveKit to mute (a participant can unmute again).
+ * `skipped` is present on a single mute that muted nobody, and says why.
+ */
 export interface MuteResponse {
   muted: string[];
+  skipped?: MuteSkipped;
 }
 export interface ParticipantActionResponse {
   participantId: string;

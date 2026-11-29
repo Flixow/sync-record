@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RosterEntry, TakeView } from "../../src/shared/protocol.js";
-import { LONG_TAKE_MS, readinessOf, takeBarModel, type TakeBarFacts } from "../../src/web/lib/take-bar-view-model.js";
+import { LONG_TAKE_MS, readinessDot, readinessOf, takeBarModel, type TakeBarFacts } from "../../src/web/lib/take-bar-view-model.js";
 
 const entry = (participantId: string, patch: Partial<RosterEntry> = {}): RosterEntry => ({ participantId, name: participantId, host: false, status: "active", online: true, state: "idle", kinds: [], ...patch });
 const idle = (number: number): TakeView => ({ number, state: "idle", takeId: null, startedAtServerMs: null, endedAtServerMs: number ? 1 : null });
@@ -8,6 +8,7 @@ const running = (number: number, startedAtServerMs = 1_000): TakeView => ({ numb
 
 const facts = (patch: Partial<TakeBarFacts> = {}): TakeBarFacts => ({
   viewerIsHost: false,
+  viewerId: "me",
   recordedDevice: true,
   active: true,
   ended: false,
@@ -43,11 +44,20 @@ describe("who can start and stop a take", () => {
     expect(takeBarModel(facts()).host).toBeNull();
     expect(takeBarModel(facts({ take: running(1) })).host).toBeNull();
   });
-  it("a call-only device has no take bar and no controls", () => {
-    const model = takeBarModel(facts({ viewerIsHost: true, recordedDevice: false }));
+  it("a guest on a call-only device has no take bar and no controls", () => {
+    const model = takeBarModel(facts({ recordedDevice: false }));
     expect(model.visible).toBe(false);
-    expect(model.host).toMatchObject({ canStart: false, canStop: false });
+    expect(model.host).toBeNull();
     expect(model.own).toEqual({ kind: "none" });
+  });
+  it("the host on a call-only device still starts and stops the takes (and has nothing of their own to record)", () => {
+    const idleModel = takeBarModel(facts({ viewerIsHost: true, recordedDevice: false }));
+    expect(idleModel.visible).toBe(true);
+    expect(idleModel.host).toMatchObject({ canStart: true, canStop: false });
+    expect(idleModel.own).toEqual({ kind: "none" });
+    const runningModel = takeBarModel(facts({ viewerIsHost: true, recordedDevice: false, take: running(1) }));
+    expect(runningModel.host).toMatchObject({ canStart: false, canStop: true });
+    expect(runningModel.own).toEqual({ kind: "none" }); // no "you are not recording" banner for a device that never records
   });
   it("nobody sees it once the session ended or when they hold no seat", () => {
     expect(takeBarModel(facts({ ended: true })).visible).toBe(false);
@@ -73,6 +83,37 @@ describe("what the host is told before starting", () => {
   });
 });
 
+describe("who will not be recorded", () => {
+  const names = (roster: RosterEntry[], take: TakeView = idle(0)) => takeBarModel(facts({ viewerIsHost: true, viewerId: "h", take, roster })).host?.callOnly;
+  it("names the call-only people in the room, so the host does not start believing everybody is recorded", () => {
+    const roster = [entry("h", { host: true, state: "ready", name: "Hanna" }), entry("d", { callOnly: true, name: "Dorota" }), entry("e", { callOnly: true, name: "Edek" }), entry("g", { state: "ready", name: "Gosia" })];
+    expect(names(roster)).toEqual(["Dorota", "Edek"]);
+  });
+  it("says nothing about people in the lobby, and nothing when everybody can record", () => {
+    expect(names([entry("h", { host: true }), entry("w", { callOnly: true, status: "waiting", name: "Waiting" })])).toEqual([]);
+    expect(names([entry("h", { host: true }), entry("g")])).toEqual([]);
+  });
+  it("stays during a take: somebody on such a device may join while it runs", () => {
+    expect(names([entry("h", { host: true }), entry("d", { callOnly: true, name: "Dorota" })], running(1))).toEqual(["Dorota"]);
+  });
+  it("never lists the host's own call-only device as somebody else who is not recorded", () => {
+    expect(names([entry("h", { host: true, callOnly: true, name: "Hanna" })])).toEqual([]);
+  });
+});
+
+describe("the same dot for the same readiness, in every list", () => {
+  it.each([
+    ["recording", "dot-rec"],
+    ["ready", "dot-on"],
+    ["notReady", "dot-off"],
+    ["lost", "dot-off"],
+    ["offline", "dot-off"],
+    ["callOnly", "dot-off"],
+  ] as const)("%s", (readiness, dot) => {
+    expect(readinessDot(readiness)).toBe(dot);
+  });
+});
+
 describe("the roster of the take bar", () => {
   it("lists only people who hold a seat and counts each state", () => {
     const model = takeBarModel(facts({ viewerIsHost: true, roster: [entry("a", { state: "ready" }), entry("b"), entry("c", { state: "recording" }), entry("d", { callOnly: true }), entry("w", { status: "waiting" }), entry("x", { status: "removed" })] }));
@@ -88,9 +129,9 @@ describe("what a guest is told", () => {
   it("the host does not wait for themselves", () => {
     expect(takeBarModel(facts({ viewerIsHost: true })).own).toEqual({ kind: "none" });
   });
-  it("records since mm:ss when recording during a take", () => {
+  it("is told they record while a take runs; the one clock is the take's", () => {
     const model = takeBarModel(facts({ take: running(2, 4_000), nowServerMs: 69_000, recording: true }));
-    expect(model.own).toEqual({ kind: "recordingSince" });
+    expect(model.own).toEqual({ kind: "recording" });
     expect(model.elapsedMs).toBe(65_000);
     expect(model.runningNumber).toBe(2);
   });

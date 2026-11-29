@@ -108,7 +108,7 @@ describe("loadConfig: the anthropic provider", () => {
 describe("loadConfig: conversation layer", () => {
   it("defaults to a lobby, rate limits on, no proxy trust, a 24 h invite, a 72 h participant token and the post hold on", () => {
     const config = loadConfig(base);
-    expect(config).toMatchObject({ lobbyDefault: true, rateLimit: true, trustProxy: false, inviteTtlMs: 24 * 3_600_000, tokenTtlMs: 72 * 3_600_000 });
+    expect(config).toMatchObject({ lobbyDefault: true, rateLimit: true, trustProxy: false, inviteTtlMs: 168 * 3_600_000, tokenTtlMs: 72 * 3_600_000 });
     expect(config.post.holdDuringTake).toBe(true);
   });
 

@@ -117,6 +117,54 @@ describe("host mute", () => {
   });
 });
 
+describe("the \"joined muted\" banner", () => {
+  it("is not shown to somebody who muted themselves: that was their own choice", async () => {
+    const harness = await joinedRoom({}, "skipped"); // no headphones confirmed, so the call has its own processed capture and joins unmuted
+    expect(harness.room.call?.micMuted).toBe(false);
+    await harness.room.call?.toggleMic();
+    expect(harness.room.call?.micMuted).toBe(true);
+    expect(harness.room.call?.micJoinedMuted).toBe(false);
+  });
+
+  it("is shown when the echo policy joined them muted, and goes away with the first unmute", async () => {
+    const harness = await joinedRoom({ rawMicProcessed: true }, "skipped");
+    await until(() => harness.room.call?.micMuted === true, "muted by the policy");
+    await harness.room.call?.leave();
+    await harness.room.joinConversation(); // the processed recording is known now: the call joins muted
+    expect(harness.room.call?.micMuted).toBe(true);
+    expect(harness.room.call?.micJoinedMuted).toBe(true);
+    await harness.room.call?.toggleMic();
+    expect(harness.room.call?.micMuted).toBe(false);
+    expect(harness.room.call?.micJoinedMuted).toBe(false);
+    await harness.room.call?.toggleMic(); // muting again is their own doing
+    expect(harness.room.call?.micJoinedMuted).toBe(false);
+  });
+});
+
+describe("muting somebody as the host", () => {
+  it("tells the host why nothing happened instead of staying silent", async () => {
+    const harness = await joinedRoom();
+    harness.events.emit({ type: "roster", roster: [{ participantId: "p2-bartek", name: "Bartek", host: false, online: true, status: "active", state: "ready", kinds: [] }] });
+    harness.collector.muteAnswer = { muted: [], skipped: "not_in_call" };
+    await harness.room.muteParticipant("p2-bartek");
+    expect(harness.room.notices.at(-1)?.text).toBe("Bartek is not in the conversation.");
+    harness.collector.muteAnswer = { muted: [], skipped: "mic_off" };
+    await harness.room.muteParticipant("p2-bartek");
+    expect(harness.room.notices.at(-1)?.text).toBe("Bartek's microphone is already off.");
+  });
+
+  it("says nothing when the microphone was muted, and says so when Mute everyone found nobody", async () => {
+    const harness = await joinedRoom();
+    harness.collector.muteAnswer = { muted: ["p2-bartek"] };
+    await harness.room.muteParticipant("p2-bartek");
+    await harness.room.muteAll();
+    expect(harness.room.notices).toEqual([]);
+    harness.collector.muteAnswer = { muted: [] };
+    await harness.room.muteAll();
+    expect(harness.room.notices.at(-1)?.text).toBe("Nobody had a live microphone to mute.");
+  });
+});
+
 describe("screen share across take boundaries", () => {
   it("is one capture: the call publishes a clone, each take records another clone, the share outlives the take", async () => {
     const harness = await joinedRoom();

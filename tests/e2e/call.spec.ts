@@ -10,7 +10,7 @@ import {
   prepareRecorder,
   shareScreen,
   removeE2EData,
-  startRecording,
+  startTake,
   stopTakeAndEndSession,
 } from "../support/room-e2e.js";
 
@@ -73,8 +73,7 @@ test("two participants talk in the conversation next to the recording, which is 
   await host.locator("section.card", { has: host.getByTestId("call-grid") }).screenshot({ path: test.info().outputPath("call-grid.png") });
 
   // ---- a take starts: the conversation goes on, the guest's recorded screen shows up as a tile for the host ----
-  await startRecording(guest, "guest, call joined");
-  await startRecording(host, "host, call joined");
+  await startTake(host, [host, guest], "call joined");
   await shareScreen(guest); // recorded as a screen track from now on and shown to the others as a tile
   await expect(host.getByTestId("call-tile-screen-p2-bartek")).toBeVisible({ timeout: 30_000 });
   await expect(guest.getByTestId("call-tile-screen-p2-bartek")).toHaveCount(0); // you do not see your own screen back
@@ -99,7 +98,7 @@ test("two participants talk in the conversation next to the recording, which is 
   await expect(guest.getByTestId("call-status")).toContainText(/Nikogo/);
   await host.waitForTimeout(2000);
 
-  // ---- the host stops, ends the session: the guest's conversation ends with it ----
+  // ---- the host stops the take and ends the session: the guest's conversation ends with it ----
   await stopTakeAndEndSession(host, [guest]);
 
   // ---- the recorded tracks are complete and not silent or black although the host's call tracks were muted / off ----
@@ -107,5 +106,5 @@ test("two participants talk in the conversation next to the recording, which is 
     tracks: { Hanna: ["audio", "camera"], Bartek: ["audio", "camera", "screen"] },
     minDurationSec: 8, // the take ran about ten seconds from the first click to the stop
   });
-  expect(participantByName(manifest, "Hanna").tracks.find((track) => track.kind === "audio")?.endReason).toBe("stopped");
+  expect(participantByName(manifest, "Hanna").tracks.find((track) => track.kind === "audio")?.endReason).toBe("takeStopped");
 });

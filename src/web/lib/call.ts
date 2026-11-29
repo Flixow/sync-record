@@ -78,6 +78,11 @@ export class Call {
    * microphone is unmuted and when the call ends.
    */
   micMutedByHost = false;
+  /**
+   * The conversation was joined with the microphone muted because the echo policy asked for it (no safe way to send it unmuted
+   * without headphones). False when the participant muted themselves, and from the moment the microphone is unmuted or the call ends.
+   */
+  micJoinedMuted = false;
   /** LiveKit's connection quality of this participant; `unknown` outside a call. */
   quality: CallQuality = "unknown";
   error: string | null = null;
@@ -129,6 +134,7 @@ export class Call {
     this.state = "connecting";
     this.quality = "unknown";
     this.micMutedByHost = false;
+    this.micJoinedMuted = false;
     this.emit();
     try {
       const load = this.deps.loadLiveKit ?? (() => import("livekit-client"));
@@ -138,6 +144,7 @@ export class Call {
       this.lk = lk;
       this.room = room;
       this.micMuted = this.deps.joinMuted();
+      this.micJoinedMuted = this.micMuted;
       this.cameraMuted = false;
       this.failed.clear();
       this.bind(room, lk);
@@ -189,6 +196,7 @@ export class Call {
     if (source === "microphone") {
       this.micMuted = !this.micMuted;
       if (!this.micMuted) this.micMutedByHost = false;
+      this.micJoinedMuted = false; // from here on the state is the participant's own choice
     } else {
       this.cameraMuted = !this.cameraMuted;
     }
@@ -351,8 +359,10 @@ export class Call {
       if (!publication) continue;
       const muted = publication.isMuted;
       if (source === "microphone") this.micMutedByHost = muted && (this.micMutedByHost || !this.micMuted);
-      if (source === "microphone") this.micMuted = muted;
-      else this.cameraMuted = muted;
+      if (source === "microphone") {
+        this.micMuted = muted;
+        if (!muted) this.micJoinedMuted = false;
+      } else this.cameraMuted = muted;
     }
   }
 
@@ -388,6 +398,7 @@ export class Call {
     this.members = [];
     this.quality = "unknown";
     this.micMutedByHost = false;
+    this.micJoinedMuted = false;
     for (const { clone } of this.published.values()) clone.stop();
     this.published.clear();
     this.failed.clear();

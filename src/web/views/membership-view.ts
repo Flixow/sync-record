@@ -1,35 +1,56 @@
 import { h } from "../lib/dom.js";
 import type { Room } from "../lib/room.js";
+import { membershipModel } from "../lib/membership-model.js";
 import { ownProgress } from "../lib/upload-view-model.js";
 import { t } from "../i18n/index.js";
 
 /**
- * What a participant sees instead of the conversation when they are not in the room: waiting in the lobby, removed by the host,
- * or having left. One card, three states; the controls are created once.
+ * What a participant sees instead of the conversation when they are not in the room: waiting in the lobby, left the waiting room,
+ * not let in, removed, left, or the session is over. One card, one wording per state (see `membership-model.ts`); the controls are
+ * created once.
  */
 export function membershipCard(room: Room): { el: HTMLElement; update: () => void } {
   const title = h("h2", { "data-testid": "membership-title" });
   const body = h("p", { "data-testid": "membership-body" });
   const progress = h("p", { class: "hint", role: "status", "data-testid": "membership-upload" });
-  const leaveLobby = h("button", { type: "button", class: "btn", "data-testid": "lobby-leave", onclick: () => void room.leaveLobby() }, t("lobby.leave"));
+  const leaveLobby = h("button", { type: "button", class: "btn", "data-testid": "lobby-leave", onclick: () => confirmLeaveLobby() }, t("lobby.leave"));
   const rejoin = h("button", { type: "button", class: "btn btn-primary btn-large", "data-testid": "rejoin", onclick: () => void room.rejoin() }, t("left.rejoin"));
-  const stack = h("div", { class: "stack" }, body, progress, leaveLobby, rejoin);
+  const askAgain = h(
+    "button",
+    {
+      type: "button",
+      class: "btn btn-primary btn-large",
+      "data-testid": "ask-again",
+      onclick: () =>
+        void room.askToJoinAgain().then((joined) => {
+          if (joined) location.reload(); // the new participant is stored: the page loads the room again with it
+        }),
+    },
+    t("lobbyLeft.again"),
+  );
+  const stack = h("div", { class: "stack" }, body, progress, leaveLobby, rejoin, askAgain);
   const el = h("section", { class: "card membership", role: "region", "aria-labelledby": "membership-heading" }, title, stack);
   title.id = "membership-heading";
+
+  function confirmLeaveLobby(): void {
+    if (confirm(t("lobby.leaveConfirm"))) void room.leaveLobby();
+  }
 
   function update(): void {
     const status = room.session.status;
     el.hidden = status === "active";
+    if (status === "active") return;
     el.dataset.state = status;
-    if (el.hidden) return;
     const mine = ownProgress(room.recordings.map((rec) => ({ total: rec.totalBytes, uploaded: rec.meta.complete ? rec.totalBytes : room.uploader.statusOf(rec).uploaded, complete: rec.meta.complete })));
-    title.textContent = t(status === "waiting" ? "lobby.title" : status === "removed" ? "removed.title" : "left.title");
-    body.textContent = t(status === "waiting" ? "lobby.body" : status === "removed" ? "removed.body" : "left.body");
-    leaveLobby.hidden = status !== "waiting";
-    rejoin.hidden = status !== "left" || room.ended;
-    progress.hidden = status === "waiting";
-    if (status === "removed") progress.textContent = mine === null ? t("removed.nothing") : mine.done ? t("removed.done") : t("removed.uploading", { percent: mine.percent });
-    else if (status === "left") progress.textContent = mine === null ? "" : mine.done ? t("removed.done") : t("removed.uploading", { percent: mine.percent });
+    const model = membershipModel({ status, admitted: room.session.admitted, ended: room.ended, recorded: mine !== null });
+    el.dataset.kind = model.kind;
+    title.textContent = t(model.title);
+    body.textContent = t(model.body);
+    leaveLobby.hidden = !model.leaveLobby;
+    rejoin.hidden = !model.rejoin;
+    askAgain.hidden = !model.askAgain;
+    progress.hidden = !model.upload;
+    if (model.upload) progress.textContent = mine === null ? (model.kind === "removed" ? t("removed.nothing") : "") : mine.done ? t("removed.done") : t("removed.uploading", { percent: mine.percent });
   }
 
   return { el, update };
