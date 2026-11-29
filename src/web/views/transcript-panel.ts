@@ -170,7 +170,7 @@ export function transcriptPanel(api: ProjectApi, stg: Stage, project: ProjectFil
   let selLast = -1;
   let anchor = -1;
   let dragFrom = -1;
-  const selInfo = h("span", { class: "hint", "data-testid": "pj-ed-selinfo" });
+  const selInfo = h("span", { class: "hint sel-info", "data-testid": "pj-ed-selinfo" });
   const deleteButton = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-ed-delete", onclick: () => deleteSelection() }, t("pj.ed.delete"));
   const keepButton = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-ed-keep", onclick: () => keepSelection() }, t("pj.ed.keep"));
   const restoreButton = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-ed-restore", onclick: () => restoreSelection() }, t("pj.ed.restore"));

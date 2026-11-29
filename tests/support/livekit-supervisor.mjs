@@ -6,10 +6,27 @@
 //   POST /start    starts it again with the same keys and port; answers when it accepts connections
 //
 // Environment: LIVEKIT_E2E_BIN, LIVEKIT_E2E_PORT (signalling), LIVEKIT_E2E_RTC_TCP_PORT and LIVEKIT_E2E_RTC_UDP_PORT (media),
-// LIVEKIT_E2E_CONTROL_PORT, LIVEKIT_E2E_KEY, LIVEKIT_E2E_SECRET. All ports are explicit so that two runs on one machine only
-// need different base ports, and a port that is already taken fails the start instead of being answered by somebody else's server.
+// LIVEKIT_E2E_CONTROL_PORT, LIVEKIT_E2E_KEY, LIVEKIT_E2E_SECRET, optionally LIVEKIT_E2E_NODE_IP (the media address, see below). All
+// ports are explicit so that two runs on one machine only need different base ports, and a port that is already taken fails the start
+// instead of being answered by somebody else's server.
+//
+// Signalling is bound to loopback only, but the media address the server advertises in ICE is the machine's own IPv4 address: Chromium
+// does not make a connection to a loopback ICE candidate, so a server that advertised 127.0.0.1 let every page reach the signalling
+// and then fail the media connection ("The conversation connection was closed" in all call specs on the Ubuntu CI runner). A machine
+// with no other IPv4 address falls back to loopback.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
+import { networkInterfaces } from "node:os";
+
+function mediaAddress() {
+  const given = process.env.LIVEKIT_E2E_NODE_IP;
+  if (given) return given;
+  for (const addresses of Object.values(networkInterfaces())) {
+    for (const address of addresses ?? []) if (address.family === "IPv4" && !address.internal) return address.address;
+  }
+  return "127.0.0.1";
+}
+const nodeIp = mediaAddress();
 
 const bin = required("LIVEKIT_E2E_BIN");
 const port = Number(required("LIVEKIT_E2E_PORT"));
@@ -42,7 +59,7 @@ async function start() {
   if (child) return;
   if (await accepts()) throw new Error(`port ${port} is already served by another process; set LIVEKIT_E2E_PORT to a free port`);
   const config = `log_level: warn\nrtc:\n  tcp_port: ${rtcTcpPort}\n  udp_port: ${rtcUdpPort}\n`;
-  const started = spawn(bin, ["--config-body", config, "--bind", "127.0.0.1", "--node-ip", "127.0.0.1", "--port", String(port), "--keys", keys], { stdio: "inherit" });
+  const started = spawn(bin, ["--config-body", config, "--bind", "127.0.0.1", "--node-ip", nodeIp, "--port", String(port), "--keys", keys], { stdio: "inherit" });
   child = started;
   started.once("exit", () => {
     if (child === started) child = null;

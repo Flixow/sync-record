@@ -143,8 +143,11 @@ export async function makeSyntheticSession(options: SyntheticOptions): Promise<S
       const flashes = events.map((event) => ((event - spec.startOffsetMs) / 1000) * rate).filter((position) => position > 0.2 && position < mediaSec - 0.5);
       const drop = spec.droppedFrames ?? 0.1;
       const filters = [`drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='${window(flashes, FLASH_SEC)}'`];
-      // Frames are dropped at random (a variable frame rate) except while a flash is on, so the flash is always seen.
-      if (drop > 0) filters.push(`select='gt(random(0)\\,${drop})+${window(flashes, FLASH_SEC)}'`);
+      // Frames are dropped to make the frame rate variable, except while a flash is on, so the flash is always seen. The pattern is
+      // arithmetic on the frame number, not ffmpeg's `random()`: that one is a linear congruential generator whose first draws are
+      // near zero in ffmpeg 6.1 (Ubuntu 24.04, the CI runner), which dropped the first two frames, so the file started 67 ms late and
+      // the conform put every flash two frames early. Frame 0 is always kept; the rest are spread evenly over the same share.
+      if (drop > 0) filters.push(`select='gte(mod(n*37+11\\,100)\\,${(drop * 100).toFixed(4)})+${window(flashes, FLASH_SEC)}'`);
       if (options.cameraPicture === "barcode") {
         await ffmpeg([
           "-f", "lavfi", "-i", `testsrc2=s=${size}:r=${fps}:d=${mediaSec.toFixed(4)}`,

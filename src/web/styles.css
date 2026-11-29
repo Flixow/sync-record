@@ -370,6 +370,8 @@ audio[data-testid="pj-player"] { width: 100%; }
 .editor-status .pill { margin-left: auto; }
 .editor-toolbar { gap: 0.5rem; }
 .editor-toolbar .hint { margin-left: 0.25rem; }
+/* The text changes with every selection: a fixed basis keeps the toolbar from wrapping differently (and moving the words under the pointer) between "No words selected." and a count. */
+.editor-toolbar .sel-info { flex: 1 1 14em; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .timeline-wrap { display: flex; flex-direction: column; gap: 0.25rem; }
 canvas.timeline { display: block; width: 100%; height: 76px; border: 1px solid var(--input-border); border-radius: var(--r-control); background: rgb(255 255 255 / 88%); cursor: pointer; touch-action: none; }
 .timeline-time { text-align: right; font-variant-numeric: tabular-nums; }
