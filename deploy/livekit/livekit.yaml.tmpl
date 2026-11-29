@@ -22,15 +22,15 @@ rtc:
 turn:
   enabled: true
   # LiveKit hands browsers turn:<public ip>:3478 (udp) and turns:${TURN_HOST}:443 (tcp): the 443 is hardcoded, whatever
-  # tls_port is. The listener below is therefore reached by browsers only when TURN_ON_443=yes (nginx stream split).
+  # tls_port is. The listener below is therefore reached by browsers only through an nginx stream split on 443 (TURN_ON_443=yes, or
+  # the one the host already has: then this is 127.0.0.1:5349, the upstream of that split, and no bind restriction is rendered).
   domain: ${TURN_HOST}
   udp_port: 3478
   tls_port: 5349
-  # Certificate of ${TURN_HOST}: copied here by the certbot deploy hook (root:livekit 0640). LiveKit reads it at start.
-  cert_file: ${LIVEKIT_CONF_DIR}/tls/turn/fullchain.pem
-  key_file: ${LIVEKIT_CONF_DIR}/tls/turn/privkey.pem
-  bind_addresses:
-    - ${PUBLIC_IP}
+  # Certificate of ${TURN_HOST}: copied here by a certbot deploy hook (root:livekit 0640). LiveKit reads it at start.
+  cert_file: ${TURN_CERT_FILE}
+  key_file: ${TURN_KEY_FILE}
+${TURN_BIND_BLOCK}
 ${TURN_PROXY_BLOCK}
   # Relay sockets exist only to hand packets to this host's own media port; no client ever connects to them from outside.
   relay_range_start: 30000
