@@ -679,11 +679,10 @@ E2E_CDP_URL=http://127.0.0.1:9222 npm run test:e2e
 Everything runs with one worker because the participants share the machine, and without retries: a test that needs a retry
 is a flake to fix. The browser is software-rendered with fake devices, up to four encoders and a LiveKit room at once, so
 the default 5 s of `expect` is too short; `playwright.config.ts` sets 20 s for UI checks (waits that are slower by nature, such as
-the start of a take, state their own limit: 60 s for the recording badge). Measured on a shared 4-core VPS, from the click that
-started the take (then "Start recording"; the host's "Start take" has not been re-measured) to the recording badge: 4.4 to 6.6 s with nobody in the conversation (`session.spec.ts`, three runs) and 2.5 to
-11.1 s with both participants in it (`call.spec.ts` and `call-dead-server.spec.ts`, ten runs, two participants each). The load of
-the machine, which was shared with other work, moved these numbers more than the conversation did: the quietest runs of both
-kinds were about 2.5 to 3 s. Every spec that starts a take prints its own measurement (`take start` in the run output and in the
+the start of a take, state their own limit: 60 s for the recording badge). Measured on a shared 4-core VPS, from the host's click on "Start take" to the recording badge on each page: 0.5 to 1.6 s
+(`session.spec.ts` with nobody in the conversation, `call.spec.ts` and `call-dead-server.spec.ts` with both participants in it; one or two
+runs of each, one machine, load from other work moved the numbers more than the conversation did; older numbers from the per-person
+"Start recording" button, 4.4 to 11.1 s, no longer apply). Every spec that starts a take prints its own measurement (`take start` in the run output and in the
 report annotations).
 
 What runs (`tests/e2e/`):
