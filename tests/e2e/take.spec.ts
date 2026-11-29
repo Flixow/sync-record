@@ -16,7 +16,7 @@ import {
   participantByName,
   pidOf,
   prepareRecorder,
-  remoteAudioPeakDb,
+  expectHearing,
   removeE2EData,
   startTake,
   stopTake,
@@ -106,8 +106,8 @@ test("the host starts two takes: the ready guest records by itself, the guest wh
   await stopTake(host);
   await expectBackInConversation(everyone, 3);
   for (const page of everyone) await expectVideoFlowing(page);
-  expect(await remoteAudioPeakDb(host), "sound of the guests after the take").toBeGreaterThan(-50);
-  expect(await remoteAudioPeakDb(celina), "sound of the others after the take").toBeGreaterThan(-50);
+  await expectHearing(host, "sound of the guests after the take");
+  await expectHearing(celina, "sound of the others after the take");
   for (const page of everyone) await expectUploadsComplete(page);
   await expect(host.getByTestId("take-uploads")).toBeVisible(); // "Take 1 saved"
   await expect(host.getByTestId("take-upload-mine")).toHaveAttribute("data-done", "true");

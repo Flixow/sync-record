@@ -18,7 +18,7 @@ import {
   maxVolumeDb,
   participantByName,
   prepareRecorder,
-  remoteAudioPeakDb,
+  expectHearing,
   removeE2EData,
   startTake,
   stopTake,
@@ -76,12 +76,12 @@ test("without headphones the call gets its own processed microphone while the re
   await expect(bartek.getByTestId("call-mute")).toContainText("Mute");
   await expect(bartek.getByTestId("call-joined-muted")).toBeHidden();
   await expect(bartek.getByTestId("echo-note")).toBeVisible();
-  expect(await remoteAudioPeakDb(host), "the host hears Bartek's processed microphone").toBeGreaterThan(-50);
+  await expectHearing(host, "the host hears Bartek's processed microphone");
 
   // ---- Hanna, headphones: the call and the recording share one raw capture, no note ----
   expect((await liveMicCaptures(host)).map((capture) => capture.echoCancellation)).toEqual([false]);
   await expect(host.getByTestId("echo-note")).toBeHidden();
-  expect(await remoteAudioPeakDb(bartek), "Bartek hears Hanna").toBeGreaterThan(-50);
+  await expectHearing(bartek, "Bartek hears Hanna");
 
   // ---- a take: what is recorded is the raw capture, whatever the call uses ----
   await startTake(host);

@@ -12,6 +12,7 @@ import {
   pidOf,
   prepareRecorder,
   remoteAudioPeakDb,
+  expectHearing,
   removeE2EData,
   readManifest,
   startTake,
@@ -60,7 +61,7 @@ test("the host mutes a guest, then everybody: the real server mutes, the guest s
   await joinCall(bartek);
   await expectCallTiles([host, bartek], 2);
   await expect.poll(() => microphoneOnServer(sessionId, bartekId)).toBe("live");
-  expect(await remoteAudioPeakDb(host), "the host hears Bartek before any mute").toBeGreaterThan(-50);
+  await expectHearing(host, "the host hears Bartek before any mute");
 
   await startTake(host);
   await expectRecording([host, bartek]);
@@ -83,7 +84,7 @@ test("the host mutes a guest, then everybody: the real server mutes, the guest s
   await expect(bartek.getByTestId("call-mute")).toContainText("Mute");
   await expect.poll(() => microphoneOnServer(sessionId, bartekId)).toBe("live");
   await expect(host.getByTestId(`call-muted-${bartekId}`)).toHaveCount(0);
-  expect(await remoteAudioPeakDb(host), "the host hears Bartek again").toBeGreaterThan(-50);
+  await expectHearing(host, "the host hears Bartek again");
   await bartek.waitForTimeout(3000);
 
   // ---- mute everyone ----

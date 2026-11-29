@@ -12,7 +12,7 @@ import {
   liveMicCaptures,
   pidOf,
   prepareRecorder,
-  remoteAudioPeakDb,
+  expectHearing,
   removeE2EData,
   removeOpfs,
   startTake,
@@ -79,8 +79,8 @@ test("a guest who cannot record joins the conversation only: visible as call onl
   await expect(row).toHaveAttribute("data-readiness", "callOnly");
   await expect(row).toContainText("call only");
   await expect(host.getByTestId(`ready-${bartekId}`)).toHaveAttribute("data-readiness", "callOnly");
-  expect(await remoteAudioPeakDb(host), "the host hears the guest").toBeGreaterThan(-50);
-  expect(await remoteAudioPeakDb(bartek), "the guest hears the host").toBeGreaterThan(-50);
+  await expectHearing(host, "the host hears the guest");
+  await expectHearing(bartek, "the guest hears the host");
   await expectVideoFlowing(bartek);
 
   // ---- a take: the host records, the guest sees no take UI and records nothing ----
@@ -95,7 +95,7 @@ test("a guest who cannot record joins the conversation only: visible as call onl
   await expect(row).toHaveAttribute("data-readiness", "callOnly"); // still not "ready" or "recording"
   await stopTake(host);
   await expectVideoFlowing(bartek);
-  expect(await remoteAudioPeakDb(bartek), "the guest still hears the host after the take").toBeGreaterThan(-50);
+  await expectHearing(bartek, "the guest still hears the host after the take");
 
   // ---- the end: the conversation of the guest ends with the session, the manifest is the host's alone, the host's recording is whole ----
   await endSession(host, []);

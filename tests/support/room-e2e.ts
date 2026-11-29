@@ -482,6 +482,11 @@ export function remoteAudioPeakDb(page: Page, ms = 3000): Promise<number> {
   }, ms);
 }
 
+/** The page plays sound from the others (a few seconds' window each time: the fake microphone beeps, and a device re-opened after a take is silent for a moment). */
+export async function expectHearing(page: Page, what: string): Promise<void> {
+  await expect.poll(() => remoteAudioPeakDb(page, 2000), { message: what, timeout: 30_000 }).toBeGreaterThan(-50);
+}
+
 // ---- init scripts that count what the app asks the browser for (pass them in SeatOptions.init) ----
 
 type Counted = { __displayCaptures?: number; __mics?: MediaStreamTrack[] };
