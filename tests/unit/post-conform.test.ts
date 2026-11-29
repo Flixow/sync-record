@@ -107,6 +107,8 @@ describe.runIf(hasFfmpeg())("conform of a synthetic session (known offsets, drif
   let project: ProjectFile;
   const get = (route: string) => api(server, "GET", `/api/sessions/${SID}${route}`, { token });
 
+  // Building six minutes of three participants and conforming them takes 2 to 3 minutes on the CI runner, depending on the neighbours
+  // of the shared VM, and once passed the 300 s this hook had (a red check on a green tree). The limit only has to catch a hang.
   beforeAll(async () => {
     server = await startServer({ POST_MIN_FREE_GB: "0", POST_NICE: "10" });
     truth = await makeSyntheticSession({
@@ -125,7 +127,7 @@ describe.runIf(hasFfmpeg())("conform of a synthetic session (known offsets, drif
     expect(queued.status).toBe(202);
     await server.app.post.idle();
     project = ((await get("/project")).body as { project: ProjectFile }).project;
-  }, 300_000);
+  }, 600_000);
 
   afterAll(async () => {
     await server.close();

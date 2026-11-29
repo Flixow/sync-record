@@ -209,7 +209,9 @@ async function runResilience(hostSeat: HostSeat, proxy: CuttableProxy): Promise<
   await bartek.getByTestId("take-banner-start").click();
   await expect(bartek.getByTestId("rec-badge")).toBeVisible({ timeout: 60_000 });
   await expect(bartek.getByTestId("take-banner")).toBeHidden();
-  await bartek.waitForTimeout(3000);
+  // This segment ends in a reload (a crash for the recorder: its last chunk may never be written), and every track must last more than 2 s at the end
+  // (minDurationSec below). 3 s of recording left a file of 1.999 s once on the runner; 5 s leaves a margin of a chunk or two.
+  await bartek.waitForTimeout(5000);
 
   // ---- ... and reloads the page in the middle of the take: the page comes back to a running take it is not recording and does not start anything ----
   await bartek.reload();
