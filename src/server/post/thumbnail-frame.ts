@@ -105,7 +105,8 @@ export async function planFrame(ctx: FrameContext, request: FrameRequest): Promi
 
   const background: Background = ctx.saved.rev === 0 && request.kind === "short" ? { kind: "blur", sigma: 40 } : ctx.saved.background;
   const framing = camera ? thumbnailFraming(request.canvas, request.kind, request.side) : { compose: request.canvas, crop: null };
-  const video = layoutVideoGraph({ inputs: videoInputs, cards, canvas: framing.compose, fps: FPS, scenes: [shown], kept: [{ s: rel, e: rel + frame }], totalMs: rel + 2000, background });
+  // a cover is a still: no platform interface sits over it, so the picture fills the whole canvas (a Short's safe area would leave bars on every side)
+  const video = layoutVideoGraph({ inputs: videoInputs, cards, canvas: framing.compose, fps: FPS, scenes: [shown], kept: [{ s: rel, e: rel + frame }], totalMs: rel + 2000, background, fullBleed: true });
   if (!camera) return { inputs, graph: video.graph, label: video.label, subject, camera: false };
   const chain = [...(framing.crop ? [`crop=${framing.crop.w}:${framing.crop.h}:${framing.crop.x}:${framing.crop.y}`] : []), ...polishFilters(request.canvas)];
   return { inputs, graph: `${video.graph};\n${video.label}${chain.join(",")}[pol]`, label: "[pol]", subject, camera: true };

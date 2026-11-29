@@ -345,7 +345,7 @@ and text step goes through three things:
    shows it on the chosen frame the way the server will place it.
 3. **Picture.** `POST /api/sessions/<id>/project/jobs` with `{"kind":"thumbnail","params":{"atMs":…,"kind":"video","text":"…","color":"white","side":"left"}}`
    renders 3840x2160 (2160x3840 for a Short) from the original recording: the speaker's camera alone, enlarged 1.25 times with the face
-   placed opposite the text (a Short is not enlarged), a little contrast, saturation and sharpening, a soft vignette, then the
+   placed opposite the text (a Short is not enlarged, but its camera fills the whole 9:16 picture, cropped around the face: no bars, no safe-area inset), a little contrast, saturation and sharpening, a soft vignette, then the
    headline in bold Noto Sans with an outline, at the largest size that fits its third of the picture. A dark translucent plate
    goes behind the text only when the picture under it is bright (mean luma above 110).
 
