@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { issueToken } from "../../src/server/tokens.js";
 import type { JobRecord } from "../../src/shared/project.js";
+import { newPlan } from "../../src/shared/scenes.js";
 import { HOOK_MAX_WORDS } from "../../src/shared/thumb-style.js";
 import { api, hasFfmpeg, SECRET, startServer, type TestServer } from "./helpers.js";
 import { probeJson } from "../support/measure.js";
@@ -33,6 +34,13 @@ function talk(): Line[] {
 async function differenceIn(a: string, b: string, region: { x: number; y: number; w: number; h: number }): Promise<number> {
   const { stdout } = await run("ffmpeg", ["-v", "error", "-nostdin", "-i", a, "-i", b, "-filter_complex", `[0][1]blend=all_mode=difference,crop=${region.w}:${region.h}:${region.x}:${region.y},format=gray,signalstats,metadata=mode=print:key=lavfi.signalstats.YAVG:file=-`, "-frames:v", "1", "-f", "null", "-"]);
   const match = /YAVG=([\d.]+)/u.exec(stdout);
+  return Number(match?.[1]);
+}
+
+/** Brightest luma (0-255) in the part `w`x`h` at `x`,`y` of a picture: a flat dark background gives a low number, any picture a high one. */
+async function peakLumaIn(file: string, region: { x: number; y: number; w: number; h: number }): Promise<number> {
+  const { stdout } = await run("ffmpeg", ["-v", "error", "-nostdin", "-i", file, "-vf", `crop=${region.w}:${region.h}:${region.x}:${region.y},format=gray,signalstats,metadata=mode=print:key=lavfi.signalstats.YMAX:file=-`, "-frames:v", "1", "-f", "null", "-"]);
+  const match = /YMAX=([\d.]+)/u.exec(stdout);
   return Number(match?.[1]);
 }
 
@@ -168,6 +176,22 @@ describe.runIf(hasFfmpeg())("thumbnail previews, hooks and the headline thumbnai
     expect(exports.filter((item) => item.preset === "thumbnail-video")).toHaveLength(4);
     expect(exports.filter((item) => item.preset === "thumbnail-short")).toHaveLength(1);
     expect((await readFile(left.file)).subarray(0, 2).toString("hex")).toBe("ffd8");
+  }, 300_000);
+
+  it("fills the whole vertical cover with the camera: no bars where the safe area of a Short lies, on a saved dark background too", async () => {
+    // a layout saved in the editor (revision 1, the default dark colour) is what showed the bars: the picture sat inside the safe area
+    const scenes = path.join(server.dir, "post", SID, "scenes.json");
+    await writeFile(scenes, JSON.stringify({ schemaVersion: 1, rev: 1, updatedAtMs: 1, plan: newPlan(), aspect: "9:16", background: { kind: "color", color: "#0d0f12" } }));
+    try {
+      const job = await finished(await api(server, "POST", url("/jobs"), { token, json: { kind: "thumbnail", params: { atMs: 20_000, kind: "short" } } }));
+      const file = projectFile((job.result as { file: string }).file);
+      expect(await sizeOf(file)).toEqual([2160, 3840]);
+      // the former bars: the bottom 22% of the height, the top 10%, and the left 6% and right 14% of the width (a flat dark colour peaks at about 16)
+      const bars = { bottom: { x: 0, y: 3100, w: 2160, h: 700 }, top: { x: 0, y: 40, w: 2160, h: 300 }, left: { x: 0, y: 800, w: 120, h: 2400 }, right: { x: 2040, y: 800, w: 120, h: 2400 } };
+      for (const [name, region] of Object.entries(bars)) expect(await peakLumaIn(file, region), name).toBeGreaterThan(40);
+    } finally {
+      await rm(scenes, { force: true });
+    }
   }, 300_000);
 
   it("rejects a moment outside the recording", async () => {

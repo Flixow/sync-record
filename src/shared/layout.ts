@@ -123,6 +123,8 @@ export interface LayoutInput {
   background?: Background;
   /** Per source id, the point (0..1 of the source picture) the crop centres on. Default: the centre, a face in a camera picture sits in its upper third. */
   focus?: Record<string, { x: number; y: number }>;
+  /** Draw on the whole canvas, not inside the safe area of vertical video: for a still (a thumbnail) that no platform interface covers. */
+  fullBleed?: boolean;
 }
 
 /** Where a face usually is in a webcam picture, when the caller does not know: centred, in the upper third. */
@@ -150,11 +152,11 @@ function validate(input: LayoutInput): void {
   }
 }
 
-/** The area the pictures use: the whole canvas, on vertical video the part clear of the platform's interface (inset to even pixels). */
-function frameOf(canvas: Canvas): Rect {
+/** The area the pictures use: the whole canvas, on vertical video the part clear of the platform's interface (inset to even pixels) unless `fullBleed`. */
+function frameOf(canvas: Canvas, fullBleed: boolean): Rect {
   const width = evenDown(canvas.width);
   const height = evenDown(canvas.height);
-  if (canvas.height <= canvas.width) return { x: 0, y: 0, w: width, h: height };
+  if (fullBleed || canvas.height <= canvas.width) return { x: 0, y: 0, w: width, h: height };
   const safe = safeArea({ width, height });
   const x = evenUp(safe.x);
   const y = evenUp(safe.y);
@@ -190,8 +192,8 @@ function pick(layout: LayoutId, sources: LayoutSource[]): { layout: LayoutId; pi
   return { layout: effectiveLayout(layout, count), picked: sources.slice(0, count) };
 }
 
-function boxes(layout: LayoutId, picked: LayoutSource[], canvas: Canvas, gap: number): Box[] {
-  const frame = frameOf(canvas);
+function boxes(layout: LayoutId, picked: LayoutSource[], canvas: Canvas, gap: number, fullBleed: boolean): Box[] {
+  const frame = frameOf(canvas, fullBleed);
   const portrait = canvas.height > canvas.width;
   const [first, second, third, fourth] = picked;
   if (!first) return [];
@@ -280,7 +282,7 @@ export function computeTiles(input: LayoutInput): { tiles: Tile[]; background: B
   const background = input.background ?? DEFAULT_BACKGROUND;
   const gap = input.gap === undefined ? defaultGap(input.canvas) : Math.max(0, evenNear(input.gap));
   const { layout, picked } = pick(input.layout, input.sources);
-  const tiles = boxes(layout, picked, input.canvas, gap).map((placed): Tile => {
+  const tiles = boxes(layout, picked, input.canvas, gap, input.fullBleed === true).map((placed): Tile => {
     const source = placed.source;
     // a card has no recording behind it: it is drawn at exactly the size of its box, so nothing is cropped or letterboxed
     if (source.kind === "card") {
