@@ -51,6 +51,7 @@ export const SWEEP_INTERVAL_MS = 5000;
 interface Presence {
   state: PresenceState;
   kinds: TrackKind[];
+  callOnly: boolean;
 }
 
 interface TrackRuntime {
@@ -427,7 +428,7 @@ export class Collector {
     const runtime = await this.load(sid);
     const participant = this.seated(runtime, pid);
     const before = runtime.presence.get(pid)?.state;
-    runtime.presence.set(pid, { state: request.state, kinds: request.kinds });
+    runtime.presence.set(pid, { state: request.state, kinds: request.kinds, callOnly: request.callOnly === true });
     if (request.consentVersion !== undefined && participant.consent === null) {
       participant.consent = { version: request.consentVersion, atMs: this.now() };
       await this.persist(runtime);
@@ -848,6 +849,7 @@ export class Collector {
           status: participant.status,
           state: presence?.state ?? "idle",
           kinds: presence?.kinds ?? [],
+          ...(presence?.callOnly ? { callOnly: true } : {}),
         };
       });
   }

@@ -1,7 +1,7 @@
 import { ApiError, publicApi, saveCredentials } from "../lib/api.js";
+import { describeCode } from "../lib/api-errors.js";
 import { h } from "../lib/dom.js";
 import { t } from "../i18n/index.js";
-import { MAX_PARTICIPANTS } from "../../shared/protocol.js";
 import { card, page } from "./layout.js";
 
 /** Name form for someone who opened an invite link. The token comes from the URL fragment and is never sent as a path. */
@@ -14,8 +14,9 @@ export function joinView(sid: string, inviteToken: string | null, navigate: (pat
 
   const messageFor = (cause: unknown): string => {
     if (cause instanceof ApiError) {
-      if (cause.code === "session_full") return t("join.full", { max: MAX_PARTICIPANTS });
-      if (cause.code === "session_ended") return t("join.ended");
+      // session_locked, session_full, join_limit, lobby_full, rate_limited and the rest have their own wording.
+      const described = describeCode(cause.code, cause.body, t);
+      if (described !== null) return described;
       if (cause.code === "session_not_found") return t("join.notFound");
       if (cause.status === 401 || cause.status === 403) return t("join.invalid");
     }

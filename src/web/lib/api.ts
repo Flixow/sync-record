@@ -21,6 +21,15 @@ import type {
   UploadResponse,
 } from "../../shared/protocol.js";
 
+/** Refusal codes that say where the participant stands: any call of a participant may answer with one of them. */
+export const MEMBERSHIP_CODES = ["not_admitted", "removed", "left"] as const;
+export type MembershipCode = (typeof MEMBERSHIP_CODES)[number];
+
+export function membershipCode(error: unknown): MembershipCode | null {
+  if (!(error instanceof ApiError) || error.status !== 403) return null;
+  return MEMBERSHIP_CODES.find((code) => code === error.code) ?? null;
+}
+
 const UPLOAD_BASE_TIMEOUT_MS = 30_000;
 const SLOWEST_UPLOAD_BYTES_PER_SECOND = 32 * 1024;
 
@@ -84,44 +93,59 @@ export class SessionApi {
   constructor(
     readonly sid: string,
     public token: string,
+    /** Called when any call is refused with `not_admitted`, `removed` or `left`: the participant's place in the session is not what the page assumed. */
+    private readonly onMembership?: (code: MembershipCode) => void,
   ) {}
 
   private path(suffix = ""): string {
     return `/api/sessions/${this.sid}${suffix}`;
   }
 
-  view = () => call<SessionView>("GET", this.path(), { token: this.token });
-  claimLink = () => call<ClaimLinkResponse>("POST", this.path("/claim-links"), { token: this.token, json: {} });
-  callToken = () => call<CallTokenResponse>("POST", this.path("/call-token"), { token: this.token, json: {} });
-  clock = () => call<ClockResponse>("POST", this.path("/clock"), { token: this.token, timeoutMs: 4000 });
-  status = (request: StatusRequest) => call<void>("POST", this.path("/status"), { token: this.token, json: request });
-  marker = () => call<MarkerEvent>("POST", this.path("/markers"), { token: this.token, json: {} });
-  end = (force: boolean) => call<Manifest>("POST", this.path("/end"), { token: this.token, json: { force } });
-  manifest = () => call<Manifest>("GET", this.path("/manifest"), { token: this.token });
-  declare = (request: DeclareTrackRequest) => call<TrackStateResponse>("POST", this.path("/tracks"), { token: this.token, json: request });
-  trackState = (tid: string) => call<TrackStateResponse>("GET", this.path(`/tracks/${tid}`), { token: this.token });
+  view = () => this.call<SessionView>("GET", this.path(), { token: this.token });
+  claimLink = () => this.call<ClaimLinkResponse>("POST", this.path("/claim-links"), { token: this.token, json: {} });
+  callToken = () => this.call<CallTokenResponse>("POST", this.path("/call-token"), { token: this.token, json: {} });
+  clock = () => this.call<ClockResponse>("POST", this.path("/clock"), { token: this.token, timeoutMs: 4000 });
+  status = (request: StatusRequest) => this.call<void>("POST", this.path("/status"), { token: this.token, json: request });
+  marker = () => this.call<MarkerEvent>("POST", this.path("/markers"), { token: this.token, json: {} });
+  end = (force: boolean) => this.call<Manifest>("POST", this.path("/end"), { token: this.token, json: { force } });
+  manifest = () => this.call<Manifest>("GET", this.path("/manifest"), { token: this.token });
+  declare = (request: DeclareTrackRequest) => this.call<TrackStateResponse>("POST", this.path("/tracks"), { token: this.token, json: request });
+  trackState = (tid: string) => this.call<TrackStateResponse>("GET", this.path(`/tracks/${tid}`), { token: this.token });
   upload = (tid: string, offset: number, body: ArrayBuffer, sha256: string) =>
-    call<UploadResponse>("PUT", this.path(`/tracks/${tid}/data?offset=${offset}`), {
+    this.call<UploadResponse>("PUT", this.path(`/tracks/${tid}/data?offset=${offset}`), {
       token: this.token,
       body,
       headers: { "x-sha256": sha256, "content-type": "application/octet-stream" },
       timeoutMs: Math.ceil(UPLOAD_BASE_TIMEOUT_MS + (body.byteLength / SLOWEST_UPLOAD_BYTES_PER_SECOND) * 1000), // AbortSignal.timeout wants whole milliseconds
     });
   finalize = (tid: string, request: FinalizeRequest) =>
-    call<TrackStateResponse>("POST", this.path(`/tracks/${tid}/finalize`), { token: this.token, json: request });
+    this.call<TrackStateResponse>("POST", this.path(`/tracks/${tid}/finalize`), { token: this.token, json: request });
 
   // ---- session membership and host controls (see the API table of ADR 0001) ----
 
   /** The participant leaves the session: their seat is freed, what they recorded stays. */
-  leave = () => call<void>("POST", this.path("/leave"), { token: this.token, json: {} });
-  updateSettings = (request: UpdateSettingsRequest) => call<SettingsResponse>("PATCH", this.path("/settings"), { token: this.token, json: request });
-  takeStart = () => call<TakeResponse>("POST", this.path("/take/start"), { token: this.token, json: {} });
-  takeStop = () => call<TakeResponse>("POST", this.path("/take/stop"), { token: this.token, json: {} });
-  admit = (participantId: string) => call<ParticipantActionResponse>("POST", this.participantPath(participantId, "admit"), { token: this.token, json: {} });
-  deny = (participantId: string) => call<ParticipantActionResponse>("POST", this.participantPath(participantId, "deny"), { token: this.token, json: {} });
-  remove = (participantId: string) => call<ParticipantActionResponse>("POST", this.participantPath(participantId, "remove"), { token: this.token, json: {} });
-  mute = (participantId: string) => call<MuteResponse>("POST", this.participantPath(participantId, "mute"), { token: this.token, json: {} });
-  muteAll = () => call<MuteResponse>("POST", this.path("/participants/mute-all"), { token: this.token, json: {} });
+  leave = () => this.call<void>("POST", this.path("/leave"), { token: this.token, json: {} });
+  /** A participant who left (or whose seat was released as abandoned) takes a seat again: the answer carries a fresh token. */
+  rejoin = () => this.call<JoinResponse>("POST", this.path("/rejoin"), { token: this.token, json: {} });
+  updateSettings = (request: UpdateSettingsRequest) => this.call<SettingsResponse>("PATCH", this.path("/settings"), { token: this.token, json: request });
+  takeStart = () => this.call<TakeResponse>("POST", this.path("/take/start"), { token: this.token, json: {} });
+  takeStop = () => this.call<TakeResponse>("POST", this.path("/take/stop"), { token: this.token, json: {} });
+  admit = (participantId: string) => this.call<ParticipantActionResponse>("POST", this.participantPath(participantId, "admit"), { token: this.token, json: {} });
+  deny = (participantId: string) => this.call<ParticipantActionResponse>("POST", this.participantPath(participantId, "deny"), { token: this.token, json: {} });
+  remove = (participantId: string) => this.call<ParticipantActionResponse>("POST", this.participantPath(participantId, "remove"), { token: this.token, json: {} });
+  mute = (participantId: string) => this.call<MuteResponse>("POST", this.participantPath(participantId, "mute"), { token: this.token, json: {} });
+  muteAll = () => this.call<MuteResponse>("POST", this.path("/participants/mute-all"), { token: this.token, json: {} });
+
+  /** Every call of a participant goes through here: a refusal that says where they stand (lobby, removed, left) is reported to `onMembership` before it is thrown. */
+  private async call<T>(method: string, path: string, options: Parameters<typeof call>[2]): Promise<T> {
+    try {
+      return await call<T>(method, path, options);
+    } catch (error) {
+      const code = membershipCode(error);
+      if (code) this.onMembership?.(code);
+      throw error;
+    }
+  }
 
   private participantPath(participantId: string, action: string): string {
     return this.path(`/participants/${encodeURIComponent(participantId)}/${action}`);
