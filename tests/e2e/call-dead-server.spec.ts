@@ -8,7 +8,7 @@ import {
   launchE2EBrowser,
   prepareRecorder,
   removeE2EData,
-  startTake,
+  startTakeTimed,
   stopTakeAndEndSession,
 } from "../support/room-e2e.js";
 
@@ -48,7 +48,7 @@ test("the media server dies mid-take: both recordings stay complete and the call
   await joinCall(guest);
   await expectCallTiles([host, guest], 2);
 
-  await startTake(host, [host, guest], "call joined");
+  await startTakeTimed(host, [host, guest], "call joined");
   const recordingSince = Date.now();
   await host.waitForTimeout(3000);
 

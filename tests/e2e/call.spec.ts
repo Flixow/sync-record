@@ -10,7 +10,7 @@ import {
   prepareRecorder,
   shareScreen,
   removeE2EData,
-  startTake,
+  startTakeTimed,
   stopTakeAndEndSession,
 } from "../support/room-e2e.js";
 
@@ -73,7 +73,7 @@ test("two participants talk in the conversation next to the recording, which is 
   await host.locator("section.card", { has: host.getByTestId("call-grid") }).screenshot({ path: test.info().outputPath("call-grid.png") });
 
   // ---- a take starts: the conversation goes on, the guest's recorded screen shows up as a tile for the host ----
-  await startTake(host, [host, guest], "call joined");
+  await startTakeTimed(host, [host, guest], "call joined");
   await shareScreen(guest); // recorded as a screen track from now on and shown to the others as a tile
   await expect(host.getByTestId("call-tile-screen-p2-bartek")).toBeVisible({ timeout: 30_000 });
   await expect(guest.getByTestId("call-tile-screen-p2-bartek")).toHaveCount(0); // you do not see your own screen back

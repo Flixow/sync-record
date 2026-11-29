@@ -4,7 +4,7 @@ import path from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { E2E_DATA_DIR } from "../../playwright.config.js";
 import { prepareEpisode } from "../support/project-page.js";
-import { RoomHarness, joinRunningTake, launchE2EBrowser, startTake, stopTakeAndEndSession } from "../support/room-e2e.js";
+import { RoomHarness, joinRunningTake, launchE2EBrowser, startTakeTimed, stopTakeAndEndSession } from "../support/room-e2e.js";
 
 interface ManifestTrack {
   kind: string;
@@ -115,7 +115,7 @@ test("two participants record, one tab is killed and resumes, the collector outp
   // there is no per-person "Start recording" outside a take: recording starts with the host's take
   await expect(host.getByTestId("start-recording")).toHaveCount(0);
   await expect(guest.getByTestId("start-recording")).toHaveCount(0);
-  await startTake(host, [host, guest], "no conversation joined");
+  await startTakeTimed(host, [host, guest], "no conversation joined");
   // the screen picker needs the guest's own click: the share starts a screen recorder of the running take
   if (sharesAtStart) await guest.getByTestId("share-screen").click();
   await expect(host.getByTestId("clap-prompt")).toBeVisible();

@@ -241,7 +241,7 @@ export function noteTakeStart(label: string, clickedAtMs: number): number {
  * The host starts the take (their "Start take"); every page in `recording` shows the recording badge once its recorders run. Returns how long
  * the slowest page took, in ms (see `noteTakeStart`). Recording starts only this way: there is no per-person "Start recording" outside a take.
  */
-export async function startTake(host: Page, recording: readonly Page[], label: string): Promise<number> {
+export async function startTakeTimed(host: Page, recording: readonly Page[], label: string): Promise<number> {
   const clicked = Date.now();
   await host.getByTestId("start-take").click();
   let slowest = 0;
