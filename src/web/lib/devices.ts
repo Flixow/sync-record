@@ -27,6 +27,16 @@ export function openMic(deviceId?: string): Promise<MediaStream> {
   });
 }
 
+/**
+ * Microphone with echo cancellation, noise suppression and auto gain on: what the conversation sends when the participant
+ * has no headphones, and what a device that is not recorded (call only) uses. Never recorded: the master audio stays raw.
+ */
+export function openProcessedMic(deviceId?: string): Promise<MediaStream> {
+  return navigator.mediaDevices.getUserMedia({
+    audio: { ...exact(deviceId), echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+  });
+}
+
 export function openCamera(deviceId?: string): Promise<MediaStream> {
   return navigator.mediaDevices.getUserMedia({
     video: { ...exact(deviceId), width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },

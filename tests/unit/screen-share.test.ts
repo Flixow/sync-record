@@ -5,20 +5,18 @@ const audio: RecorderState = { kind: "audio", active: true };
 const camera: RecorderState = { kind: "camera", active: true };
 const screen = (active: boolean): RecorderState => ({ kind: "screen", active });
 
-describe("screen share controls during a take", () => {
-  it("offers Share only while recording with no screen running, and Stop only while one runs", () => {
-    expect(screenControls(false, [], false)).toEqual({ share: false, stop: false });
-    expect(screenControls(true, [audio, camera], false)).toEqual({ share: true, stop: false });
-    expect(screenControls(true, [audio, camera, screen(true)], false)).toEqual({ share: false, stop: true });
-    // after Stop the same take can share again, as often as needed
-    expect(screenControls(true, [audio, camera, screen(false)], false)).toEqual({ share: true, stop: false });
-    expect(screenControls(true, [audio, screen(false), screen(false)], false)).toEqual({ share: true, stop: false });
-    // a finished take offers neither, even if a recorder is still winding down
-    expect(screenControls(false, [audio, screen(true)], false)).toEqual({ share: false, stop: false });
+describe("screen share controls", () => {
+  it("offers Share while in the conversation or a take with nothing shared, and Stop only while a share runs", () => {
+    expect(screenControls(false, false, false)).toEqual({ share: false, stop: false });
+    expect(screenControls(true, false, false)).toEqual({ share: true, stop: false });
+    expect(screenControls(true, true, false)).toEqual({ share: false, stop: true });
+    // a share survives the end of a take and the call: it can always be stopped
+    expect(screenControls(false, true, false)).toEqual({ share: false, stop: true });
   });
 
   it("does not offer a second Share while the picker is open", () => {
-    expect(screenControls(true, [audio], true)).toEqual({ share: false, stop: false });
+    expect(screenControls(true, false, true)).toEqual({ share: false, stop: false });
+    expect(screenControls(true, true, true)).toEqual({ share: false, stop: true });
   });
 
   it("keeps the take going when the screen stops and ends it only when nothing records any more", () => {
