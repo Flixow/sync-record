@@ -65,7 +65,7 @@ test("the lobby: a waiting guest can neither record nor call, the host admits on
 
   // ---- the host admits him: he gets the conversation and joins it ----
   await host.getByTestId(`admit-${bartekId}`).click();
-  await expect(bartek.getByTestId("call-join")).toBeVisible({ timeout: 30_000 });
+  await expect(bartek.getByTestId("call-leave")).toBeVisible({ timeout: 30_000 }); // admission from the lobby joins the conversation by itself
   await expect(bartek.getByTestId("prepare-card")).toBeVisible();
   await expect(bartek.getByTestId("membership-title")).toBeHidden();
   await expect(host.getByTestId(`waiting-${bartekId}`)).toHaveCount(0);
@@ -73,7 +73,7 @@ test("the lobby: a waiting guest can neither record nor call, the host admits on
   await prepareRecorder(host);
   await prepareRecorder(bartek);
   await joinCall(host);
-  await joinCall(bartek);
+  await expect(bartek.getByTestId("call-leave")).toBeVisible();
   await expectCallTiles([host, bartek], 2);
 
   // ---- Celina waits and is denied: she is out, with the removed screen, and the host's list is empty again ----
@@ -82,7 +82,7 @@ test("the lobby: a waiting guest can neither record nor call, the host admits on
   const celinaId = pidOf(3, "Celina");
   await expect(celina.getByTestId("membership-title")).toHaveText("Waiting to be let in");
   await host.getByTestId(`deny-${celinaId}`).click();
-  await expect(celina.getByTestId("membership-title")).toHaveText("You were removed from this session", { timeout: 30_000 });
+  await expect(celina.getByTestId("membership-title")).toHaveText("The host did not let you in", { timeout: 30_000 });
   await expect(celina.getByTestId("call-join")).toBeHidden();
   await expect(celina.getByTestId("prepare-card")).toBeHidden();
   await expect(host.getByTestId(`waiting-${celinaId}`)).toHaveCount(0);
