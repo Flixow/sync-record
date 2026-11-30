@@ -15,6 +15,7 @@ import { exportPanel, type ExportPanel } from "./export-panel.js";
 import { claimLinkPanel } from "./access.js";
 import { failureBanner, progressBar, stageLabel } from "./job-status.js";
 import { banner, card, page, scrollable } from "./layout.js";
+import { suppressNativeContextMenu } from "../lib/native-menu.js";
 import { episodeTimeline, type EpisodeTimeline } from "./episode-timeline.js";
 import { layoutPanel, type LayoutPanel } from "./layout-panel.js";
 import { sceneSources } from "./scene-sources.js";
@@ -819,6 +820,8 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     h("div", { class: "ws-main" }, stageSection, h("section", { class: "card ws-body", "aria-label": t("nle.inspector"), "data-testid": "pj-inspector" }, tabs.panels)),
     tlDock,
   );
+  // the editor (episode step) never shows the browser's own menu; its own menu opens where it has one, editable fields keep theirs
+  suppressNativeContextMenu(workspace, () => workspace.classList.contains("ws-nle"));
   // the sound of the player was mixed from other levels than the project has now: one click rebuilds it (opening a page never starts a job)
   const staleHost = h("div", { class: "ws-notice" });
   const stepBar = h("div", { class: "card ws-steps", hidden: true }, tabs.bar);
