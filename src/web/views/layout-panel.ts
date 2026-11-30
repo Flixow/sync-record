@@ -12,8 +12,10 @@ import { formatClock } from "../lib/time.js";
 import { getLang, t, type MessageKey } from "../i18n/index.js";
 import { banner } from "./layout.js";
 import { layoutPreview } from "./layout-preview.js";
-import { sceneSources } from "./scene-sources.js";
+import { sceneSources, studioSources } from "./scene-sources.js";
 import { clipOverlay } from "./caption-overlay.js";
+import { lookNoticeLines, projectHasStudio } from "../lib/look-notice.js";
+import { SCENE_LOOKS, type SceneLook } from "../../shared/studio-scene.js";
 import type { Stage } from "./stage.js";
 
 const ASPECTS: readonly Aspect[] = ["16:9", "9:16", "1:1"];
@@ -58,7 +60,8 @@ const option = (value: string, label: string, selected: boolean): HTMLOptionElem
 export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, state: SceneState, settings: ProjectState["settings"]): LayoutPanel {
   // ---- the preview, above the player ---------------------------------------------------------------------------------
   const sources = sceneSources(api, project, state.sources);
-  const preview = layoutPreview(stg, sources, { scenes: state.scenes, aspect: state.aspect, background: state.background });
+  const withStudio = projectHasStudio(project);
+  const preview = layoutPreview(stg, [...sources, ...(withStudio ? studioSources(api, project, sources) : [])], { scenes: state.scenes, aspect: state.aspect, background: state.background });
   const previewLabel = h("p", { class: "hint", "data-testid": "pj-lay-preview-label" }, t("pj.lay.preview"));
   stg.previewSlot.replaceChildren(previewLabel, preview.el);
   // the captions and the hook card of a short that plays are drawn over the picture, from the same layout the render burns in
@@ -76,6 +79,9 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
   const pressed = (button: HTMLElement, on: boolean): void => button.setAttribute("aria-pressed", String(on));
   const layoutButtons = new Map<LayoutId, HTMLButtonElement>(
     LAYOUT_IDS.map((id) => [id, h("button", { type: "button", class: "btn btn-small toggle", "data-testid": `pj-lay-layout-${id}`, onclick: () => state.setParams({ layout: id }) }, t(`pj.lay.layout.${id}`))]),
+  );
+  const lookButtons = new Map<SceneLook, HTMLButtonElement>(
+    SCENE_LOOKS.map((look) => [look, h("button", { type: "button", class: "btn btn-small toggle", "data-testid": `pj-lay-look-${look}`, onclick: () => state.setLook(look) }, t(`pj.look.${look}`))]),
   );
   const aspectButtons = new Map<Aspect, HTMLButtonElement>(
     ASPECTS.map((aspect) => [aspect, h("button", { type: "button", class: "btn btn-small toggle", "data-testid": `pj-lay-aspect-${aspect}`, onclick: () => state.setAspect(aspect) }, t(ASPECT_LABEL[aspect]))]),
@@ -191,13 +197,20 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
         },
         ...sources.map((source) => option(source.id, source.name, source.id === featured)),
       );
+      const lookSelect = h(
+        "select",
+        { class: "select-small", "data-testid": "pj-lay-scene-look", "data-scene": start, "aria-label": t("pj.look.col"), onchange: () => state.addOverride({ s: scene.s, e: scene.e, look: lookSelect.value as SceneLook }) },
+        ...SCENE_LOOKS.map((look) => option(look, t(`pj.look.${look}`), look === scene.look)),
+      );
+      const notes = withStudio ? lookNoticeLines(project, [scene]) : [];
       return h(
         "tr",
-        { "data-testid": "pj-lay-scene", "data-start": start, "data-end": String(scene.e), "data-layout": scene.layout, "data-state": own ? "manual" : "auto" },
+        { "data-testid": "pj-lay-scene", "data-look": scene.look ?? "", "data-start": start, "data-end": String(scene.e), "data-layout": scene.layout, "data-state": own ? "manual" : "auto" },
         h("td", { class: "num" }, h("button", { type: "button", class: "link-button", title: t("pj.lay.seek"), "data-testid": "pj-lay-scene-go", onclick: () => stg.seek(scene.s) }, formatClock(scene.s))),
         h("td", { class: "num" }, formatClock(scene.e - scene.s)),
         h("td", {}, layoutSelect),
         h("td", {}, sourceSelect),
+        ...(withStudio ? [h("td", {}, lookSelect, ...notes.map((note) => h("p", { class: "hint", role: "status", "data-testid": "pj-lay-look-note" }, note)))] : []),
         h(
           "td",
           {},
@@ -243,6 +256,8 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
   function sync(): void {
     const { params } = state.plan;
     for (const [id, button] of layoutButtons) pressed(button, params.layout === id);
+    const looks = new Set(state.scenes.map((scene) => scene.look));
+    for (const [look, button] of lookButtons) pressed(button, looks.size === 1 && looks.has(look));
     for (const [aspect, button] of aspectButtons) pressed(button, state.aspect === aspect);
     fitSelect.value = params.fit ?? "auto";
     kindSelect.value = state.background.kind;
@@ -349,6 +364,8 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
     h(
       "div",
       { class: "lay-controls" },
+      withStudio ? field(t("pj.look.title"), ...lookButtons.values()) : null,
+      withStudio ? h("p", { class: "hint", "data-testid": "pj-lay-look-hint" }, t("pj.look.hint")) : null,
       field(t("pj.lay.layout"), ...layoutButtons.values()),
       field(t("pj.lay.aspect"), ...aspectButtons.values()),
       field(t("pj.lay.fit"), fitSelect),
@@ -370,7 +387,7 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
       h(
         "table",
         { class: "data-table" },
-        h("thead", {}, h("tr", {}, h("th", {}, t("pj.lay.col.start")), h("th", {}, t("pj.lay.col.length")), h("th", {}, t("pj.lay.col.layout")), h("th", {}, t("pj.lay.col.source")), h("th", {}, t("pj.lay.col.manual")))),
+        h("thead", {}, h("tr", {}, h("th", {}, t("pj.lay.col.start")), h("th", {}, t("pj.lay.col.length")), h("th", {}, t("pj.lay.col.layout")), h("th", {}, t("pj.lay.col.source")), ...(withStudio ? [h("th", {}, t("pj.look.col"))] : []), h("th", {}, t("pj.lay.col.manual")))),
         tbody,
       ),
     ),

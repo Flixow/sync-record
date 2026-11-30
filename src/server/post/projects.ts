@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
+import { cameraOfSegment } from "../../shared/studio-scene.js";
 import { estimateDrift, recordedEndMs } from "../../shared/drift.js";
 import { ID_PATTERN, type Manifest, type ManifestTrack } from "../../shared/protocol.js";
 import { DEFAULT_FPS, EMPTY_TRANSCRIPT, PROJECT_SCHEMA_VERSION, type ProjectFile, type ProjectHighlight, type ProjectSource } from "../../shared/project.js";
@@ -128,9 +129,9 @@ export class ProjectStore {
     if (!raw) throw new HttpError(409, "session_not_ended");
     const manifest = JSON.parse(raw.toString("utf8")) as Manifest;
     if (manifest.endedAtServerMs === null) throw new HttpError(409, "session_not_ended");
-    // A studio track is an addition beside the raw camera track (ADR 0001, D17): the project is built from the raw tracks only, and a studio track that is
-    // still uploading never holds it back. The studio scene of the editor reads it from the manifest later.
-    const tracks = manifest.participants.flatMap((participant) => participant.tracks.filter((track) => track.kind !== "studio").map((track) => ({ participant, track })));
+    // A studio track is an addition beside the raw camera track (ADR 0001, D17, D18): it becomes a source of the project like the others and is
+    // waited for like them, so the project is complete when it is made. One that failed is skipped, and the camera shows in its place.
+    const tracks = manifest.participants.flatMap((participant) => participant.tracks.map((track) => ({ participant, track })));
     if (tracks.some(({ track }) => track.status === "receiving" || track.status === "pending")) throw new HttpError(409, "tracks_pending");
     const usable = tracks.filter(({ track }) => track.status === "ok" && track.file !== null);
     if (usable.length === 0) throw new HttpError(409, "no_tracks");
@@ -140,11 +141,43 @@ export class ProjectStore {
   private async fromManifest(manifest: Manifest, usable: { participant: Manifest["participants"][number]; track: ManifestTrack }[]): Promise<ProjectFile> {
     const sid = manifest.sessionId;
     const drafts: { source: ProjectSource; startServerMs: number }[] = [];
+    const studioDrafts: { source: ProjectSource; startServerMs: number; studio: NonNullable<ManifestTrack["studio"]> }[] = [];
     for (const { participant, track } of usable) {
       const sourceKey = `session/${sid}/${participant.participantId}/${track.file}`;
       const local = await this.localSource(sid, sourceKey, track.trackId);
       const probe = await probeMedia(this.config.ffprobePath, local);
       if (probe.durationSec <= 0) continue;
+      if (track.kind === "studio") {
+        // a studio recording follows the clock of the camera it was made from: its drift is the camera's (set below), never a measurement of its own,
+        // because the container length of a variable frame rate recording is only good to about a frame
+        if (!track.studio || !probe.hasVideo) continue;
+        studioDrafts.push({
+          startServerMs: track.startServerMsEstimated,
+          studio: track.studio,
+          source: {
+            id: track.trackId,
+            participantId: participant.participantId,
+            participantName: participant.displayName,
+            kind: "studio",
+            segment: track.segment,
+            sourceKey,
+            offsetMs: 0,
+            mediaDurationSec: probe.durationSec,
+            rate: 1,
+            driftPpm: 0,
+            driftApplied: false,
+            driftNote: null,
+            timelineDurationMs: probe.durationSec * 1000,
+            hasAudio: false,
+            hasVideo: true,
+            width: probe.width,
+            height: probe.height,
+            audio: null,
+            video: null,
+          },
+        });
+        continue;
+      }
       const drift = estimateDrift({
         startClientMs: track.startClientMs,
         endClientMs: recordedEndMs(track.endClientMs, track.lastSampleClientMs),
@@ -179,6 +212,22 @@ export class ProjectStore {
     if (drafts.length === 0) throw new HttpError(409, "no_tracks");
     const origin = Math.min(...drafts.map((draft) => draft.startServerMs));
     for (const draft of drafts) draft.source.offsetMs = Math.round((draft.startServerMs - origin) * 1000) / 1000;
+    const cameras = drafts.filter((draft) => draft.source.kind === "camera").map((draft) => draft.source);
+    for (const draft of studioDrafts) {
+      const offsetMs = Math.round((draft.startServerMs - origin) * 1000) / 1000;
+      if (offsetMs < 0) continue;
+      draft.source.offsetMs = offsetMs;
+      const cameraId = cameraOfSegment(draft.source, cameras);
+      const camera = cameras.find((candidate) => candidate.id === cameraId);
+      if (camera) {
+        draft.source.rate = camera.rate;
+        draft.source.driftPpm = camera.driftPpm;
+        draft.source.driftApplied = camera.driftApplied;
+        draft.source.timelineDurationMs = (draft.source.mediaDurationSec / camera.rate) * 1000;
+      }
+      draft.source.studio = { id: draft.studio.id, seat: draft.studio.seat, cameraId };
+      drafts.push({ source: draft.source, startServerMs: draft.startServerMs });
+    }
     const now = Date.now();
     const project: ProjectFile = {
       schemaVersion: PROJECT_SCHEMA_VERSION,
@@ -187,7 +236,8 @@ export class ProjectStore {
       updatedAtMs: now,
       fps: DEFAULT_FPS,
       originServerMs: origin,
-      durationMs: Math.max(...drafts.map((draft) => draft.source.offsetMs + draft.source.timelineDurationMs)),
+      // the length of the episode is that of the camera, microphone and screen recordings: a studio picture never makes it longer
+      durationMs: Math.max(...drafts.filter((draft) => draft.source.kind !== "studio").map((draft) => draft.source.offsetMs + draft.source.timelineDurationMs)),
       participants: manifest.participants.map((participant) => ({ id: participant.participantId, name: participant.displayName, host: participant.host })),
       sources: drafts.map((draft) => draft.source),
       conform: { status: "none", atMs: null, error: null, wallMs: null },
