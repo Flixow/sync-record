@@ -341,6 +341,26 @@ export function captionBoxes(lines: CaptionLine[], canvas: Canvas, style: Captio
   return lines.map((event) => placeEvent(event.lines, geometry, style).rect);
 }
 
+/** Where an event sits and how big its text is, in canvas px: what a browser overlay needs to draw the event as the render burns it. */
+export interface CaptionPlacement {
+  rect: Rect;
+  /** Em size of the text with the fit to the safe area applied. */
+  em: number;
+  /** Line pitch with the fit applied. */
+  lineHeight: number;
+  /** Outline (or box padding) width in canvas px. */
+  outline: number;
+}
+
+/** The placement of each event, by the same code that positions the burned-in captions (`captionBoxes` is its `rect`). */
+export function captionPlacements(lines: CaptionLine[], canvas: Canvas, style: CaptionStyle): CaptionPlacement[] {
+  const geometry = geometryOf(canvas, style);
+  return lines.map((event) => {
+    const placement = placeEvent(event.lines, geometry, style);
+    return { rect: placement.rect, em: geometry.em * placement.fit, lineHeight: geometry.lineHeight * placement.fit, outline: (style.box ? style.box.padding : style.outlineWidth) * geometry.scale };
+  });
+}
+
 // ---- layout -----------------------------------------------------------------------------------------------------------
 
 const CLAUSE_END = /[,;:–—]["')\]]*$/;

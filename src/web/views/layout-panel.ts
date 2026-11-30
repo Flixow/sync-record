@@ -13,6 +13,7 @@ import { getLang, t, type MessageKey } from "../i18n/index.js";
 import { banner } from "./layout.js";
 import { layoutPreview } from "./layout-preview.js";
 import { sceneSources, studioSources } from "./scene-sources.js";
+import { clipOverlay } from "./caption-overlay.js";
 import { lookNoticeLines, projectHasStudio } from "../lib/look-notice.js";
 import { SCENE_LOOKS, type SceneLook } from "../../shared/studio-scene.js";
 import type { Stage } from "./stage.js";
@@ -63,8 +64,11 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
   const preview = layoutPreview(stg, [...sources, ...(withStudio ? studioSources(api, project, sources) : [])], { scenes: state.scenes, aspect: state.aspect, background: state.background });
   const previewLabel = h("p", { class: "hint", "data-testid": "pj-lay-preview-label" }, t("pj.lay.preview"));
   stg.previewSlot.replaceChildren(previewLabel, preview.el);
+  // the captions and the hook card of a short that plays are drawn over the picture, from the same layout the render burns in
+  const overlay = clipOverlay(preview.el);
   const stopFollowing = stg.onTick((ms) => {
     preview.tick(ms);
+    overlay.tick(ms);
     markNow(ms);
   });
   const hookOn = new URLSearchParams(location.search).get("hooks") === "1";
@@ -285,6 +289,8 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
     aspectOverride = clip?.aspect ?? null;
     previewLabel.textContent = clip ? t("prev.lay.clip", { aspect: clip.aspect }) : t("pj.lay.preview");
     pushLook();
+    overlay.show(clip?.overlay ?? null, clip?.segments ?? []);
+    if (clip) overlay.tick(stg.audio.currentTime * 1000);
   });
 
   // Ctrl/Cmd+Z in this panel undoes the layout, not the cuts: the panel takes the keys before the page-wide handler.
@@ -399,6 +405,7 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
       stopClipWatch();
       window.removeEventListener("pagehide", onLeave);
       if (window.__syncPreview === hook) delete window.__syncPreview;
+      overlay.dispose();
       preview.dispose();
       stg.previewSlot.replaceChildren();
       stg.tl.setSceneBounds([]);

@@ -665,7 +665,7 @@ export const pl: Record<MessageKey, string> = {
   "prev.tr.follow": "Śledź odtwarzanie",
   "prev.tr.tools": "Pauzy, odsłuch po cięciu, pliki z napisami",
   "prev.lay.clip": "Podgląd shorta ({aspect})",
-  "prev.cl.explain": "Każdy short to pionowe wideo 9:16 wycięte z rozmowy. Podgląd pokazuje je dokładnie takie, jakie trafi do pliku.",
+  "prev.cl.explain": "Każdy short to pionowe wideo 9:16 wycięte z rozmowy. Podgląd odtwarza jego fragmenty po kolei w przeglądarce, z napisami i kartą hooka na obrazie. Nic nie kosztuje; plik powstaje dopiero przy renderze.",
   "prev.cl.preview": "Podgląd w 9:16",
   "prev.cl.stop": "Zatrzymaj",
   "pj.pub.title": "Publikacja",

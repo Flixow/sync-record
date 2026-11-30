@@ -334,9 +334,10 @@ with the same renderer, captions included. **Publish** drafts chapters (checked 
 and makes thumbnails (3840x2160, or 2160x3840 for a Short, under 50 MB; see [Thumbnails](#thumbnails)). All of it works
 without a language model; the optional one is described under [Optional language model](#optional-language-model).
 
-On the project page the **Shorts** panel lists the proposals (made by the rules when the transcript is written and kept on the server, so they are there when the step opens and after a refresh; a discarded one stays discarded; they are made again when the transcript or the episode edit changed) with their reasons, hook and text excerpts; a single moment can be
-played as **Preview in 9:16**, any proposal can get a **rough cut** (a small vertical file made by ffmpeg that plays the excerpts in the
-short's order), every excerpt's start and end move one word at a time, **Approve** saves the short (excerpts, title, hook), and
+On the project page the **Shorts** panel lists the proposals (made by the rules when the transcript is written and kept on the server, so they are there when the step opens and after a refresh; a discarded one stays discarded; they are made again when the transcript or the episode edit changed) with their reasons, hook and text excerpts; every proposal and every approved short can be
+played as **Preview in 9:16**: the excerpts play in order in the browser inside the vertical frame, with the captions (the same layout the
+render burns in) and the hook card over the picture, and nothing is rendered on the server. Any proposal can also get a **rough cut** (a small
+vertical file made by ffmpeg that plays the excerpts in the short's order, without captions; it is the fallback for a file you can send), every excerpt's start and end move one word at a time, **Approve** saves the short (excerpts, title, hook), and
 the approved short is rendered (vertical 1080x1920 with captions by default; a compilation plays its excerpts in its own order) and
 the file is in the exports list. The **Export** panel gains burned-in captions in four styles (with captions on, .srt and
 .vtt files are also written next to a video) and audio cleanup (level the speakers, reduce bleed between microphones, reduce

@@ -37,7 +37,15 @@ flowchart LR
    Stretches the episode edit removed are left out.
 6. **Validation** (`validateShorts`, `src/shared/shorts.ts`): see the README section "The shorts agent". The length is measured after the episode edit's cuts. Anything invalid is dropped
    whole; if nothing is left, the rules' list stays and the reason is in `llmFailure`.
-7. **Rough cut** (`short-preview` job, `src/server/post/short-preview.ts`): ffmpeg joins the segments in the short's order
+7. **Preview in the browser** (no server work, `src/web/views/stage.ts`, `caption-overlay.ts`): the Preview in 9:16 button of a card or a
+   saved short plays the segments in order on the page's player (after the episode's cuts; a jump to the next segment at the end of one,
+   stop at the end of the last) inside the 9:16 layout preview. Over the picture the overlay draws the caption events that
+   `layoutCaptions(wordsOnSegments(...))` gives, at the boxes `captionPlacements` (the placement code behind `captionBoxes`) gives, with the
+   style chosen for the short (the default `clean` for a proposal) and, for the first two seconds, the hook card (the hook, or the title).
+   It needs the editing copies and the transcript. It differs from the render by the browser's font rendering (no libass), the
+   480p pictures, the audio without loudness normalisation and fades, and a jump between segments that can overshoot by one frame; it
+   does not show render effects.
+   **Rough cut** (`short-preview` job, `src/server/post/short-preview.ts`): ffmpeg joins the segments in the short's order
    from the editing copies (480p pictures and the mixed audio) into one 540x960 H.264/AAC file (`previews/<id>.mp4`, `.m4a` for an
    audio-only project). No captions, no loudness pass, no export record. The cut follows the episode edit and the scene layout.
    The editing copies are deleted after an export under the default retention (`keep-exports`), and the rough cuts with them;
