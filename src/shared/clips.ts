@@ -3,6 +3,7 @@
 // is configured or the shorts agent fails (src/shared/shorts.ts, src/server/post/shorts-agent.ts, which lets a model cut the
 // clips and validates what it says). Every clip starts on the first word of a sentence and ends on the last word of one.
 
+import { buildSignalContext, DEFAULT_SIGNAL_WEIGHTS, DIVERSITY_RATIO, pickDiverse, type SignalWeights } from "./clip-signals.js";
 import { keepOnly, type Edl, type Range } from "./edl.js";
 import { isBackchannel, ABBREVIATION_SOFT, ABBREVIATION_TITLES, capitalize, detectLanguage, joinWords, startsWithConnective, trimTo, type Lang } from "./lexicon.js";
 import { segmentsBounds, segmentsId, segmentsLengthMs } from "./segments.js";
@@ -220,6 +221,13 @@ export const REASON_TEXT: Record<string, { en: string; pl: string }> = {
   "complete-thought": { en: "Starts and ends on a complete thought.", pl: "Zaczyna się i kończy pełną myślą." },
   "good-length": { en: "A good length for a short clip.", pl: "Dobra długość na krótki klip." },
   agent: { en: "Cut by the language model: a strong opening and a story that stands on its own.", pl: "Wycięte przez model językowy: mocne otwarcie i zamknięta historia." },
+  hook: { en: "The opening line is a hook: a number, a bold claim, a contrast, a direct address or a story.", pl: "Pierwsze zdanie ma haczyk: liczbę, mocną tezę, kontrast, zwrot do widza albo początek historii." },
+  "central-topic": { en: "About what the whole episode is about.", pl: "O tym, o czym jest cały odcinek." },
+  "reaction-peak": { en: "The other speaker reacts, for example laughs.", pl: "Drugi rozmówca reaguje, na przykład się śmieje." },
+  "intro-outro": { en: "Ranked lower: it sits in the intro or the outro.", pl: "Niżej w rankingu: to wstęp albo zakończenie odcinka." },
+  housekeeping: { en: "Ranked lower: greetings, sign-offs or sponsor talk.", pl: "Niżej w rankingu: powitanie, pożegnanie albo reklama." },
+  "vague-start": { en: "Ranked lower: it opens on a pronoun that points back to something unsaid.", pl: "Niżej w rankingu: zaczyna się zaimkiem, który odsyła do czegoś, czego nie ma w klipie." },
+  "topic-repeat": { en: "Ranked lower: another proposal already covers this topic.", pl: "Niżej w rankingu: inna propozycja już dotyczy tego tematu." },
   compilation: { en: "A compilation: excerpts from several places of the episode, played in the order that works best.", pl: "Kompilacja: fragmenty z różnych miejsc odcinka, w kolejności, która działa najlepiej." },
 };
 
@@ -247,6 +255,8 @@ export interface ClipSuggestion {
    * Absent: the short is the one stretch from `s` to `e`. When present, `s` and `e` are the earliest start and the latest end.
    */
   segments?: Range[];
+  /** Only with `SuggestOptions.explain`: what every part of the score added (positive) or took off (negative), by name. Never stored. */
+  signals?: Record<string, number>;
 }
 
 /** A clip as its own project: it has an EDL of its own (keep only the clip range) and is exported on its own. */
@@ -291,6 +301,12 @@ export interface SuggestOptions {
   lang?: Lang;
   /** Largest share of the shorter clip two suggestions may share. 0.2 */
   maxOverlap?: number;
+  /** Overrides of the weights of the signals of src/shared/clip-signals.ts (a test sets one to 0 to see what it does). */
+  weights?: Partial<SignalWeights>;
+  /** Fills `signals` of every suggestion with the score breakdown. */
+  explain?: boolean;
+  /** Whether another topic is preferred to a second pick of the same one (see `pickDiverse`). true */
+  diversity?: boolean;
 }
 
 const WEIGHTS = { qa: 0.3, energy: 0.2, pace: 0.15, complete: 0.2, length: 0.15 } as const;
@@ -336,6 +352,8 @@ interface Candidate {
   e: number;
   score: number;
   reasons: string[];
+  topic: number;
+  signals: Record<string, number> | undefined;
 }
 
 interface Raw {
@@ -366,8 +384,11 @@ interface Raw {
  *  - completeness: does not start with a connective ("and", "but", "ale", "więc"), ends on terminal punctuation,
  *  - length: closest to 45 s,
  *  - a flagged moment inside the window (+0.5; within 3 s of an edge +0.2),
- * and loses points for long pauses inside and for being mostly one-word reactions. The best are picked greedily; two picks
- * share at most 20 % of the shorter one. Deterministic: ties go to the earlier, then the shorter window.
+ *  - a hook in the first sentence, how central the window's words are to the episode, reaction peaks of the other speaker (bonuses),
+ * and loses points for long pauses inside and for being mostly one-word reactions, for lying in the intro or outro, for greeting and
+ * sponsor talk and for opening on a vague pronoun (the signals and their weights are in src/shared/clip-signals.ts; none is a gate).
+ * The best are picked greedily; two picks share at most 20 % of the shorter one, and a second pick about the topic of an earlier one is
+ * returned only when no other topic has a candidate within the weak ratio of the best. Deterministic: ties go to the earlier, then the shorter window.
  */
 export function suggestClips(input: SuggestInput, opts: SuggestOptions = {}): ClipSuggestion[] {
   const minMs = input.minMs ?? DEFAULT_MIN_CLIP_MS;
@@ -502,6 +523,8 @@ export function suggestClips(input: SuggestInput, opts: SuggestOptions = {}): Cl
   const deltas = raws.map((raw) => (raw.energyDb !== null && medianDb !== null ? raw.energyDb - medianDb : null)).filter((delta): delta is number => delta !== null && delta > 0);
   const energyScale = Math.max(3, percentile(deltas, 0.9));
   const useEnergy = medianDb !== null;
+  const weights = { ...DEFAULT_SIGNAL_WEIGHTS, ...opts.weights };
+  const signals = buildSignalContext({ sentences, words: input.words, durationMs: input.durationMs, lang, trackOf });
   const weightSum = WEIGHTS.qa + WEIGHTS.pace + WEIGHTS.complete + WEIGHTS.length + (useEnergy ? WEIGHTS.energy : 0);
 
   const candidates: Candidate[] = raws.map((raw) => {
@@ -522,43 +545,65 @@ export function suggestClips(input: SuggestInput, opts: SuggestOptions = {}): Cl
     const backShare = raw.backchannels / raw.sentences;
     const backPenalty = backShare > 0.4 ? Math.min(0.5, 0.15 + (backShare - 0.4) * 1.5) : 0;
     const markerBonus = raw.marker === 2 ? MARKER_BONUS : raw.marker === 1 ? MARKER_NEAR_BONUS : 0;
-    const score = quality + markerBonus - pausePenalty - backPenalty - STRADDLE_PENALTY * raw.straddles;
+    const hookBonus = weights.hook * signals.hook(raw.i);
+    const centralBonus = weights.centrality * signals.centrality(raw.i, raw.j);
+    const reactionBonus = weights.reaction * signals.reaction(raw.s, raw.e);
+    const edgePenalty = weights.edge * signals.edge(raw.s, raw.e);
+    const housekeepingPenalty = weights.housekeeping * signals.housekeeping(raw.i, raw.j);
+    const vaguePenalty = signals.vague(raw.i) ? weights.vague : 0;
+    const score = quality + markerBonus - pausePenalty - backPenalty - STRADDLE_PENALTY * raw.straddles + hookBonus + centralBonus + reactionBonus - edgePenalty - housekeepingPenalty - vaguePenalty;
 
     const reasons: string[] = [];
     if (raw.marker === 2) reasons.push("marker");
     if (raw.qa > 0) reasons.push("question-answer");
     if (useEnergy && raw.energyDb !== null && medianDb !== null && raw.energyDb - medianDb >= 1.5 && energy >= 0.5) reasons.push("high-energy");
+    if (hookBonus > 0) reasons.push("hook");
+    if (centralBonus >= weights.centrality * 0.5 && centralBonus > 0) reasons.push("central-topic");
+    if (reactionBonus > 0) reasons.push("reaction-peak");
     if (paceRatio >= 1.12 && paceRatio <= 1.6) reasons.push("fast-pace");
     if (raw.turns >= 3 && raw.sentences >= 4) reasons.push("back-and-forth");
     if (raw.longPauseMs === 0 && raw.speechMs / length >= 0.85) reasons.push("dense-speech");
     if (startOk && endOk) reasons.push("complete-thought");
     if (lengthScore >= 0.6) reasons.push("good-length");
     if (reasons.length === 0) reasons.push(startOk || endOk ? "complete-thought" : "good-length");
-    return { i: raw.i, j: raw.j, s: raw.s, e: raw.e, score, reasons };
+    const breakdown = opts.explain
+      ? {
+          qa: WEIGHTS.qa * qaScore / weightSum,
+          energy: useEnergy ? WEIGHTS.energy * energy / weightSum : 0,
+          pace: WEIGHTS.pace * paceScore / weightSum,
+          complete: WEIGHTS.complete * completeScore / weightSum,
+          length: WEIGHTS.length * lengthScore / weightSum,
+          marker: markerBonus,
+          pause: -pausePenalty,
+          backchannel: -backPenalty,
+          straddle: -STRADDLE_PENALTY * raw.straddles,
+          hook: hookBonus,
+          "central-topic": centralBonus,
+          "reaction-peak": reactionBonus,
+          "intro-outro": -edgePenalty,
+          housekeeping: -housekeepingPenalty,
+          "vague-start": -vaguePenalty,
+        }
+      : undefined;
+    return { i: raw.i, j: raw.j, s: raw.s, e: raw.e, score, reasons, topic: signals.topicOf((raw.s + raw.e) / 2), signals: breakdown };
   });
 
   candidates.sort((a, b) => b.score - a.score || a.s - b.s || a.e - b.e);
-  const chosen: Candidate[] = [];
-  for (const candidate of candidates) {
-    if (chosen.length >= limit) break;
-    const clash = chosen.some((picked) => {
-      const overlap = Math.min(picked.e, candidate.e) - Math.max(picked.s, candidate.s);
-      return overlap > 0 && overlap > maxOverlap * Math.min(picked.e - picked.s, candidate.e - candidate.s);
-    });
-    if (!clash) chosen.push(candidate);
-  }
+  const chosen = pickDiverse(opts.diversity === false ? candidates.map((candidate) => ({ ...candidate, topic: 0 })) : candidates, limit, maxOverlap, DIVERSITY_RATIO);
 
-  return chosen.map((candidate) => {
+  return chosen.map(({ pick: candidate, score, demoted }) => {
     const inside = sentences.slice(candidate.i, candidate.j + 1);
-    return {
+    const suggestion: ClipSuggestion = {
       id: `clip-${candidate.s}-${candidate.e}`,
       s: Math.round(candidate.s),
       e: Math.round(candidate.e),
-      score: Number(candidate.score.toFixed(3)),
+      score: Number(score.toFixed(3)),
       reasons: candidate.reasons,
       title: titleOf(inside, lang),
       speakers: speakersOf(inside),
     };
+    if (candidate.signals) suggestion.signals = { ...candidate.signals, "topic-repeat": demoted ? score - candidate.score : 0 };
+    return suggestion;
   });
 }
 
