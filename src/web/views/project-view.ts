@@ -9,6 +9,7 @@ import { SceneState } from "../lib/scene-state.js";
 import type { ExportRecord, ProjectApi, ProjectState } from "../lib/project-api.js";
 import { formatBytes, formatDuration } from "../lib/storage-math.js";
 import { formatNumber } from "../lib/number.js";
+import { isStartOfParticipant, startNoteText } from "../lib/start-note-text.js";
 import { getLang, t, type MessageKey } from "../i18n/index.js";
 import { clipsPanel, type ClipsPanel } from "./clips-panel.js";
 import { exportPanel, type ExportPanel } from "./export-panel.js";
@@ -730,7 +731,14 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
         "tr",
         { "data-testid": `pj-source-${source.id}` },
         h("td", {}, trackName(source)),
-        h("td", { class: "num" }, `${formatNumber(source.offsetMs / 1000, 2)} s`),
+        h(
+          "td",
+          { class: "num" },
+          `${formatNumber(source.offsetMs / 1000, 2)} s`,
+          ...(project.startNotes ?? [])
+            .filter((note) => note.trackId === source.id)
+            .map((note) => h("div", { class: "hint start-note", "data-testid": isStartOfParticipant(note) ? `pj-start-note-${note.participantId}` : `pj-segment-note-${note.trackId}` }, startNoteText(note))),
+        ),
         h("td", { class: "num" }, formatDuration(source.timelineDurationMs / 1000)),
         h("td", { class: "num" }, `${source.driftPpm >= 0 ? "+" : ""}${formatNumber(source.driftPpm, 0)} ppm ${source.driftApplied ? t("pj.drift.corrected") : t("pj.drift.kept")}`),
       ),

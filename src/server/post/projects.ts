@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { estimateDrift, recordedEndMs } from "../../shared/drift.js";
 import { ID_PATTERN, type Manifest, type ManifestTrack } from "../../shared/protocol.js";
 import { DEFAULT_FPS, EMPTY_TRANSCRIPT, PROJECT_SCHEMA_VERSION, type ProjectFile, type ProjectHighlight, type ProjectSource } from "../../shared/project.js";
+import { explainStarts, type StartNote } from "../../shared/start-notes.js";
 import type { Config } from "../config.js";
 import { HttpError } from "../errors.js";
 import type { Storage } from "../storage/index.js";
@@ -102,6 +103,21 @@ export class ProjectStore {
     });
     this.locks.set(sid, next.catch(() => undefined));
     return next;
+  }
+
+  /**
+   * Why recordings of this project start later than the first one, from the session manifest as it is now. Derived on every read, so projects
+   * made before this existed have it too. A missing or unreadable manifest (storage cleaned up) gives no notes: the plain offsets stay.
+   */
+  async startNotes(project: ProjectFile): Promise<StartNote[]> {
+    try {
+      const raw = await this.storage.get(`session/${project.id}/manifest.json`);
+      if (!raw) return [];
+      const manifest = JSON.parse(raw.toString("utf8")) as Manifest;
+      return explainStarts({ manifest, originServerMs: project.originServerMs, sources: project.sources });
+    } catch {
+      return [];
+    }
   }
 
   /** Builds the project of an ended session from its manifest. Returns the existing project when there is one. */

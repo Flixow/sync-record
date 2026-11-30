@@ -964,3 +964,8 @@ canvas.timeline { display: block; width: 100%; height: 76px; border: 1px solid v
 .ctx-check { color: var(--brand); font-weight: 700; }
 .ctx-key { color: var(--muted); font-size: 0.78rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ctx-sep { height: 1px; margin: 0.25rem 0.2rem; background: var(--hairline); }
+
+.start-note { margin: 0.15rem 0 0; max-width: 24rem; font-weight: 400; white-space: normal; font-variant-numeric: normal; }
+.etl-lead { position: absolute; left: 0; z-index: 1; display: flex; align-items: center; padding: 0 0.5rem; overflow: hidden; pointer-events: none; color: var(--muted); font-size: 0.7rem; line-height: 1.15; text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 6px #fff; }
+.etl-lead-camera { white-space: nowrap; }
+.etl-lead[data-fit="no"] { opacity: 0; }
