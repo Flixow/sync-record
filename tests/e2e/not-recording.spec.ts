@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Browser, expect, test } from "@playwright/test";
-import { RoomHarness, joinCall, launchE2EBrowser, launchNormalLevelBrowser, openMoreMenu, prepareRecorder, removeE2EData } from "../support/room-e2e.js";
+import { RoomHarness, joinCall, launchE2EBrowser, launchNormalLevelBrowser, openMoreMenu, prepareRecorder, removeE2EData, stopTake } from "../support/room-e2e.js";
 
 // "Nothing is being recorded" (ADR 0001, D5): a host who sits ready with no take is told, in a steady chip and, once he has spoken for
 // a while, in a banner with the start button; ending the session without a take asks first. A guest sees none of it. The host's
@@ -74,6 +74,9 @@ test("a ready host with no take sees the chip, then the banner after speech; its
   await expect(host.getByTestId("take-status")).toContainText("Take 1");
   await expect(guest.getByTestId("not-recording-chip")).toBeHidden();
   await expect(guest.getByTestId("speech-banner")).toBeHidden();
+
+  // A running take holds the collector's post-production jobs for every session (ADR D11): leave none behind for the specs that run after this one.
+  await stopTake(host);
 });
 
 test("a dismissed banner goes away, and ending a session without a take says that nothing was recorded", async () => {
