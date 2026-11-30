@@ -2,6 +2,7 @@ import { layoutCall, SpeakerTracker, trackOrder, type Arrangement } from "../lib
 import { callTiles, gridColumns, type CallTile, type VideoSource } from "../lib/call-model.js";
 import type { CallPrefs } from "../lib/call-prefs.js";
 import { h, placeChildren, setChildren } from "../lib/dom.js";
+import { meterFraction, type SourceLevel } from "../lib/mic-report.js";
 import type { Room } from "../lib/room.js";
 import { t } from "../i18n/index.js";
 import { banner } from "./layout.js";
@@ -14,8 +15,16 @@ interface TileView {
   avatarNote: HTMLElement;
   caption: HTMLElement;
   pin: HTMLButtonElement;
+  /** The level meter (the host's view only): a thin bar in the corner whose fill is scaled, so a reading never changes the layout. */
+  meter: HTMLElement;
+  meterFill: HTMLElement;
+  /** The fill now shown, 0..1; falls slowly so a short peak can be seen. */
+  meterShown: number;
   attached: VideoSource | null;
 }
+
+/** How far the shown level falls per reading (about ten a second). */
+const METER_FALL = 0.08;
 
 export interface CallStage {
   /** The picture area: the tiles of the conversation, or the "join" panel before somebody is in. */
@@ -64,12 +73,15 @@ export function callStage(room: Room, prefs: CallPrefs): CallStage {
     const avatarNote = h("small");
     const caption = h("figcaption", { class: "call-caption" });
     const pin = h("button", { type: "button", class: "call-tile-pin", "data-testid": `call-pin-${tile.key.replace(":", "-")}`, onclick: () => prefs.togglePin(tile.key) }, icon("pin"));
+    const meterFill = h("span", { class: "call-meter-fill" });
+    const meter = h("span", { class: "call-meter", role: "img", hidden: true, "data-testid": `call-meter-${tile.member.identity}` }, meterFill);
     const view: TileView = {
       el: h(
         "figure",
         { class: `call-tile call-tile-${tile.kind}`, role: "listitem", "data-testid": `call-tile-${tile.kind}-${tile.member.identity}` },
         video,
         h("div", { class: "call-avatar", "aria-hidden": "true" }, initial, avatarNote),
+        meter,
         caption,
         pin,
       ),
@@ -78,6 +90,9 @@ export function callStage(room: Room, prefs: CallPrefs): CallStage {
       avatarNote,
       caption,
       pin,
+      meter,
+      meterFill,
+      meterShown: 0,
       attached: null,
     };
     tiles.set(tile.key, view);
@@ -105,9 +120,25 @@ export function callStage(room: Room, prefs: CallPrefs): CallStage {
     view.pin.setAttribute("aria-pressed", String(pinned));
     view.pin.setAttribute("aria-label", t(pinned ? "call.unpin" : "call.pin", { name }));
     view.pin.title = t(pinned ? "call.unpin" : "call.pin", { name });
+    // Levels are the host's tool (decision Q7): a guest sees no meter and no warning on any tile.
+    const level: SourceLevel | null = room.isHost && tile.kind === "camera" ? (mine ? localLevel() : room.call?.sourceLevel(member.identity) ?? { kind: "unknown" }) : null;
+    const metering = level !== null && member.micOn;
+    view.meter.hidden = !metering;
+    if (metering) {
+      const kind = level.kind === "muted" ? "unknown" : level.kind;
+      view.meter.dataset.level = kind;
+      const label = t(`level.aria.${kind}`);
+      if (view.meter.getAttribute("aria-label") !== label) view.meter.setAttribute("aria-label", label); // only on a change: a screen reader must not hear ten updates a second
+    } else {
+      view.meterShown = 0;
+      view.meterFill.style.transform = "scaleY(0)";
+    }
+    const warning = metering && !mine && level !== null && (level.kind === "quiet" || level.kind === "silent" || level.kind === "clipping") ? level.kind : null;
+    view.el.dataset.sourceLevel = warning ?? "";
     setChildren(
       view.caption,
       h("span", {}, name),
+      warning ? h("span", { class: "tag call-tag-warn", "data-testid": `call-level-${member.identity}` }, t(`level.tag.${warning}`)) : null,
       mine && tile.kind === "camera" ? h("span", { class: "tag" }, t("call.tile.you")) : null,
       host && tile.kind === "camera" ? h("span", { class: "tag" }, t("call.tile.host")) : null,
       micAlert && tile.kind === "camera" ? h("span", { class: "tag tag-warn", "data-testid": `call-micalert-${member.identity}` }, t("mic.alert.tag")) : null,
@@ -115,6 +146,23 @@ export function callStage(room: Room, prefs: CallPrefs): CallStage {
     );
     return view.el;
   }
+
+  /** The host's own microphone as the policy of their own client reads it (their tile has no report). */
+  function localLevel(): SourceLevel {
+    return { kind: room.micLevelState, peakDb: Number.NEGATIVE_INFINITY };
+  }
+
+  /** Draws one reading on the tile of `identity`; readings for a tile that has no visible meter are dropped. */
+  function drawLevel(identity: string, peakDb: number): void {
+    const view = tiles.get(`${identity}:camera`);
+    if (!view || view.meter.hidden) return;
+    view.meterShown = Math.max(meterFraction(peakDb), view.meterShown - METER_FALL);
+    view.meterFill.style.transform = `scaleY(${view.meterShown.toFixed(2)})`;
+  }
+
+  const offOwnPeak = room.onPeak((peakDb) => drawLevel(room.creds.participantId, peakDb));
+  let offRemote: (() => void) | null = null;
+  let remoteOf: unknown = null;
 
   /** Puts the arrangement on the tiles: CSS variables and data attributes on the grid, a `data-role` and an `order` on each tile. */
   function apply(arrangement: Arrangement): void {
@@ -156,6 +204,11 @@ export function callStage(room: Room, prefs: CallPrefs): CallStage {
   function update(): void {
     const call = room.call;
     if (!call) return;
+    if (remoteOf !== call) {
+      offRemote?.();
+      remoteOf = call;
+      offRemote = call.onLevel(drawLevel);
+    }
     const inCall = call.state === "connected" || call.state === "reconnecting";
     const connecting = call.state === "connecting";
     // A device that is not recorded has no recording to prepare and nothing to promise about one.
@@ -220,6 +273,8 @@ export function callStage(room: Room, prefs: CallPrefs): CallStage {
     messages,
     update,
     dispose: () => {
+      offOwnPeak();
+      offRemote?.();
       if (timer !== null) window.clearTimeout(timer);
     },
   };

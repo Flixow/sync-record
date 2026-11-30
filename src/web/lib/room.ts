@@ -26,6 +26,7 @@ import { followGuess, guessHeadphones, type BleedVerdict, type HeadphoneGuess } 
 import { LevelMonitor } from "./level-monitor.js";
 import { MAX_ATTEMPTS, reacquireMic, RetryBudget, type AttemptReport, type MicLoss } from "./mic-recovery.js";
 import { MicWatch, type MicAlert } from "./mic-watch.js";
+import { MicReportBatch } from "./mic-report.js";
 import type { LevelState } from "./level-policy.js";
 import type { LocalRecording } from "./opfs.js";
 import type { DeviceSource, PrejoinChoice } from "./prejoin.js";
@@ -158,6 +159,8 @@ export class Room implements DeviceSource {
   private events: EventStreamLike | null = null;
   private listeners = new Set<() => void>();
   private levelListeners = new Set<(level: number) => void>();
+  private peakListeners = new Set<(peakDb: number) => void>();
+  private readonly reportBatch = new MicReportBatch();
   private releaseLock: (() => void) | null = null;
   private storageTimer: number | null = null;
   private resultsTimer: number | null = null;
@@ -260,6 +263,7 @@ export class Room implements DeviceSource {
         this.dismissedWarning = null;
         this.notify();
       },
+      onPeak: (peakDb, state) => this.onMicPeak(peakDb, state),
     });
     this.uploader.subscribe(() => this.notify());
     window.addEventListener("beforeunload", this.onBeforeUnload);
@@ -280,8 +284,29 @@ export class Room implements DeviceSource {
     return () => this.levelListeners.delete(listener);
   }
 
+  /** Peak of the microphone that is sent into the conversation, dBFS, about ten times a second (the host's own tile meter). */
+  onPeak(listener: (peakDb: number) => void): () => void {
+    this.peakListeners.add(listener);
+    return () => this.peakListeners.delete(listener);
+  }
+
+  /**
+   * One reading of the recorded microphone. A guest sends the host a report of it once a second (AU4); the host's own reading is only
+   * drawn. The report is a copy of numbers the level monitor already has: nothing here reads or changes a recorder.
+   */
+  private onMicPeak(peakDb: number, state: LevelState): void {
+    this.peakListeners.forEach((listener) => listener(peakDb));
+    const call = this.call;
+    if (this.isHost || !call?.connected) return;
+    const report = this.reportBatch.push(this.env.now(), peakDb, state, !call.micMuted);
+    if (!report) return;
+    const hosts = this.roster.filter((entry) => entry.host && entry.status === "active" && entry.participantId !== this.creds.participantId).map((entry) => entry.participantId);
+    call.sendMicReport(report, hosts);
+  }
+
   notify(): void {
     if (this.disposed) return;
+    this.call?.setHostView(this.isHost);
     for (const listener of this.listeners) listener();
     this.syncPresence();
     this.syncCallCapture();
@@ -625,6 +650,11 @@ export class Room implements DeviceSource {
   /** The recorded microphone is silent, too quiet or clipping (and the participant has not dismissed that warning). */
   get micWarning(): MicWarning | null {
     return this.levelState === "ok" || this.levelState === this.dismissedWarning ? null : this.levelState;
+  }
+
+  /** The state of the recorded microphone, whether or not the participant dismissed its warning. */
+  get micLevelState(): LevelState {
+    return this.levelState;
   }
 
   dismissMicWarning(): void {
@@ -1769,6 +1799,7 @@ export class Room implements DeviceSource {
     document.removeEventListener("keydown", this.onKeyDown);
     this.stopLevel?.();
     this.levelMonitor.stop();
+    this.call?.setHostView(false);
     this.callCapture.drop();
     this.screen.stop();
     this.events?.close();

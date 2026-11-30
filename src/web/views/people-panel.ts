@@ -1,5 +1,6 @@
 import type { RosterEntry } from "../../shared/protocol.js";
-import { h, placeChildren } from "../lib/dom.js";
+import { h, placeChildren, setChildren } from "../lib/dom.js";
+import { meterFraction, needsAttention, type SourceLevel } from "../lib/mic-report.js";
 import { readinessDot, readinessOf } from "../lib/take-bar-view-model.js";
 import { canMuteAll, rosterActions, seatInfo } from "../lib/roster-actions.js";
 import type { Room } from "../lib/room.js";
@@ -13,6 +14,10 @@ interface PersonRow {
   text: HTMLElement;
   dot: HTMLElement;
   tags: HTMLElement;
+  level: HTMLElement;
+  levelBar: HTMLElement;
+  levelFill: HTMLElement;
+  levelText: HTMLElement;
   actions: HTMLElement;
   mute: HTMLButtonElement;
   remove: HTMLButtonElement;
@@ -57,11 +62,12 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
   const waitingList = h("ul", { class: "plain-list", "data-testid": "waiting-list" });
   const waiting = h("section", { class: "stack" }, waitingTitle, waitingEmpty, waitingList, admitBlocked);
 
+  const levelWarnings = h("div", { class: "stack", "data-testid": "level-warnings" });
   const roster = h("ul", { class: "plain-list roster", "data-testid": "roster" });
   const leaveButton = h("button", { type: "button", class: "btn btn-small btn-ghost", "data-testid": "leave-session", onclick: () => void leave() }, t("left.leaveSession"));
   const leaveHint = h("p", { class: "hint" }, t("left.leaveHint"));
   const leaveBlock = h("div", { class: "stack" }, leaveButton, leaveHint);
-  const el = card(null, head, settings, waiting, roster, leaveBlock);
+  const el = card(null, head, settings, waiting, levelWarnings, roster, leaveBlock);
   el.dataset.testid = "people-panel";
 
   function leave(): void {
@@ -100,8 +106,13 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
     mute.textContent = t("mod.mute");
     remove.textContent = t("mod.remove");
     const actions = h("div", { class: "row person-actions" }, mute, remove);
-    const li = h("li", { class: "roster-row", "data-testid": `roster-${id}` }, dot, h("span", { class: "roster-who" }, name, tags), text, actions);
-    const created = { li, name, text, dot, tags, actions, mute, remove };
+    // The level of the guest's microphone at its source, as their own client reports it (AU4): a bar, and the state in words.
+    const levelFill = h("span", { class: "level-bar-fill" });
+    const levelBar = h("span", { class: "level-bar", role: "img" }, levelFill);
+    const levelText = h("span", { class: "small", "data-testid": `roster-level-text-${id}` });
+    const level = h("span", { class: "roster-level", hidden: true, "data-testid": `roster-level-${id}` }, levelBar, levelText);
+    const li = h("li", { class: "roster-row", "data-testid": `roster-${id}` }, dot, h("span", { class: "roster-who" }, name, tags), text, level, actions);
+    const created = { li, name, text, dot, tags, level, levelBar, levelFill, levelText, actions, mute, remove };
     people.set(id, created);
     return created;
   }
@@ -157,6 +168,21 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
       }),
     );
 
+    // The microphone of each guest at its source: only the host sees it, and only for people who are in the conversation with their own report.
+    const levels = new Map<string, SourceLevel>();
+    if (host && room.call?.connected) {
+      for (const entry of active) if (entry.participantId !== room.creds.participantId && callState(entry.participantId) !== null) levels.set(entry.participantId, room.call.sourceLevel(entry.participantId));
+    }
+    const warned = (kind: "quiet" | "silent" | "clipping"): string[] =>
+      active.filter((entry) => levels.get(entry.participantId)?.kind === kind).map((entry) => entry.name);
+    setChildren(
+      levelWarnings,
+      ...(["silent", "quiet", "clipping"] as const).map((kind) => {
+        const names = warned(kind);
+        return names.length > 0 ? banner("warn", t(`level.warn.${kind}`, { names: names.join(", ") }), `level-warning-${kind}`) : null;
+      }),
+    );
+
     placeChildren(
       roster,
       active.map((entry) => {
@@ -178,6 +204,18 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
         if (alert) row.tags.append(h("span", { class: "tag tag-warn", "data-testid": `roster-mic-${entry.participantId}` }, t("mic.alert.tag")));
         row.text.textContent = t(`take.ready.${readiness}`);
         row.text.textContent += entry.kinds.length > 0 ? ` · ${entry.kinds.map((kind) => t(`rec.track.${kind}`)).join(", ")}` : "";
+        const level = levels.get(entry.participantId);
+        row.level.hidden = level === undefined;
+        if (level) {
+          const kind = level.kind;
+          row.level.dataset.state = kind;
+          row.level.dataset.attention = String(needsAttention(level) || kind === "clipping");
+          const db = "peakDb" in level ? String(Math.round(level.peakDb)) : "";
+          row.levelText.textContent = t(`level.row.${kind}`, { db });
+          const label = t("level.row.bar", { name: entry.name });
+          row.levelBar.setAttribute("aria-label", `${label}: ${row.levelText.textContent}`);
+          row.levelFill.style.transform = `scaleX(${("peakDb" in level ? meterFraction(level.peakDb) : 0).toFixed(2)})`;
+        }
         row.actions.hidden = set.actions.length === 0;
         row.mute.hidden = !set.actions.includes("mute");
         row.remove.hidden = !set.actions.includes("remove");

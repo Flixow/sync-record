@@ -38,7 +38,7 @@ One line per take start and stop, join, admit, presence change (state or microph
 
 ### M6. Mix balance counts frames that were recorded
 
-`referenceDb` (`src/shared/mic-balance.ts`) measures the loud end and the noise floor of the frames from `signalFrames` (`src/shared/vad.ts`): the padding is left out. Padding is a run of frames at the floor (-100 dB) at the start or the end of a track, or inside it for `MIN_PADDING_RUN_FRAMES` (500, 10 s) or more (a gap between two segments). Shorter runs of exact zeros inside a track are the digital silence of a gated microphone and count. The speech detector keeps using all frames. Too little signal: fewer than `MIN_SIGNAL_FRAMES` (100, 2 s) recorded frames give no reference, and a track without a reference is not lifted. The mix signature starts with `balance 2`; a preview mix made under the earlier rule (no version line, with a lifted track) is stale and is made again.
+`referenceDb` (`src/shared/mic-balance.ts`) measures the loud end and the noise floor of the frames from `signalFrames` (`src/shared/vad.ts`): the padding is left out. Padding is a run of frames at the floor (-100 dB) at the start or the end of a track, or inside it for `MIN_PADDING_RUN_FRAMES` (500, 10 s) or more (a gap between two segments). Shorter runs of exact zeros inside a track are the digital silence of a gated microphone and count. The speech detector keeps using all frames. Too little signal: fewer than `MIN_SIGNAL_FRAMES` (100, 2 s) recorded frames give no reference, and a track without a reference is not lifted. The recipe line that starts the mix signature ends with `balance 2` (after `loudness v2 <target>` of ADR 0002), so a preview mix made under the earlier rule is stale and is made again.
 
 ## Not covered
 
