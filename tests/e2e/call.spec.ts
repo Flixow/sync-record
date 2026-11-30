@@ -70,7 +70,7 @@ test("two participants talk in the conversation next to the recording, which is 
   await expect(host.getByTestId("call-muted-p2-bartek")).toBeVisible();
   await guest.getByTestId("call-mute").click();
   await expect(host.getByTestId("call-muted-p2-bartek")).toHaveCount(0);
-  await host.locator("section.card", { has: host.getByTestId("call-grid") }).screenshot({ path: test.info().outputPath("call-grid.png") });
+  await host.getByTestId("stage").screenshot({ path: test.info().outputPath("call-stage.png") });
 
   // ---- a take starts: the conversation goes on, the guest's recorded screen shows up as a tile for the host ----
   await startTakeTimed(host, [host, guest], "call joined");
