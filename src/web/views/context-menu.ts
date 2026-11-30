@@ -175,7 +175,8 @@ export function openMenu(options: MenuOptions): OpenMenu {
     if (!inside(event.target)) close(false);
   };
   const onOutsideContext = (event: Event): void => {
-    if (!inside(event.target)) close(false);
+    if (inside(event.target)) event.preventDefault();
+    else close(false);
   };
   const onScroll = (event: Event): void => {
     if (!inside(event.target)) close(false);
