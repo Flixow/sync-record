@@ -59,6 +59,8 @@ export interface Notice {
   id: number;
   kind: "info" | "warn" | "error";
   text: string;
+  /** A notice with a key is the only one of that key: a newer one replaces it, and it can be withdrawn by key. */
+  key?: string;
 }
 
 export interface StorageInfo {
@@ -388,8 +390,14 @@ export class Room implements DeviceSource {
     return this.env.canShareScreen();
   }
 
-  private notice(kind: Notice["kind"], text: string): void {
-    this.notices = [...this.notices.filter((item) => item.text !== text), { id: (this.noticeSeq += 1), kind, text }];
+  private notice(kind: Notice["kind"], text: string, key?: string): void {
+    this.notices = [...this.notices.filter((item) => item.text !== text && (key === undefined || item.key !== key)), { id: (this.noticeSeq += 1), kind, text, ...(key === undefined ? {} : { key }) }];
+    this.notify();
+  }
+
+  private withdrawNotice(key: string): void {
+    if (!this.notices.some((item) => item.key === key)) return;
+    this.notices = this.notices.filter((item) => item.key !== key);
     this.notify();
   }
 
@@ -1970,11 +1978,19 @@ export class Room implements DeviceSource {
     this.studioKey = key;
     await this.stopStudioRecorder("stopped");
     if (!want || this.phase !== "recording") return;
+    const take = this.runTake;
     const clone = want.track.clone();
     try {
       if (!this.env.pickMime("studio")) throw new Error(t("err.codec", { kind: t("rec.track.studio") }));
       const best = this.clock.hasSamples() ? this.clock.best() : { offsetMs: 0, rttMs: UNKNOWN_RTT_MS };
       const recorder = await this.startRecorder("studio", new MediaStream([clone]), best, this.clock.samples.slice(-5), "take", want.info);
+      if (this.disposed || this.phase !== "recording" || this.runTake !== take) {
+        // The take ended while the recorder was starting: there is nothing to stop at the right time any more, and a segment that began
+        // after the take is no part of it. It is stopped, deleted and never declared, so no orphan or empty file reaches the manifest.
+        await recorder.stop("stopped").catch(() => undefined);
+        await recorder.recording.remove().catch(() => undefined);
+        return;
+      }
       this.studioRecorder = recorder;
       this.recordings = [...this.recordings, recorder.recording];
       recorder.recording.onChange(() => this.notify());
@@ -1994,22 +2010,39 @@ export class Room implements DeviceSource {
 
   private fallbackSeen = new Map<string, string>();
 
-  /** Says in words when a studio fell back: the participant's own, and (host) anybody's. One notice per change, none for a recovery. */
+  /**
+   * Says in words where a studio stands for a participant that fell back: the participant's own, and (host) anybody's. One notice per
+   * participant (the current level): a next step replaces the older notice, and a recovery removes it. The wording is only what is
+   * true for that participant: a device that records nothing is never told that a recording goes on.
+   */
   private syncFallbackNotices(): void {
     const own = this.studio.fallback;
-    const entries = this.roster.filter((entry) => entry.participantId !== this.creds.participantId && entry.studioFallback);
-    const facts = new Map<string, string>();
-    if (own) facts.set(this.creds.participantId, `${own.level}:${own.reason}`);
-    for (const entry of entries) if (this.isHost && entry.studioFallback) facts.set(entry.participantId, `${entry.studioFallback.level}:${entry.studioFallback.reason}`);
-    const previous = this.fallbackSeen;
-    this.fallbackSeen = facts; // before the notices: a notice calls `notify`, which comes back here
-    for (const [pid, fact] of facts) {
-      if (previous.get(pid) === fact) continue;
-      const [level, reason] = fact.split(":") as [StudioFallback["level"], StudioFallback["reason"]];
-      const name = this.roster.find((entry) => entry.participantId === pid)?.name ?? "";
-      const why = t(`studio.why.${reason}`);
-      this.notice("warn", pid === this.creds.participantId ? t(`studio.fallback.self.${level}`, { why }) : t(`studio.fallback.other.${level}`, { name, why }));
+    const facts = new Map<string, { fact: string; text: string }>();
+    if (own) {
+      const text = this.fallbackText("self", own, this.mode !== "recorded", "");
+      if (text) facts.set(this.creds.participantId, { fact: `${own.level}:${own.reason}:${this.mode}`, text });
     }
+    if (this.isHost) {
+      for (const entry of this.roster) {
+        if (entry.participantId === this.creds.participantId || !entry.studioFallback) continue;
+        const text = this.fallbackText("other", entry.studioFallback, entry.callOnly === true, entry.name);
+        if (text) facts.set(entry.participantId, { fact: `${entry.studioFallback.level}:${entry.studioFallback.reason}:${entry.callOnly === true}`, text });
+      }
+    }
+    const previous = this.fallbackSeen;
+    this.fallbackSeen = new Map([...facts].map(([pid, item]) => [pid, item.fact])); // before the notices: a notice calls `notify`, which comes back here
+    for (const pid of previous.keys()) if (!facts.has(pid)) this.withdrawNotice(`studio-fallback:${pid}`);
+    for (const [pid, item] of facts) if (previous.get(pid) !== item.fact) this.notice("warn", item.text, `studio-fallback:${pid}`);
+  }
+
+  /**
+   * The words for one participant's fallback level, or null when there is nothing true to say. A device that records nothing (call only)
+   * has no studio recording to lower or stop and no plain camera recording that goes on: it hears only that the studio is off in the call.
+   */
+  fallbackText(who: "self" | "other", fallback: StudioFallback, callOnly: boolean, name: string): string | null {
+    if (callOnly && fallback.level !== "call-off") return null;
+    const level = callOnly ? "call-only" : fallback.level;
+    return t(`studio.fallback.${who}.${level}`, { name, why: t(`studio.why.${fallback.reason}`) });
   }
 
   // ---- teardown ----------------------------------------------------------

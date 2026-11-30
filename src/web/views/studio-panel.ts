@@ -68,9 +68,10 @@ export function studioPanel(room: Room): StudioPanel {
 
     const info = room.studioState;
     let line = "";
+    let fallbackLine: string | null;
     if (studio !== null) {
       if (!info.available) line = t("studio.unsupported");
-      else if (info.fallback) line = t(`studio.fallback.self.${info.fallback.level}`, { why: t(`studio.why.${info.fallback.reason}`) });
+      else if (info.fallback && (fallbackLine = room.fallbackText("self", info.fallback, room.mode !== "recorded", ""))) line = fallbackLine;
       else if (!room.studioChoice) line = t("studio.state.noCamera");
       else line = t(info.running ? "studio.state.on" : "studio.state.loading");
     }
