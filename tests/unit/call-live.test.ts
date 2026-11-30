@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type * as LiveKit from "livekit-client";
-import { Call, type CallSource, type CallTrackWish } from "../../src/web/lib/call.js";
+import { Call, type CallDeps, type CallSource, type CallTrackWish } from "../../src/web/lib/call.js";
+import type { MicGainGraph } from "../../src/web/lib/call-audio-graph.js";
+import type { PrefsStorage } from "../../src/web/lib/call-audio-prefs.js";
 
 // ---- a fake LiveKit client ------------------------------------------------------
 // Only what Call uses. It behaves like the real one where it matters here: publishing fires LocalTrackPublished before it
@@ -40,7 +42,7 @@ const RoomEvent = {
 };
 const Track = {
   Kind: { Audio: "audio", Video: "video" },
-  Source: { Microphone: "microphone", Camera: "camera", ScreenShare: "screen_share" },
+  Source: { Microphone: "microphone", Camera: "camera", ScreenShare: "screen_share", ScreenShareAudio: "screen_share_audio" },
 };
 const DisconnectReason = { CLIENT_INITIATED: 1, DUPLICATE_IDENTITY: 2, SERVER_SHUTDOWN: 3 };
 
@@ -163,7 +165,7 @@ class FakeRoom extends Emitter {
   disconnects = 0;
   connectError: Error | null = null;
   holdConnect: Gate | null = null;
-  constructor(readonly options: unknown) {
+  constructor(readonly options: { webAudioMix?: boolean }) {
     super();
   }
   async connect(): Promise<void> {
@@ -181,7 +183,7 @@ class FakeRoom extends Emitter {
 function fakeLiveKit(onRoom: (room: FakeRoom) => void) {
   const rooms: FakeRoom[] = [];
   class Room extends FakeRoom {
-    constructor(options: unknown) {
+    constructor(options: { webAudioMix?: boolean }) {
       super(options);
       rooms.push(this);
       onRoom(this);
@@ -204,7 +206,10 @@ function first<T>(items: readonly T[], what: string): T {
   return item;
 }
 
-function setup(initial: Wishes = {}, options: { joinMuted?: boolean; onRoom?: (room: FakeRoom) => void } = {}) {
+function setup(
+  initial: Wishes = {},
+  options: { joinMuted?: boolean; onRoom?: (room: FakeRoom) => void; micGraph?: CallDeps["micGraph"]; storage?: PrefsStorage | null } = {},
+) {
   const kit = fakeLiveKit(options.onRoom ?? (() => undefined));
   /** What `deps.track` answers: a missing entry is `undefined` ("keep what is sent"), null is "send nothing". */
   const wishes: Wishes = { ...initial };
@@ -216,6 +221,8 @@ function setup(initial: Wishes = {}, options: { joinMuted?: boolean; onRoom?: (r
     },
     track: (source) => wishes[source],
     joinMuted: () => state.joinMuted,
+    storage: options.storage ?? null,
+    ...(options.micGraph ? { micGraph: options.micGraph } : {}),
     loadLiveKit: async () => {
       if (state.holdLoad) await state.holdLoad.promise;
       return kit.module;
@@ -713,5 +720,224 @@ describe("Call: joining and leaving", () => {
     await settle();
     expect(h.call.state).toBe("connected");
     expect(h.local().published).toHaveLength(2);
+  });
+});
+
+// ---- sound settings --------------------------------------------------------------
+
+/** A gain stage that records what was done to it. Its output track is a track of its own, like the real graph's destination. */
+function fakeGraph() {
+  const graph = { track: new FakeMediaTrack("graph-out"), setGain: vi.fn(), close: vi.fn(() => graph.track.stop()) };
+  return graph as typeof graph & MicGainGraph;
+}
+
+function memoryStorage(initial: Record<string, string> = {}): PrefsStorage & { data: Record<string, string> } {
+  const data = { ...initial };
+  return { data, getItem: (key) => data[key] ?? null, setItem: (key, value) => void (data[key] = value) };
+}
+
+class FakeRemote {
+  readonly isLocal = false;
+  readonly isSpeaking = false;
+  readonly setVolume = vi.fn();
+  constructor(
+    readonly identity: string,
+    readonly name: string,
+  ) {}
+  getTrackPublication(): undefined {
+    return undefined;
+  }
+}
+
+describe("Call: the microphone gain stage", () => {
+  it("publishes the output of the gain stage built on the clone, and the recorded track is not part of it", async () => {
+    const graph = fakeGraph();
+    const mic = new FakeMediaTrack("mic-1");
+    const requested: { track: unknown; percent: number }[] = [];
+    const h = setup({ microphone: wish("mic:a:raw", mic) }, {
+      micGraph: async (track, percent) => {
+        requested.push({ track, percent });
+        return graph;
+      },
+    });
+    await h.call.join();
+
+    const clone = first(mic.clones, "mic clone");
+    expect(requested).toEqual([{ track: clone, percent: 100 }]);
+    expect(h.local().published).toEqual([graph.track]);
+    expect(h.call.micGainAvailable).toBe(true);
+    expect(mic.readyState).toBe("live");
+    expect(mic.enabled).toBe(true);
+
+    // muting the call mutes what is sent
+    await h.call.toggleMic();
+    expect(graph.track.enabled).toBe(false);
+    expect(mic.enabled).toBe(true);
+  });
+
+  it("changes the gain at once, without publishing again, and keeps the value between sessions", async () => {
+    const graph = fakeGraph();
+    const storage = memoryStorage();
+    const h = setup({ microphone: micWish() }, { micGraph: async () => graph, storage });
+    await h.call.join();
+    const events = vi.fn();
+    h.call.subscribe(events);
+
+    h.call.setMicGain(250);
+    expect(graph.setGain).toHaveBeenCalledWith(250);
+    expect(h.call.micGainPercent).toBe(250);
+    expect(events).toHaveBeenCalledTimes(1);
+    expect(h.local().log).toHaveLength(1); // nothing was un- or re-published
+
+    h.call.setMicGain(250); // unchanged: nothing happens
+    expect(graph.setGain).toHaveBeenCalledTimes(1);
+    h.call.setMicGain(99_999); // out of range: held at the top of the range
+    expect(h.call.micGainPercent).toBe(1000);
+
+    // a new call object of the same person starts from what was saved, and builds its stage with it
+    const next = setup({ microphone: micWish() }, { storage, micGraph: vi.fn(async () => graph) });
+    expect(next.call.micGainPercent).toBe(1000);
+  });
+
+  it("builds the stage with the saved gain, so a quiet microphone is lifted from the first word", async () => {
+    const requested: number[] = [];
+    const storage = memoryStorage({ "syncrecord.callAudio.v1": JSON.stringify({ micGainPercent: 400 }) });
+    const h = setup({ microphone: micWish() }, { storage, micGraph: async (_track, percent) => (requested.push(percent), fakeGraph()) });
+    await h.call.join();
+    expect(requested).toEqual([400]);
+  });
+
+  it("publishes the clone as it is when no stage can be built, and says the control is not available", async () => {
+    const mic = new FakeMediaTrack("mic-1");
+    const h = setup({ microphone: wish("mic:a:raw", mic) }, { micGraph: async () => null });
+    await h.call.join();
+    expect(h.local().published).toEqual([first(mic.clones, "mic clone")]);
+    expect(h.call.micGainAvailable).toBe(false);
+    expect(h.call.error).toBeNull();
+    h.call.setMicGain(300); // remembered, nothing to apply it to
+    expect(h.call.micGainPercent).toBe(300);
+  });
+
+  it("a stage that fails to build is the same as none: the clone is sent", async () => {
+    const mic = new FakeMediaTrack("mic-1");
+    const h = setup({ microphone: wish("mic:a:raw", mic) }, {
+      micGraph: async () => {
+        throw new Error("no audio context");
+      },
+    });
+    await h.call.join();
+    expect(h.local().published).toEqual([first(mic.clones, "mic clone")]);
+    expect(h.call.error).toBeNull();
+  });
+
+  it("a new key builds a new stage and closes the old one with its clone; leaving closes the last", async () => {
+    const graphs: ReturnType<typeof fakeGraph>[] = [];
+    const mics = [new FakeMediaTrack("mic-a"), new FakeMediaTrack("mic-b")];
+    const h = setup({ microphone: wish("mic:a:raw", first(mics, "mic")) }, {
+      micGraph: async () => {
+        const graph = fakeGraph();
+        graphs.push(graph);
+        return graph;
+      },
+    });
+    await h.call.join();
+    const [firstGraph] = graphs;
+    h.wishes.microphone = wish("mic:b:raw", mics[1] as FakeMediaTrack);
+    await h.call.sync();
+    expect(graphs).toHaveLength(2);
+    expect(firstGraph?.close).toHaveBeenCalledTimes(1);
+    expect(first(mics, "mic").clones[0]?.readyState).toBe("ended");
+    expect(graphs[1]?.close).not.toHaveBeenCalled();
+
+    await h.call.leave();
+    expect(graphs[1]?.close).toHaveBeenCalledTimes(1);
+    expect(mics[1]?.clones[0]?.readyState).toBe("ended");
+    expect(mics[1]?.readyState).toBe("live");
+  });
+
+  it("leaving while the stage is still starting closes it and publishes nothing", async () => {
+    const start = gate();
+    const graph = fakeGraph();
+    const mic = new FakeMediaTrack("mic-1");
+    const h = setup({ microphone: wish("mic:a:raw", mic) }, {
+      micGraph: async () => {
+        await start.promise;
+        return graph;
+      },
+    });
+    const joined = h.call.join();
+    await settle();
+    await h.call.leave();
+    start.open();
+    await joined;
+    await settle();
+    expect(h.local().published).toEqual([]);
+    expect(graph.close).toHaveBeenCalledTimes(1);
+    expect(first(mic.clones, "mic clone").readyState).toBe("ended");
+  });
+});
+
+describe("Call: volume of what is heard", () => {
+  const joinWith = async (storage: PrefsStorage | null = null) => {
+    const h = setup({}, { storage });
+    await h.call.join();
+    const bea = new FakeRemote("p2-bea", "Bea");
+    const cy = new FakeRemote("p3-cy", "Cy");
+    h.room().remoteParticipants.set(bea.identity, bea);
+    h.room().remoteParticipants.set(cy.identity, cy);
+    h.room().fire(RoomEvent.ParticipantConnected, bea);
+    return { h, bea, cy };
+  };
+
+  it("mixes the conversation in Web Audio, which is what allows more than 100 %", async () => {
+    const { h } = await joinWith();
+    expect(h.room().options.webAudioMix).toBe(true);
+  });
+
+  it("gives every remote participant the product of the master and their own volume, for voice and for shared screen sound", async () => {
+    const { h, bea, cy } = await joinWith();
+    expect(bea.setVolume).toHaveBeenCalledWith(1, "microphone");
+    expect(bea.setVolume).toHaveBeenCalledWith(1, "screen_share_audio");
+
+    h.call.setParticipantVolume("Bea", 250);
+    h.call.setMasterVolume(80);
+    h.call.setParticipantVolume("cy", 50); // names are matched without regard to case
+    expect(bea.setVolume).toHaveBeenLastCalledWith(2, "screen_share_audio"); // 2.5 * 0.8
+    expect(cy.setVolume).toHaveBeenCalledWith(0.4, "microphone");
+    expect(h.call.participantVolumePercent("BEA")).toBe(250);
+    expect(h.call.masterVolumePercent).toBe(80);
+  });
+
+  it("does not set an unchanged volume again at every refresh, and covers a person who joins later and one who returns", async () => {
+    const { h, bea } = await joinWith();
+    const calls = bea.setVolume.mock.calls.length;
+    h.room().fire(RoomEvent.ActiveSpeakersChanged);
+    h.room().fire(RoomEvent.TrackMuted, undefined, bea);
+    expect(bea.setVolume.mock.calls).toHaveLength(calls);
+
+    h.call.setParticipantVolume("Dan", 150); // set before Dan is there
+    const dan = new FakeRemote("p4-dan", "Dan");
+    h.room().remoteParticipants.set(dan.identity, dan);
+    h.room().fire(RoomEvent.ParticipantConnected, dan);
+    expect(dan.setVolume).toHaveBeenCalledWith(1.5, "microphone");
+
+    // Bea leaves and comes back as a new participant object: it gets the volume too
+    h.room().remoteParticipants.delete(bea.identity);
+    const again = new FakeRemote("p2-bea", "Bea");
+    h.room().remoteParticipants.set(again.identity, again);
+    h.room().fire(RoomEvent.ParticipantConnected, again);
+    expect(again.setVolume).toHaveBeenCalledWith(1, "microphone");
+  });
+
+  it("keeps the volumes between sessions, per name, and clamps them to 0..300 %", async () => {
+    const storage = memoryStorage();
+    const { h } = await joinWith(storage);
+    h.call.setParticipantVolume("Bea", 9000);
+    h.call.setMasterVolume(-5);
+    expect(h.call.participantVolumePercent("Bea")).toBe(300);
+    expect(h.call.masterVolumePercent).toBe(0);
+    const next = setup({}, { storage });
+    expect(next.call.participantVolumePercent("Bea")).toBe(300);
+    expect(next.call.masterVolumePercent).toBe(0);
   });
 });

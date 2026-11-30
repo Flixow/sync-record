@@ -24,6 +24,8 @@ export interface EdlFile extends Edl {
   schemaVersion: number;
   rev: number;
   updatedAtMs: number;
+  /** Present when the first revision was the automatic cut of the wait before the second participant: [0, ms). */
+  autoTrim?: { kind: "leadIn"; ms: number };
 }
 
 export interface SilenceReport {

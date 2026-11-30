@@ -339,6 +339,14 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
   let audioTimeline: EpisodeTimeline | null = null;
   let audioKey = "";
 
+  /** The words of the transcript: the cut handles of the timeline snap to their edges. */
+  let transcriptWords: { s: number; e: number }[] = [];
+  function setTranscriptWords(words: { s: number; e: number }[]): void {
+    transcriptWords = words;
+    lay?.timeline?.setWords(words);
+    audioTimeline?.setWords(words);
+  }
+
   function disposeBoard(board: LayoutBoard | null): void {
     board?.timeline?.dispose();
     board?.panel.dispose();
@@ -349,6 +357,15 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
   let pubPanel: PublishPanel | null = null;
   /** The finished exports (reported by the export panel): they say which steps have a result. */
   let exportList: ExportRecord[] = [];
+
+  /** The preparation that finished is the one the cut list was last read after: the server writes the automatic trim at its end. */
+  let pulledAt: number | null = null;
+  function pullTrim(project: ProjectFile): void {
+    const mine = stg;
+    if (!mine || project.conform.status !== "done" || project.conform.atMs === pulledAt) return;
+    pulledAt = project.conform.atMs;
+    void mine.edit.pull().catch(() => undefined);
+  }
 
   /** Builds, replaces or drops the stage for the project's current media; the panels that follow it are rebuilt after it. */
   function syncStage(project: ProjectFile): void {
@@ -450,6 +467,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     trPanel = null;
     trLive?.dispose();
     trLive = null;
+    setTranscriptWords([]);
     trEmpty.hidden = false;
     setChildren(trHost);
     if (!key || !stg) return;
@@ -483,6 +501,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
       .then((file) => {
         if (disposed || trKey !== key || stg !== mine) return;
         trPanel = transcriptPanel(api, mine, project, file, { run });
+        setTranscriptWords(file.words);
         trEmpty.hidden = true;
         setChildren(trHost, trPanel.el);
         trPanel.update(state?.jobs ?? jobs);
@@ -518,6 +537,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
         const panel = layoutPanel(api, mine, state.project, scenes, state.settings);
         const board: LayoutBoard = { state: scenes, panel, timeline: null };
         board.timeline = episodeTimeline(api, mine, state.project, { state: scenes, sources: sceneSources(api, state.project, scenes.sources) });
+        board.timeline.setWords(transcriptWords);
         lay = board;
         setChildren(layHost, panel.el);
         setChildren(tlHost, board.timeline.el);
@@ -542,6 +562,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     setTimelineReady(key !== "");
     if (!key || !stg) return;
     audioTimeline = episodeTimeline(api, stg, project, null);
+    audioTimeline.setWords(transcriptWords);
     setChildren(tlHost, audioTimeline.el);
     setChildren(tlInspectHost, audioTimeline.inspector);
     setChildren(tlHelpHost, audioTimeline.help);
@@ -859,6 +880,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     renderDetails(state);
     syncStage(project);
     stg?.setMedia(project);
+    pullTrim(project);
     syncPanels(state);
     syncExport(state);
     syncPublishing(state);

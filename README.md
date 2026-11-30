@@ -236,7 +236,10 @@ above the transcript shows the combined waveform, the removed ranges, the highli
 click or drag. Undo and redo are `Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z` and `Ctrl+Y`. The edit is saved a moment after every
 change as `POST_DIR/<id>/edl.json` (a save made from a stale copy is refused and the saved edit is loaded instead);
 nothing in the recordings changes. **Render preview** writes the audio with the cuts applied (`proxies/mix-cut.m4a`) so
-you can hear the real joins.
+you can hear the real joins. Preparing the recordings for the first time also cuts the wait before the second participant
+arrived (everything up to 3 s before that person's first track, when it is at least 10 s) as the first revision of the list;
+a banner on the timeline says so and puts it back in one step, and a list that already has a revision is never overwritten.
+Cuts can also be made on the timeline itself, with or without a transcript (`docs/episode-timeline.md`).
 
 ### Export
 
@@ -287,6 +290,8 @@ toolbar or a click in the transcript moves the player; the view zooms (buttons o
 over the lanes selects a stretch, and a click on the picture lane selects a scene; for the selection you pick the main picture and the
 layout, or put it back to automatic. These are the same overrides, history and save as the scene table above, so the table, the
 timeline, the preview and the export always agree. The microphones are always in the mix; the timeline only decides the picture.
+The same selection is cut out of the episode with `Delete` (or marked with `I` and `O` at the playhead), a cut stretch is restored with
+`Enter` or reshaped by its edges, and a right click opens the actions for what is under the pointer (`Ctrl+B` splits a scene at the playhead).
 A microphone recorded much quieter than the others (more than 10 dB under the loudest) is lifted by a static boost, up to 48 dB, before voice
 activity, scenes, silences, the transcript, the preview mix and the export compare or mix it; run **Prepare again** on an older project to rebuild its mix.
 
@@ -477,6 +482,15 @@ warning. Everybody is still recorded; they just cannot see or hear each other in
   re-enter the call. Only when the browser applied that processing to the recorded track too (it can share it between two
   captures of one device) is the call joined muted and the participant told to use headphones; unmuting is one click. A
   call-only device always uses the processed capture and joins unmuted.
+- **Sound settings.** In the conversation card, "Sound" has a slider for your own microphone (0 to 1000 %, 100 % is no change) and
+  one for everyone you hear plus one per person (0 to 300 %). The microphone slider acts on a Web Audio stage between the call's
+  clone of the microphone and what is published (`source -> gain -> limiter -> destination`, `lib/call-audio-graph.ts`): the
+  others hear it at once, the recorder never sees it and the recorded file is unchanged. It exists because the recorded
+  microphone is raw (no auto gain), so a microphone with a low output arrives quiet at the others and nothing downstream can
+  add level; with headphones confirmed the call sends that raw track. Where the browser cannot build the stage (no Web Audio, a
+  context that stays suspended) the microphone is sent as it is and the slider is disabled with a note. The listening sliders
+  use LiveKit's Web Audio mixing (`webAudioMix`), the only way to go above 100 %, and are kept per display name. All of it is
+  stored in this browser (`localStorage`, key `syncrecord.callAudio.v1`).
 - **Take bar.** There is no "Start recording" button outside a running take. The host sees **Start take** and **Stop
   take**, who is ready, recording or call only, and how many takes are done. In setup a guest sees "You are ready: your
   recording starts by itself when the host starts a take"; once consent, microphone and headphones are done, the recording
@@ -693,6 +707,8 @@ above with one more flag and set the variable:
 - `E2E_QUIET_CDP_URL` and `E2E_NORMAL_CDP_URL` (`call-audio.spec.ts`): a microphone that is too quiet and one of speech level,
   `--use-file-for-fake-audio-capture=<wav>` with a sine tone at about -40 and -12 dBFS. (Chrome's default fake microphone is full
   scale, which the level policy flags as clipping.)
+- `call-sound.spec.ts` uses the same two variables: the quiet microphone is lifted by its owner and a voice is made louder by the
+  listener, measured at the speakers (Web Audio destination), and the recorded file stays quiet.
 - `E2E_BUSY_CDP_URL` (`call-upload-policy.spec.ts`): a camera that records faster than the trickle rate (about 170 KiB/s against 96 KiB/s),
   `--use-file-for-fake-video-capture=<y4m>` with video noise. Chrome's own test pattern uploads at about 55 KiB/s and would prove nothing.
 

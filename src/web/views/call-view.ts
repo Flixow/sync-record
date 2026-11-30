@@ -2,6 +2,7 @@ import { callTiles, gridColumns, type CallTile, type VideoSource } from "../lib/
 import { h, placeChildren, setChildren } from "../lib/dom.js";
 import type { Room } from "../lib/room.js";
 import { t } from "../i18n/index.js";
+import { callAudioPanel } from "./call-audio-panel.js";
 import { banner, card } from "./layout.js";
 
 interface TileView {
@@ -40,7 +41,8 @@ export function callCard(room: Room): { el: HTMLElement; shareSlot: HTMLElement;
   const el = card(t("call.title"), body);
   soundButton.textContent = t("call.sound");
   leaveButton.textContent = t("call.leave");
-  setChildren(body, hint, messages, joinButton, joinHint, status, controls, shareSlot, grid);
+  const audio = callAudioPanel(() => room.call);
+  setChildren(body, hint, messages, joinButton, joinHint, status, controls, audio.el, shareSlot, grid);
 
   const tiles = new Map<string, TileView>();
 
@@ -109,6 +111,7 @@ export function callCard(room: Room): { el: HTMLElement; shareSlot: HTMLElement;
     joinButton.disabled = connecting || room.mode === "unsupported";
     joinLabel.textContent = connecting ? t("call.joining") : t("call.join");
     controls.hidden = !inCall;
+    audio.update(inCall);
     grid.hidden = !inCall;
     muteButton.textContent = call.micMuted ? t("call.unmute") : t("call.mute");
     muteButton.setAttribute("aria-pressed", String(call.micMuted));
