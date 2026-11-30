@@ -1,10 +1,14 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { parseMeasuredLufs } from "../../src/server/post/preview-loudness.js";
 import { issueToken } from "../../src/server/tokens.js";
 import { api, hasFfmpeg, SECRET, startServer, type TestServer } from "./helpers.js";
 import { makeSyntheticSession } from "../support/synthetic.js";
 
+const run = promisify(execFile);
 const SID = "mix-stale-fixture-0001";
 
 describe.runIf(hasFfmpeg())("the stale preview mix notice", () => {
@@ -37,12 +41,28 @@ describe.runIf(hasFfmpeg())("the stale preview mix notice", () => {
     await server.close();
   });
 
-  it("is not raised for microphones of the same level, also when the mix has no record or an older one", async () => {
+  it("is not raised for a mix made by the current recipe", async () => {
+    expect(await stale()).toBe(false);
+  });
+
+  it("plays at about the target loudness, with the peaks under the limiter", async () => {
+    const mix = path.join(server.dir, "post", SID, "proxies", "mix.m4a");
+    const { stderr } = await run("ffmpeg", ["-nostdin", "-hide_banner", "-nostats", "-i", mix, "-af", "loudnorm=print_format=json", "-f", "null", "-"]).catch((error: { stderr: string }) => error);
+    const measured = parseMeasuredLufs(stderr);
+    expect(measured).toBeGreaterThan(-18.5);
+    expect(measured).toBeLessThan(-13.5);
+    const peak = Number(/"input_tp"\s*:\s*"([-\d.]+)"/.exec(stderr)?.[1]);
+    expect(peak).toBeLessThan(0);
+  });
+
+  it("is raised for a mix made before the loudness target (the same tracks, a signature without the recipe line)", async () => {
     const project = await server.app.post.store.require(SID);
     const signature = path.join(server.dir, "post", SID, "proxies", "mix.sources");
-    expect(await stale()).toBe(false);
-    const files = project.sources.flatMap((source) => (source.audio ? [source.audio.file] : []));
-    await writeFile(signature, files.join("\n")); // an older version recorded the files without boosts
+    const current = await readFile(signature, "utf8");
+    const files = project.sources.flatMap((source) => (source.audio ? [`${source.audio.file} 0`] : []));
+    await writeFile(signature, files.join("\n"));
+    expect(await stale()).toBe(true);
+    await writeFile(signature, current);
     expect(await stale()).toBe(false);
   });
 

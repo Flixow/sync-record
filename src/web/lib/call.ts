@@ -4,6 +4,8 @@ import { ApiError } from "./api.js";
 import { clampMicPercent, createMicGainGraph, type MicGainGraph } from "./call-audio-graph.js";
 import { browserStorage, clampVolumePercent, effectiveVolume, loadPrefs, savePrefs, volumeKey, type CallAudioPrefs, type PrefsStorage } from "./call-audio-prefs.js";
 import type { CallMember } from "./call-model.js";
+import { MIC_REPORT_STALE_MS, MIC_REPORT_TOPIC, MicReports, encodeMicReport, parseMicReport, type MicReport, type SourceLevel } from "./mic-report.js";
+import { TrackMeters } from "./track-meters.js";
 import { normalizeQuality, type CallQuality } from "./upload-policy.js";
 
 import type * as LiveKit from "livekit-client";
@@ -119,6 +121,14 @@ export class Call {
   private readonly storage: PrefsStorage | null;
   /** The volume last handed to each remote participant, so that an unchanged one is not set again at every refresh. */
   private appliedVolume = new WeakMap<object, number>();
+  /** The host's view of the guests' microphones: latest report of each guest (only kept while `hostView` is on). */
+  private readonly reports = new MicReports();
+  private hostView = false;
+  private hostViewTimer: ReturnType<typeof setInterval> | null = null;
+  private levelListeners = new Set<(identity: string, peakDb: number) => void>();
+  private meters: TrackMeters | null = null;
+  /** The remote microphone streams by participant identity, so meters can be started when the host view turns on after they arrived. */
+  private remoteMics = new Map<string, MediaStream>();
 
   constructor(private readonly deps: CallDeps) {
     this.storage = deps.storage === undefined ? browserStorage() : deps.storage;
@@ -191,6 +201,48 @@ export class Call {
       participant.setVolume(volume, Track.Source.Microphone);
       participant.setVolume(volume, Track.Source.ScreenShareAudio);
     }
+  }
+
+  // ---- levels (AU4) ------------------------------------------------------------
+
+  /**
+   * Turns the host's view of levels on or off: the level of everybody's received sound (about ten times a second, see `onLevel`) and the
+   * microphone reports of the guests. Guests never see levels (decision Q7), so they never pay for them.
+   */
+  setHostView(on: boolean): void {
+    if (on === this.hostView) return;
+    this.hostView = on;
+    if (on) {
+      this.meters = new TrackMeters((identity, peakDb) => this.levelListeners.forEach((listener) => listener(identity, peakDb)));
+      for (const [identity, stream] of this.remoteMics) this.meters.set(identity, stream);
+      // A report that stops coming has to age out on screen without any other event.
+      this.hostViewTimer = setInterval(() => this.emit(), MIC_REPORT_STALE_MS / 3);
+    } else {
+      this.meters?.stop();
+      this.meters = null;
+      if (this.hostViewTimer !== null) clearInterval(this.hostViewTimer);
+      this.hostViewTimer = null;
+      this.reports.clear();
+    }
+    this.emit();
+  }
+
+  /** Peak of the sound received from `identity`, dBFS, about ten times a second while the host view is on. */
+  onLevel(listener: (identity: string, peakDb: number) => void): () => void {
+    this.levelListeners.add(listener);
+    return () => this.levelListeners.delete(listener);
+  }
+
+  /** What the guest's own client reports about their microphone (always "unknown" unless the host view is on). */
+  sourceLevel(identity: string, nowMs: number = Date.now()): SourceLevel {
+    return this.reports.level(identity, nowMs);
+  }
+
+  /** Sends this participant's microphone report to the hosts only. Never throws; a lost report is replaced by the next one. */
+  sendMicReport(report: MicReport, hostIdentities: readonly string[]): void {
+    const room = this.room;
+    if (!room || this.state !== "connected" || hostIdentities.length === 0) return;
+    room.localParticipant.publishData(encodeMicReport(report), { reliable: false, topic: MIC_REPORT_TOPIC, destinationIdentities: [...hostIdentities] }).catch(() => undefined);
   }
 
   /** Calls the listener after every change of anything above; returns the unsubscribe function. */
@@ -400,7 +452,10 @@ export class Call {
     const refresh = (): void => this.refresh();
     room
       .on(RoomEvent.ParticipantConnected, refresh)
-      .on(RoomEvent.ParticipantDisconnected, refresh)
+      .on(RoomEvent.ParticipantDisconnected, (participant) => {
+        this.reports.drop(participant.identity);
+        refresh();
+      })
       .on(RoomEvent.TrackPublished, refresh)
       .on(RoomEvent.TrackUnpublished, refresh)
       .on(RoomEvent.TrackMuted, refresh)
@@ -413,13 +468,33 @@ export class Call {
         this.quality = normalizeQuality(String(quality));
         this.emit();
       })
-      .on(RoomEvent.TrackSubscribed, (track) => {
-        if (track.kind === Track.Kind.Audio) this.attachAudio(track);
+      .on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
+        if (track.kind === Track.Kind.Audio) {
+          this.attachAudio(track);
+          if (publication.source === Track.Source.Microphone) {
+            this.remoteMics.set(participant.identity, track.mediaStream ?? new MediaStream([track.mediaStreamTrack]));
+            this.meters?.set(participant.identity, this.remoteMics.get(participant.identity) ?? null);
+          }
+        }
         this.refresh();
       })
-      .on(RoomEvent.TrackUnsubscribed, (track) => {
-        if (track.kind === Track.Kind.Audio) for (const element of track.detach()) element.remove();
+      .on(RoomEvent.TrackUnsubscribed, (track, publication, participant) => {
+        if (track.kind === Track.Kind.Audio) {
+          for (const element of track.detach()) element.remove();
+          if (publication.source === Track.Source.Microphone) {
+            this.remoteMics.delete(participant.identity);
+            this.meters?.remove(participant.identity);
+          }
+        }
         this.refresh();
+      })
+      .on(RoomEvent.DataReceived, (payload, participant, _kind, topic) => {
+        // Only the host's view keeps reports, only by LiveKit's identity of the sender and only for this topic.
+        if (!this.hostView || topic !== MIC_REPORT_TOPIC || !participant) return;
+        const report = parseMicReport(payload);
+        if (!report) return;
+        this.reports.set(participant.identity, report, Date.now());
+        this.emit();
       })
       .on(RoomEvent.Reconnecting, () => {
         this.state = "reconnecting";
@@ -511,6 +586,9 @@ export class Call {
     this.published.clear();
     this.failed.clear();
     this.audioBlocked = false;
+    this.remoteMics.clear();
+    this.meters?.stop(); // the meters object is reusable: its next stream starts a new context
+    this.reports.clear();
     this.audioHost?.remove();
     this.audioHost = null;
     this.emit();
