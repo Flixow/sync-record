@@ -99,3 +99,39 @@ trust the configured price. A model that is not known and has no price set shows
 with the reason. Where the model is remote, the page says the transcript text (no audio, no video) is sent to it.
 
 The model id `claude-opus-5-5` is from the release notes and has not been confirmed by a real request.
+
+## Rule signals
+
+The rules that propose shorts without a click (`suggestClips`, `src/shared/clips.ts`) score every window of whole sentences of 20 to 90 s.
+The base score is the five measures of the first version (a question answered by someone else, energy, pace, completeness, length near 45 s),
+plus the flagged-moment bonus. S2 of case S-0866 adds six signals, in `src/shared/clip-signals.ts` (the arithmetic) and `src/shared/lexicon.ts`
+(the English and Polish word lists), and one pass over the picks. No signal is a gate: each one adds or takes off a few hundredths and never removes a window.
+
+| Signal | Kind | Weight (constant) | What it measures | Reason key |
+| --- | --- | --- | --- | --- |
+| Hook | bonus | 0.12 (`HOOK_WEIGHT`) | The first sentence of the window opens with a number or a percentage, a superlative, a negation or contrast ("nobody", "nikt", "nigdy", "wbrew", "most people think", "the truth is"), a direct address ("you", "ty", "posłuchaj"), or a story opener ("I remember", "kiedyś", "pamiętam"). Only the first 14 words are read. One kind earns half, two or more the full weight. | `hook` |
+| Topic centrality | bonus | 0.10 (`CENTRALITY_WEIGHT`) | The share of the window's content terms that are among the episode's 12 top keywords (`topKeywords`), against the episode average. At 2.5 times the average the full weight; at the average or below nothing. | `central-topic` |
+| Reaction peak | bonus | 0.05 (`REACTION_WEIGHT`) | A stretch of 0.2 to 3 s inside the window in which a speaker's track is the loudest, as loud as that speaker's own speech (within 6 dB of the median of their sentences) and carries no word of theirs: a laugh or an exclamation of the listener. Needs the level tracks of at least two speakers. Two peaks earn the full weight. | `reaction-peak` |
+| Intro and outro | penalty | 0.15 (`EDGE_WEIGHT`) | The share of the window that lies in the first or the last 3 minutes. Episodes shorter than 10 minutes have no such zones. | `intro-outro` |
+| Greeting and housekeeping | penalty | 0.12 (`HOUSEKEEPING_WEIGHT`) | Sentences with "welcome", "subscribe", "thanks for watching", "cześć", "witamy", "zasubskrybuj", a sponsor read and the like. Two sentences cost the full weight. | `housekeeping` |
+| Self-containedness | penalty | 0.06 (`VAGUE_WEIGHT`) | The first sentence has a pronoun or a demonstrative among its first 3 words ("that", "she", "on", "to"). A question is exempt. "To jest ..." and "This is ..." are false positives, hence the small weight. | `vague-start` |
+| Topic diversity | pick pass | ratio 0.6 (`AUTO_WEAK_RATIO` of `shorts-proposals.ts`) | The topics come from `segmentTopics`. At each step of the greedy pick, a window of a topic nobody was picked from yet is taken before the best window when its score is within 0.6 of the best. A second pick about a topic is therefore returned only when no other topic has a candidate that close. The scores of the picks never rise along the pick order, so `pickAutomatic`, which sorts by score, keeps the order. | `topic-repeat` (breakdown only) |
+
+Only the bonuses and the reasons of the first version appear in the `reasons` list that the panel shows as "why". The penalties and the diversity
+pass appear in the score breakdown (`suggestClips(input, { explain: true })` fills `signals` of each suggestion, which is never stored), and their
+texts are in `REASON_TEXT` in both languages for any view that wants to show them. Options `weights` (a partial override) and `diversity: false`
+exist for the tests and the bench.
+
+**How the weights were chosen.** They are reasoned defaults, not fitted: each is a fraction of the 0 to 1 scale of the base score, ordered by how
+much the signal is believed to matter (hook above centrality above reaction; the intro penalty and greeting penalty large enough to move a
+window out of the first place when everything else is equal, the pronoun penalty small because the heuristic is crude). They were tuned only so
+that the hand-built unit fixtures (`tests/unit/clip-signals.test.ts`) and the synthetic bench transcripts (`scripts/bench-clips.ts`) rank
+sensibly: a weight set to 0 must change the ranking of the fixture built for it. During tuning a few list entries were removed because they fired
+on ordinary prose of the older fixtures ("most", "only", "ever" as superlatives).
+
+**What was not judged by a human.** No person has looked at the proposals of a real episode with these signals. The repository holds no recorded
+transcript, so the bench runs on two synthetic episodes (English and Polish, 58 minutes) that were written to contain the things the signals
+look for; a sensible ranking on them shows that the wiring works, not that the proposals are good. The word lists are short and
+language-specific, the keyword count ignores meaning, a podcast whose best line is in the intro loses it, and a cough or a door on the other
+track looks like a laugh. The quality of the ranking on real speech is unmeasured. The way to measure it is to run the same picker on real episodes
+and have the host mark the proposals good or bad; until then the weights stay what they are here.

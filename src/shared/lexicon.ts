@@ -148,3 +148,144 @@ export function trimTo(text: string, max: number): string {
   const head = space > max * 0.5 ? cut.slice(0, space) : cut;
   return `${head.replace(/[\s,;:.\-–—]+$/u, "")}…`;
 }
+
+// ---- hooks, housekeeping and vague openings (rule signals of the clip scorer) ------------------------------------------------
+
+/** Phrases are lower-case word pieces joined by one space (the shape `tokenize` gives); a phrase matches at word boundaries. */
+const phrases = (text: string): string[] => text.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+
+export type HookKind = "number" | "superlative" | "contrast" | "address" | "story";
+
+const NUMBER_WORDS = set("percent procent procenty procentów procenta million millions billion thousand milion milionów miliony miliard miliardów tysiąc tysięcy tysiące");
+const SUPERLATIVES_EN = set("best worst biggest greatest smallest fastest slowest hardest easiest cheapest craziest strangest simplest longest shortest richest");
+/** Polish superlatives are "naj" plus a stem; these are the common words that only look like one. */
+const NOT_SUPERLATIVE_PL = set("najpierw najwyżej najmniej najbliżej");
+const CONTRAST_EN = phrases(`
+  nobody
+  never
+  no one
+  most people
+  everyone thinks
+  everybody thinks
+  the truth is
+  the truth about
+  the real reason
+  myth
+  wrong
+  mistake
+  secret
+  contrary to
+`);
+const CONTRAST_PL = phrases(`
+  nikt
+  nigdy
+  wbrew
+  żaden
+  większość ludzi
+  wszyscy myślą
+  prawda jest
+  prawda o
+  prawdziwy powód
+  mit
+  błąd
+  sekret
+  w rzeczywistości
+  tak naprawdę
+`);
+const ADDRESS_EN = set("you your yours yourself imagine listen");
+const ADDRESS_PL = set("ty ciebie tobie twój twoja twoje twoim wy wam wasz posłuchaj słuchaj wyobraź wyobraźcie pomyśl uwaga");
+const STORY_EN = phrases(`
+  remember
+  years ago
+  back in
+  one day
+  once upon
+  when i was
+  last year
+  let me tell you
+`);
+const STORY_PL = phrases(`
+  kiedyś
+  pamiętam
+  pewnego dnia
+  dawno temu
+  lat temu
+  kiedy byłem
+  kiedy byłam
+  opowiem
+`);
+
+/** How many leading words of a sentence count as its opening for the hook lexicon. */
+export const HOOK_WORDS = 14;
+
+const spaced = (tokens: string[]): string => ` ${tokens.join(" ")} `;
+const hasPhrase = (padded: string, list: string[]): boolean => list.some((phrase) => padded.includes(` ${phrase} `));
+
+/**
+ * The kinds of hook the opening of a sentence has: a number or a percentage, a superlative, a negation or contrast ("nobody",
+ * "nigdy", "most people think", "the truth is"), a direct address to the viewer, a story opener ("kiedyś", "I remember"). Only the first
+ * 14 words are read. Each kind is listed once, in a fixed order.
+ */
+export function hookKinds(text: string, lang: Lang): HookKind[] {
+  const tokens = tokenize(text).slice(0, HOOK_WORDS);
+  const padded = spaced(tokens);
+  const kinds: HookKind[] = [];
+  if (tokens.some((token) => /\p{N}/u.test(token) || NUMBER_WORDS.has(token)) || text.slice(0, 120).includes("%")) kinds.push("number");
+  if (lang === "pl" ? tokens.some((token) => token.length >= 6 && token.startsWith("naj") && !NOT_SUPERLATIVE_PL.has(token)) : tokens.some((token) => SUPERLATIVES_EN.has(token))) kinds.push("superlative");
+  if (hasPhrase(padded, lang === "pl" ? CONTRAST_PL : CONTRAST_EN)) kinds.push("contrast");
+  if (tokens.some((token) => (lang === "pl" ? ADDRESS_PL : ADDRESS_EN).has(token))) kinds.push("address");
+  if (hasPhrase(padded, lang === "pl" ? STORY_PL : STORY_EN)) kinds.push("story");
+  return kinds;
+}
+
+/** Greetings, sign-offs, sponsor reads and channel housekeeping: they say nothing about the episode (both languages are read, hosts mix them). */
+const HOUSEKEEPING = phrases(`
+  welcome
+  welcome back
+  subscribe
+  like and subscribe
+  thanks for watching
+  thank you for watching
+  see you next
+  hit the bell
+  in today s episode
+  before we start
+  sponsored by
+  our sponsor
+  hello everyone
+  hi everyone
+  hey everyone
+  my name is
+  cześć
+  witamy
+  witajcie
+  witam
+  subskrybuj
+  zasubskrybuj
+  dzięki za oglądanie
+  dziękuję za uwagę
+  do usłyszenia
+  do zobaczenia
+  w dzisiejszym odcinku
+  zanim zaczniemy
+  nasz sponsor
+  zostaw łapkę
+`);
+
+/** Whether a sentence is a greeting, a sign-off, a sponsor read or channel housekeeping. */
+export const isHousekeeping = (text: string): boolean => hasPhrase(spaced(tokenize(text)), HOUSEKEEPING);
+
+const VAGUE_EN = set("this that these those it he she they them him his their");
+const VAGUE_PL = set("to on ona ono oni one ten ta te tego tej tym jego jej ich tamto");
+/** How many leading words are checked for an unresolved reference. */
+export const VAGUE_WORDS = 3;
+
+/**
+ * Whether a sentence opens with a pronoun or a demonstrative within its first three words ("That is why…", "On to zrobił"): a viewer who
+ * starts here does not know what it points at. A heuristic: "To jest…" and "This is…" are false positives, which is why the clip scorer
+ * only takes a small penalty for it.
+ */
+export function opensVague(text: string, lang: Lang): boolean {
+  const list = lang === "pl" ? VAGUE_PL : VAGUE_EN;
+  return tokenize(text).slice(0, VAGUE_WORDS).some((token) => list.has(token));
+}
