@@ -291,6 +291,8 @@ export const cameraTiles = (page: Page) => page.locator('[data-testid^="call-til
 export async function joinCall(page: Page): Promise<void> {
   await expectConversationCard(page);
   const leave = page.getByTestId("call-leave");
+  // The devices popover opens by itself on a page that has no microphone yet (a reload); it covers the middle of the stage.
+  if (await page.getByTestId("device-setup").isVisible()) await page.keyboard.press("Escape");
   if (!(await leave.isVisible())) await page.getByTestId("call-join").click({ timeout: 2000 }).catch(() => undefined); // gone by itself while we looked
   await expect(leave).toBeVisible();
 }
