@@ -177,7 +177,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
    * The button that previews a short in the browser (no render), and stops it while it plays. A compilation plays its excerpts
    * in order. `captionStyle` is read at the click, so the choice of a saved short's row is what the preview shows.
    */
-  function previewButton(testId: string, parts: Range[], hook: string | null, captionStyle: () => string): HTMLButtonElement {
+  function previewButton(testId: string, parts: Range[], hook: () => string | null, captionStyle: () => string): HTMLButtonElement {
     // only the ends go to the page's player, not the card they come from
     const segments: Range[] = parts.map((part) => ({ s: part.s, e: part.e }));
     const key = previewKey(segments);
@@ -191,7 +191,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
       onclick: () => {
         if (isPlaying(key)) return hooks.stop?.();
         const style = captionStyle();
-        startPreview({ key, segments, words: transcript?.words ?? [], hook, captionStyle: style === "off" ? null : style });
+        startPreview({ key, segments, words: transcript?.words ?? [], hook: hook(), captionStyle: style === "off" ? null : style });
       },
     });
     paintPreview(button);
@@ -485,7 +485,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
       h(
         "div",
         { class: "row" },
-        previewButton("pj-cl-play", parts, clip.hook ?? clip.title, () => (transcriptDone() ? DEFAULT_CAPTIONS : "off")),
+        previewButton("pj-cl-play", parts, () => clip.hook ?? clip.title, () => (transcriptDone() ? DEFAULT_CAPTIONS : "off")),
         h("button", { type: "button", class: savedClip ? "btn btn-small" : "btn btn-small btn-primary", "data-testid": "pj-cl-save", disabled: savedClip !== undefined, onclick: () => approve(clip) }, savedClip ? t("pj.cl.savedOne") : t("pj.cl.save")),
         savedClip ? null : h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-cl-discard", onclick: () => discard(clip.id) }, t("pj.cl.discard")),
         savedClip
@@ -656,7 +656,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
         { class: "row" },
         h("div", { class: "field" }, h("span", {}, t("pj.cl.preset")), preset),
         h("div", { class: "field" }, h("span", {}, t("pj.cl.captions")), captions),
-        previewButton("pj-cl-row-play", clipSegments(clip), clip.hook ?? clip.name, () => captions.value),
+        previewButton("pj-cl-row-play", clipSegments(clip), () => (effectsOf(clip).hook ? (clip.hook ?? clip.name) : null), () => captions.value),
         h(
           "button",
           {

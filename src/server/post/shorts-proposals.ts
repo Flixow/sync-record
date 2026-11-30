@@ -31,6 +31,9 @@ interface Inputs {
   removed: { s: number; e: number }[];
 }
 
+/** A model name of a hosted vendor: a gateway on a local address in front of one is still a paid cloud service. */
+const HOSTED_MODEL = /^(anthropic|openai|google|claude|gpt|gemini|o\d)\b|\/(claude|gpt|gemini)/i;
+
 export class ShortsProposals {
   /** One change at a time per project: the transcript hook, a page opening, a discard and a finished model run must not interleave. */
   private readonly chains = new Map<string, Promise<unknown>>();
@@ -93,15 +96,15 @@ export class ShortsProposals {
 
   /**
    * Computes the rule proposals for the project as it is now and stores them (the transcript job calls this when it succeeds).
-   * Discarded proposals stay discarded while the transcript and the edit are the same; `again` is "propose again": the best of
-   * the rest. Resolves to null when there is no transcript.
+   * Discarded proposals stay discarded, also across a change of the transcript or the edit (their ids stay while the words do). Resolves to null when there is no transcript.
    */
   refresh(sid: string, runId: string | null = null): Promise<ShortsProposalsFile | null> {
     return this.locked(sid, async () => {
       const inputs = await this.inputs(sid);
       if (inputs === null) return null;
       const old = await this.read(sid);
-      return this.computeRules(sid, inputs, old && sameKey(old.key, inputs.key) ? old.discarded : [], runId);
+      // a discard is the host's decision about a short, and a rule proposal keeps its id while its words are the same: it carries over an edit
+      return this.computeRules(sid, inputs, old?.discarded ?? [], runId);
     });
   }
 
@@ -110,11 +113,12 @@ export class ShortsProposals {
     return this.locked(sid, async () => {
       const inputs = await this.inputs(sid);
       if (inputs === null) return;
-      await writeJson(this.file(sid), { schemaVersion: 1, key: inputs.key, createdAtMs: Date.now(), source: "agent", runId, proposals, discarded: [] } satisfies ShortsProposalsFile);
+      const old = await this.read(sid);
+      await writeJson(this.file(sid), { schemaVersion: 1, key: inputs.key, createdAtMs: Date.now(), source: "agent", runId, proposals, discarded: old?.discarded ?? [] } satisfies ShortsProposalsFile);
     });
   }
 
-  /** Takes one proposal off the list for good (until the transcript or the edit changes). Resolves to whether the id was on it. */
+  /** Takes one proposal off the list for good (an id stays on the list of discards across a change of the transcript or the edit). Resolves to whether the id was on it. */
   discard(sid: string, id: string): Promise<boolean> {
     return this.locked(sid, async () => {
       const inputs = await this.inputs(sid);
@@ -131,7 +135,7 @@ export class ShortsProposals {
       const inputs = await this.inputs(sid);
       if (inputs === null) return { status: "no_transcript", proposals: [], source: "rule", runId: null, createdAtMs: 0, model: this.offer(null) } satisfies ProposalsView;
       let file = await this.read(sid);
-      if (file === null || !sameKey(file.key, inputs.key)) file = await this.computeRules(sid, inputs, [], null);
+      if (file === null || !sameKey(file.key, inputs.key)) file = await this.computeRules(sid, inputs, file?.discarded ?? [], null);
       return { status: "ready", proposals: file.proposals.filter((clip) => !file.discarded.includes(clip.id)), source: file.source, runId: file.runId, createdAtMs: file.createdAtMs, model: await this.estimate(sid, inputs) } satisfies ProposalsView;
     });
   }
@@ -148,7 +152,7 @@ export class ShortsProposals {
   private offer(estimate: ModelOffer["estimate"]): ModelOffer {
     const llm = this.post().config.post.llm;
     return { available: llm !== null, // a loopback address in front of the Anthropic API (a proxy) is still the paid service
-      local: llm !== null && llm.provider !== "anthropic" && llm.url !== null && llmTransport(llm.url)?.local === true, model: llm?.model ?? null, estimate: llm === null ? null : estimate };
+      local: llm !== null && llm.provider !== "anthropic" && !HOSTED_MODEL.test(llm.model) && llm.url !== null && llmTransport(llm.url)?.local === true, model: llm?.model ?? null, estimate: llm === null ? null : estimate };
   }
 
   /** The estimate for the run as it would be sent now: the same prompt the run builds, from the words the episode edit keeps. */
