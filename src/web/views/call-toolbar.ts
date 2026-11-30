@@ -6,6 +6,7 @@ import { t } from "../i18n/index.js";
 import { callAudioPanel } from "./call-audio-panel.js";
 import { icon, type IconName } from "./icons.js";
 import { popover } from "./popover.js";
+import { studioPanel } from "./studio-panel.js";
 
 const MODE_ICON: Record<LayoutMode, IconName> = { auto: "auto", grid: "grid", spotlight: "spotlight", sidebar: "sidebar" };
 
@@ -91,6 +92,14 @@ export function callControls(room: Room, prefs: CallPrefs, setupBody: HTMLElemen
   face(audioButton, "volume", t("call.audio.title"));
   const audioMenu = popover(t("call.audio.title"), h("div", { class: "popover-wide" }, audio.el), audioButton);
 
+  // The studio (ADR 0001, D17): the host's studio and everybody's seat, one popover next to the layout menu.
+  const studio = studioPanel(room);
+  const studioButton = iconButton("call-studio", "", () => studioMenu.toggle(studioButton));
+  studioButton.setAttribute("aria-haspopup", "dialog");
+  studioButton.setAttribute("aria-expanded", "false");
+  face(studioButton, "studio", t("studio.title"));
+  const studioMenu = popover(t("studio.title"), h("div", { class: "popover-wide popover-tall" }, studio.el), studioButton);
+
   const infoCall = h("p", { class: "hint" });
   const infoShare = h("p", { class: "hint", "data-testid": "screen-share-state" });
   const infoShareHint = h("p", { class: "hint" }, t("rec.screen.hint"));
@@ -100,8 +109,8 @@ export function callControls(room: Room, prefs: CallPrefs, setupBody: HTMLElemen
   face(moreButton, "more", t("call.more"));
   const moreMenu = popover(t("call.more"), h("div", { class: "stack", "data-testid": "more-menu" }, infoCall, infoShare, infoShareHint, ...moreItems), moreButton);
 
-  const menus = [setupMenu, audioMenu, layoutMenu, moreMenu];
-  const el = h("div", { class: "tb-group glass", role: "group", "aria-label": t("call.group") }, setupMenu.el, muteButton, cameraButton, shareButton, audioMenu.el, layoutMenu.el, moreMenu.el, leaveButton);
+  const menus = [setupMenu, audioMenu, layoutMenu, studioMenu, moreMenu];
+  const el = h("div", { class: "tb-group glass", role: "group", "aria-label": t("call.group") }, setupMenu.el, muteButton, cameraButton, shareButton, audioMenu.el, layoutMenu.el, studioMenu.el, moreMenu.el, leaveButton);
   face(leaveButton, "leave", t("call.leave"));
 
   const onKey = (event: KeyboardEvent): void => {
@@ -124,6 +133,11 @@ export function callControls(room: Room, prefs: CallPrefs, setupBody: HTMLElemen
     const inCall = call !== null && (call.state === "connected" || call.state === "reconnecting");
     const callOnly = room.mode === "callOnly";
     for (const node of [muteButton, cameraButton, audioMenu.el, layoutMenu.el, leaveButton]) node.hidden = !inCall;
+    studioMenu.el.hidden = !room.isActive || room.mode === "unsupported";
+    if (studioMenu.el.hidden) studioMenu.close();
+    studioButton.dataset.on = String(room.studioChoice !== null);
+    face(studioButton, "studio", `${t("studio.title")}: ${room.session.settings.studio === null ? t("studio.none") : t(`studio.name.${room.session.settings.studio}`)}`);
+    studio.update();
     // A menu that was open when the call ended must not come back open. Only that moment closes them: outside a call the "more" menu
     // (it holds "End session") is opened by hand, and a state change of the room, which comes every few hundred ms, must not shut it.
     if (wasInCall && !inCall) for (const menu of [audioMenu, layoutMenu, moreMenu]) menu.close();

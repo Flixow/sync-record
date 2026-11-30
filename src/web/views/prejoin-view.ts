@@ -19,6 +19,7 @@ export function prejoinView(sid: string, inviteToken: string | null, navigate: (
   const name = h("input", { id: "join-name", type: "text", required: true, pattern: ".*\\S.*", maxlength: "60", autocomplete: "name", "data-testid": "join-name" });
   const submit = h("button", { type: "submit", class: "btn btn-primary btn-large", "data-testid": "join-submit" }, t("join.button"));
   const needDevices = h("p", { class: "hint", "data-testid": "join-needs-devices" }, t("join.needDevices"));
+  const studioHint = h("p", { class: "hint", "data-testid": "join-studio", hidden: true });
   let joining = false;
   let lobby = false;
 
@@ -69,7 +70,7 @@ export function prejoinView(sid: string, inviteToken: string | null, navigate: (
     },
     h("label", { for: "join-name" }, t("join.name")),
     name,
-    h("div", { class: "prejoin-devices" }, panel.el),
+    h("div", { class: "prejoin-devices" }, panel.el, studioHint),
     needDevices,
     error,
     submit,
@@ -84,6 +85,9 @@ export function prejoinView(sid: string, inviteToken: string | null, navigate: (
       .joinInfo(sid, inviteToken)
       .then((info) => {
         lobby = info.lobby;
+        prejoin.setStudio(info.studio, info.seat);
+        studioHint.hidden = info.studio === null;
+        studioHint.textContent = info.studio === null ? "" : t("prejoin.studio", { studio: t(`studio.name.${info.studio}`), n: info.seat + 1 });
         update();
       })
       .catch(() => undefined);

@@ -7,6 +7,7 @@ export const BITRATE_BPS: Record<TrackKind, number> = {
   audio: 128_000,
   camera: 2_500_000,
   screen: 3_000_000,
+  studio: 2_500_000,
 };
 
 /** The episode length the setup check plans for. Recording itself has no limit. */

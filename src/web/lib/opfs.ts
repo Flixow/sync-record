@@ -5,7 +5,7 @@
 // next one, so a killed tab loses at most the chunk being written. Chunks are NOT
 // standalone media: only chunk 0 has the WebM header, so order is the index order.
 
-import type { ClockSample, EndReason, MarkerRecord, StartReason, TrackKind } from "../../shared/protocol.js";
+import type { ClockSample, EndReason, MarkerRecord, StartReason, StudioTrackInfo, TrackKind } from "../../shared/protocol.js";
 
 export interface RecordingMeta {
   version: 1;
@@ -20,6 +20,8 @@ export interface RecordingMeta {
   startedBy?: StartReason;
   /** The take the recorder started in. */
   take?: number;
+  /** Studio recordings only: the studio and seat the picture shows (declared with the track, kept here so a recording found after a crash declares itself the same way). */
+  studio?: StudioTrackInfo;
   startCallClientMs: number;
   startClientMs: number;
   offsetMs: number;

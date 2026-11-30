@@ -5,7 +5,9 @@ import type { HeadphonesAnswer } from "./call-capture.js";
 import type { DeviceLists } from "./devices.js";
 import { followGuess, guessHeadphones, type HeadphoneGuess } from "./headphones.js";
 import type { RoomEnv } from "./room-env.js";
+import { StudioController } from "./studio-controller.js";
 import { decideCaptureMode } from "./support.js";
+import type { StudioId } from "../../shared/protocol.js";
 
 export type DevicePermission = "unknown" | "granted" | "denied";
 
@@ -62,12 +64,16 @@ export class Prejoin implements DeviceSource {
   private readonly levelListeners = new Set<(level: number) => void>();
   private disposed = false;
   private readonly processedMic: boolean;
+  private readonly studio: StudioController;
+  private studioChoice: { studio: StudioId | null; seat: number } = { studio: null, seat: 0 };
+  private studioStream: MediaStream | null = null;
 
   constructor(private readonly env: RoomEnv) {
     const mode = decideCaptureMode(env.recordingMissing(), env.callMissing());
     this.hasDevices = mode !== null;
     // A device that is not recorded has no master audio to protect, as in the room.
     this.processedMic = mode === "callOnly";
+    this.studio = new StudioController({ factory: env.createStudio, now: () => Date.now(), onChange: () => this.notify() });
   }
 
   subscribe(listener: () => void): () => void {
@@ -82,7 +88,27 @@ export class Prejoin implements DeviceSource {
 
   private notify(): void {
     if (this.disposed) return;
+    this.syncStudio();
     for (const listener of this.listeners) listener();
+  }
+
+  /** The session's studio and the seat this person would get: the preview then shows the studio picture, as the others will see it. */
+  setStudio(studio: StudioId | null, seat: number): void {
+    this.studioChoice = { studio, seat };
+    this.notify();
+  }
+
+  private syncStudio(): void {
+    const camera = this.wantCamera ? (this.camStream?.getVideoTracks()[0] ?? null) : null;
+    this.studio.update({ studio: this.studioChoice.studio, seat: this.studioChoice.seat, camera, recording: false });
+    const wish = this.studio.callWish();
+    if (wish) {
+      if (this.studioStream?.getVideoTracks()[0] !== wish.track) this.studioStream = new MediaStream([wish.track]);
+      this.previewCamera = this.studioStream;
+    } else if (this.studioStream) {
+      if (this.previewCamera === this.studioStream) this.previewCamera = this.camStream;
+      this.studioStream = null;
+    }
   }
 
   /** The person may join: the microphone is open, or this browser has no devices to open (the room then explains). */
@@ -192,6 +218,7 @@ export class Prejoin implements DeviceSource {
   /** Releases the devices; the screen is gone or the person joined. */
   dispose(): void {
     this.disposed = true;
+    this.studio.dispose();
     this.stopLevel?.();
     this.stopLevel = null;
     this.offDeviceChange?.();

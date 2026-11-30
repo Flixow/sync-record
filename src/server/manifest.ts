@@ -50,6 +50,7 @@ function manifestTrack(track: TrackRecord, received: number): ManifestTrack {
     endReason: track.finalized?.endReason ?? null,
     ...(track.startedBy ? { startedBy: track.startedBy } : {}),
     ...(track.take === undefined ? {} : { take: track.take }),
+    ...(track.studio === undefined ? {} : { studio: track.studio }),
     ...(track.finalized?.lastSampleClientMs === undefined ? {} : { lastSampleClientMs: track.finalized.lastSampleClientMs }),
     bytesReceived: received,
     chunkCount: track.finalized?.chunkCount ?? null,

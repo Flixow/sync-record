@@ -19,6 +19,7 @@ import { webAudioPeakSource, type PeakSource } from "./level-monitor.js";
 import { LocalRecording } from "./opfs.js";
 import { TrackRecorder, pickMime, type RecorderInit } from "./recorder.js";
 import { supportedForCall, supportedForRecording } from "./support.js";
+import { StudioPipeline, type StudioEngineFactory } from "./studio-pipeline.js";
 
 import type * as LiveKit from "livekit-client";
 
@@ -69,6 +70,8 @@ export interface RoomEnv {
   playBeep: typeof playBeep;
   /** Loads the LiveKit client; absent = the real `livekit-client`. */
   loadLiveKit?: () => Promise<typeof LiveKit>;
+  /** Makes the studio pipeline (cut-out and picture); absent, or null from it, means this browser cannot run the studio. */
+  createStudio?: StudioEngineFactory;
 }
 
 export function browserEnv(): RoomEnv {
@@ -93,5 +96,6 @@ export function browserEnv(): RoomEnv {
     peakSource: (stream) => webAudioPeakSource(stream),
     unlockAudio,
     playBeep,
+    createStudio: (events) => StudioPipeline.create(events),
   };
 }

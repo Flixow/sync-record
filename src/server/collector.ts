@@ -22,7 +22,9 @@ import {
   type ServerEvent,
   type SessionSettings,
   type SessionView,
+  type SeatResponse,
   type StatusRequest,
+  type StudioFallback,
   type TakeView,
   type TrackKind,
   type TrackStateResponse,
@@ -36,7 +38,7 @@ import { callRoomName } from "./livekit.js";
 import { buildManifest } from "./manifest.js";
 import { normalizeSession, type ParticipantRecord, type SessionRecord, type TrackRecord } from "./model.js";
 import { remuxTrack } from "./remux.js";
-import { decideJoin, hasFreeSeat, isAbandoned, seatsUsed } from "./seats.js";
+import { chooseStudioSeat, decideJoin, hasFreeSeat, isAbandoned, nextStudioSeat, seatsUsed } from "./seats.js";
 import type { Storage } from "./storage/index.js";
 import { closeTakeAtEnd, runningTake, startTake, stopTake, takeView } from "./take.js";
 import { issueToken, type TokenClaims } from "./tokens.js";
@@ -57,6 +59,7 @@ interface Presence {
   kinds: TrackKind[];
   callOnly: boolean;
   micState?: MicState;
+  studioFallback?: StudioFallback;
 }
 
 interface TrackRuntime {
@@ -171,7 +174,7 @@ export class Collector {
       endedAtMs: null,
       participants: [],
       tracks: [],
-      settings: { lobby: this.config.lobbyDefault, locked: false, autoTake: this.config.autoTakeDefault },
+      settings: { lobby: this.config.lobbyDefault, locked: false, autoTake: this.config.autoTakeDefault, studio: null },
       takes: [],
     };
     const runtime = this.adopt(record);
@@ -210,7 +213,7 @@ export class Collector {
   async joinInfo(sid: string): Promise<JoinInfoResponse> {
     const runtime = await this.load(sid);
     if (runtime.record.endedAtMs !== null) throw new HttpError(409, "session_ended");
-    return { lobby: runtime.record.settings.lobby };
+    return { lobby: runtime.record.settings.lobby, studio: runtime.record.settings.studio, seat: nextStudioSeat(runtime.record.participants) };
   }
 
   /** A known participant who left (or whose seat was released as abandoned) takes a seat again. Not subject to the lobby or the lock: they were admitted before. */
@@ -225,6 +228,7 @@ export class Collector {
       if (!hasFreeSeat(runtime.record.participants)) throw new HttpError(409, "session_full");
       participant.status = "active";
       participant.leftAtMs = null;
+      this.seatStudio(runtime, participant);
       await this.persist(runtime);
       this.sendTo(runtime, pid, { type: "you", status: "active" });
       this.broadcastRoster(runtime);
@@ -283,6 +287,7 @@ export class Collector {
     if (patch.lobby !== undefined) settings.lobby = patch.lobby;
     if (patch.locked !== undefined) settings.locked = patch.locked;
     if (patch.autoTake !== undefined) settings.autoTake = patch.autoTake;
+    if (patch.studio !== undefined) settings.studio = patch.studio;
     await this.persist(runtime);
     this.broadcast(runtime, { type: "settings", settings: { ...settings } });
     return { ...settings };
@@ -314,6 +319,7 @@ export class Collector {
     if (!hasFreeSeat(runtime.record.participants)) this.releaseAbandonedSeats(runtime);
     if (!hasFreeSeat(runtime.record.participants)) throw new HttpError(409, "session_full");
     target.status = "active";
+    this.seatStudio(runtime, target);
     delete target.admitted;
     target.admittedAtMs = this.now();
     this.log(sid, `admit ${target.id}`);
@@ -453,7 +459,13 @@ export class Collector {
     const before = runtime.presence.get(pid)?.state;
     const beforeMic = runtime.presence.get(pid)?.micState;
     if (before !== request.state || beforeMic !== request.micState) this.log(sid, `presence ${pid} ${request.state}${request.micState ? ` mic ${request.micState}` : ""}`);
-    runtime.presence.set(pid, { state: request.state, kinds: request.kinds, callOnly: request.callOnly === true, ...(request.micState ? { micState: request.micState } : {}) });
+    runtime.presence.set(pid, {
+      state: request.state,
+      kinds: request.kinds,
+      callOnly: request.callOnly === true,
+      ...(request.micState ? { micState: request.micState } : {}),
+      ...(request.studioFallback ? { studioFallback: request.studioFallback } : {}),
+    });
     if (request.consentVersion !== undefined && participant.consent === null) {
       participant.consent = { version: request.consentVersion, atMs: this.now() };
       await this.persist(runtime);
@@ -560,6 +572,7 @@ export class Collector {
       clockSamples: request.clockSamples,
       ...(request.startedBy ? { startedBy: request.startedBy } : {}),
       ...(request.take === undefined ? {} : { take: request.take }),
+      ...(request.studio === undefined ? {} : { studio: request.studio }),
       declaredAtMs: this.now(),
       finalized: null,
       output: null,
@@ -702,6 +715,29 @@ export class Collector {
     return runtime.persistChain;
   }
 
+  /** Gives a participant who just became active a studio seat: the one they had when nobody else sits there, else the lowest free one (join order). */
+  private seatStudio(runtime: SessionRuntime, participant: ParticipantRecord): void {
+    const taken = runtime.record.participants.flatMap((other) => (other !== participant && other.status === "active" && other.seat !== undefined ? [other.seat] : []));
+    const seat = chooseStudioSeat(taken, participant.seat);
+    if (seat !== null) participant.seat = seat;
+  }
+
+  /** The participant's own pick of a studio seat. Two active participants never share one: a taken seat is refused. */
+  async setSeat(sid: string, pid: string, seat: number): Promise<SeatResponse> {
+    const runtime = await this.load(sid);
+    const participant = this.seated(runtime, pid);
+    if (runtime.record.endedAtMs !== null) throw new HttpError(409, "session_ended");
+    const holder = runtime.record.participants.find((other) => other.id !== pid && other.status === "active" && other.seat === seat);
+    if (holder) throw new HttpError(409, "seat_taken");
+    if (participant.seat !== seat) {
+      participant.seat = seat;
+      this.log(sid, `seat ${pid} ${seat}`);
+      await this.persist(runtime);
+      this.broadcastRoster(runtime);
+    }
+    return { participantId: pid, seat };
+  }
+
   private addParticipant(runtime: SessionRuntime, name: string, host: boolean, status: "active" | "waiting", userAgent: string | null): ParticipantRecord {
     const at = this.now();
     const participant: ParticipantRecord = {
@@ -716,6 +752,7 @@ export class Collector {
       consent: null,
     };
     runtime.record.participants.push(participant);
+    if (status === "active") this.seatStudio(runtime, participant);
     runtime.lastSeen.set(participant.id, at);
     return participant;
   }
@@ -901,6 +938,8 @@ export class Collector {
           kinds: presence?.kinds ?? [],
           ...(presence?.callOnly ? { callOnly: true } : {}),
           ...(presence?.micState ? { micState: presence.micState } : {}),
+          ...(participant.status === "active" && participant.seat !== undefined ? { seat: participant.seat } : {}),
+          ...(presence?.studioFallback ? { studioFallback: presence.studioFallback } : {}),
         };
       });
   }

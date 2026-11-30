@@ -112,7 +112,9 @@ export class ProjectStore {
     if (!raw) throw new HttpError(409, "session_not_ended");
     const manifest = JSON.parse(raw.toString("utf8")) as Manifest;
     if (manifest.endedAtServerMs === null) throw new HttpError(409, "session_not_ended");
-    const tracks = manifest.participants.flatMap((participant) => participant.tracks.map((track) => ({ participant, track })));
+    // A studio track is an addition beside the raw camera track (ADR 0001, D17): the project is built from the raw tracks only, and a studio track that is
+    // still uploading never holds it back. The studio scene of the editor reads it from the manifest later.
+    const tracks = manifest.participants.flatMap((participant) => participant.tracks.filter((track) => track.kind !== "studio").map((track) => ({ participant, track })));
     if (tracks.some(({ track }) => track.status === "receiving" || track.status === "pending")) throw new HttpError(409, "tracks_pending");
     const usable = tracks.filter(({ track }) => track.status === "ok" && track.file !== null);
     if (usable.length === 0) throw new HttpError(409, "no_tracks");

@@ -151,6 +151,7 @@ session/<id>/manifest.json
 session/<id>/<participant>/audio.webm
 session/<id>/<participant>/camera.webm
 session/<id>/<participant>/screen.webm
+session/<id>/<participant>/studio.webm     (only while the host has a studio on; studio-2.webm, ... for further segments)
 ```
 
 `<participant>` is `p1-<name>`, `p2-<name>` and so on (the host is `p1`). When someone records more than once (for
@@ -602,6 +603,10 @@ Consequences you can rely on:
   told to use headphones.
 - Not covered here: a participant whose browser cannot record (not Chromium, a phone) takes part in the conversation as
   "call only" and is not recorded: there is no recording setup on that device and no track of theirs in the manifest.
+
+### Shared virtual studio (optional)
+
+The host can pick one of five studios as a session setting (the Studio button in the call toolbar); everybody picks one of five seats, and the collector keeps two people off one seat. Each person is cut out of their camera by a local model in the browser (MediaPipe selfie segmentation, WebAssembly, no network call, served from this origin) and shown over the picture of their seat, in the call and in the pre-join preview. While a studio is on, a second recording `studio.webm` (VFR, 1280 x 720) is made beside the raw `camera.webm`; the raw file is made exactly as without a studio. The manifest names the studio track with `studio: { id, seat }`. If the machine cannot keep up, the studio recording lowers its frame rate, then stops, then the studio in the call turns off for that person; the raw recording is never touched. Decision, policy change and fallback details: `docs/adr/0001-conversation-layer.md` (D17).
 
 ## Telemetry
 

@@ -1,4 +1,4 @@
-import type { EndReason, StartReason, TrackKind } from "../../shared/protocol.js";
+import type { EndReason, StartReason, StudioTrackInfo, TrackKind } from "../../shared/protocol.js";
 import { MuteGrace } from "./mic-recovery.js";
 import { BITRATE_BPS } from "./storage-math.js";
 import { clientNowMs } from "./clock.js";
@@ -32,6 +32,8 @@ export interface RecorderInit {
   startedBy: StartReason;
   /** The take this recorder belongs to. */
   take?: number;
+  /** Studio recordings only (`kind: "studio"`): the studio and seat of the picture. */
+  studio?: StudioTrackInfo;
   /** The audio track went quiet (`mute`) or came back (`unmute`): a step of the evidence in the manifest. */
   onTrackEvent?: (event: "mute" | "unmute", atClientMs: number) => void;
   onEnded: (recorder: TrackRecorder, reason: EndReason) => void;
@@ -92,6 +94,7 @@ export class TrackRecorder {
       settings: this.init.settings,
       startedBy: this.init.startedBy,
       ...(this.init.take === undefined ? {} : { take: this.init.take }),
+      ...(this.init.studio === undefined ? {} : { studio: this.init.studio }),
       startCallClientMs: 0,
       startClientMs: 0,
       offsetMs: this.init.clock.offsetMs,

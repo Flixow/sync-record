@@ -15,6 +15,7 @@ import type {
   MarkerEvent,
   MuteResponse,
   ParticipantActionResponse,
+  SeatResponse,
   SessionView,
   SettingsResponse,
   StatusRequest,
@@ -133,6 +134,8 @@ export class SessionApi {
   /** A participant who left (or whose seat was released as abandoned) takes a seat again: the answer carries a fresh token. */
   rejoin = () => this.call<JoinResponse>("POST", this.path("/rejoin"), { token: this.token, json: {} });
   updateSettings = (request: UpdateSettingsRequest) => this.call<SettingsResponse>("PATCH", this.path("/settings"), { token: this.token, json: request });
+  /** The participant's own pick of a studio seat; a seat somebody else holds is refused with `seat_taken`. */
+  setSeat = (seat: number) => this.call<SeatResponse>("POST", this.path("/seat"), { token: this.token, json: { seat } });
   takeStart = () => this.call<TakeResponse>("POST", this.path("/take/start"), { token: this.token, json: {} });
   takeStop = () => this.call<TakeResponse>("POST", this.path("/take/stop"), { token: this.token, json: {} });
   admit = (participantId: string) => this.call<ParticipantActionResponse>("POST", this.participantPath(participantId, "admit"), { token: this.token, json: {} });

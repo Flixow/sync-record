@@ -1,4 +1,4 @@
-import { CAPTURE_EVENT_KINDS, CAPTURE_TRIGGERS, ID_PATTERN, MAX_CAPTURE_EVENTS, MARKER_KINDS, START_REASONS, TRACK_KINDS, type CaptureEvent, type CaptureEventKind, type CaptureTrigger, type ClockSample, type StartReason, type EndReason, type MarkerRecord, type TrackKind } from "../shared/protocol.js";
+import { CAPTURE_EVENT_KINDS, CAPTURE_TRIGGERS, ID_PATTERN, MAX_CAPTURE_EVENTS, MARKER_KINDS, START_REASONS, STUDIO_FALLBACK_LEVELS, STUDIO_FALLBACK_REASONS, TRACK_KINDS, isStudioId, isStudioSeat, type CaptureEvent, type CaptureEventKind, type CaptureTrigger, type ClockSample, type StartReason, type EndReason, type MarkerRecord, type StudioFallback, type StudioFallbackLevel, type StudioFallbackReason, type StudioId, type StudioTrackInfo, type TrackKind } from "../shared/protocol.js";
 import { HttpError } from "./errors.js";
 
 const bad = (field: string): HttpError => new HttpError(400, "invalid_field", { field });
@@ -124,4 +124,31 @@ export function captureEvents(value: unknown, field: string): CaptureEvent[] {
     if (o.microphones !== undefined) out.microphones = nonNegativeInt(o.microphones, field);
     return out;
   });
+}
+
+/** A studio id, or null for plain tiles (`null` is a value of its own: absent means "no change", which the caller decides). */
+export function studioSetting(value: unknown, field: string): StudioId | null {
+  if (value === null) return null;
+  if (!isStudioId(value)) throw bad(field);
+  return value;
+}
+
+export function studioSeat(value: unknown, field: string): number {
+  if (!isStudioSeat(value)) throw bad(field);
+  return value;
+}
+
+/** The studio and seat a studio track shows. */
+export function studioTrack(value: unknown, field: string): StudioTrackInfo {
+  const o = asObject(value);
+  if (!isStudioId(o.id)) throw bad(field);
+  return { id: o.id, seat: studioSeat(o.seat, field) };
+}
+
+export function studioFallback(value: unknown, field: string): StudioFallback {
+  const o = asObject(value);
+  const { level, reason } = o;
+  if (typeof level !== "string" || !(STUDIO_FALLBACK_LEVELS as readonly string[]).includes(level)) throw bad(field);
+  if (typeof reason !== "string" || !(STUDIO_FALLBACK_REASONS as readonly string[]).includes(reason)) throw bad(field);
+  return { level: level as StudioFallbackLevel, reason: reason as StudioFallbackReason };
 }
