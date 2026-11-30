@@ -38,6 +38,7 @@ const SHAPES = {
   setup: [path("M4 7h9M17 7h3M4 17h3M11 17h9"), circle(15, 7, 2), circle(9, 17, 2)],
   info: [circle(12, 12, 9), path("M12 11v5M12 8v.01")],
   close: [path("M6 6l12 12M18 6L6 18")],
+  studio: [rect(3, 4, 18, 13, 2), circle(12, 9.5, 2.2), path("M7.5 17c0-2.6 2-4 4.5-4s4.5 1.4 4.5 4M7 20.5h10")],
   check: [path("M5 12.5l4.5 4.5L19 7.5")],
 } satisfies Record<string, Shape[]>;
 

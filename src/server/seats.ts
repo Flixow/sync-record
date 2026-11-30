@@ -1,4 +1,4 @@
-import { MAX_JOINS_PER_SESSION, MAX_PARTICIPANTS, MAX_WAITING } from "../shared/protocol.js";
+import { MAX_JOINS_PER_SESSION, MAX_PARTICIPANTS, MAX_WAITING, STUDIO_SEATS, isStudioSeat } from "../shared/protocol.js";
 import type { SessionSettings } from "../shared/protocol.js";
 import type { ParticipantRecord } from "./model.js";
 
@@ -44,3 +44,23 @@ export function decideJoin(participants: readonly Seated[], settings: Pick<Sessi
 }
 
 export const hasFreeSeat = (participants: readonly Seated[]): boolean => seatsUsed(participants) < MAX_PARTICIPANTS;
+
+// ---- studio seats -------------------------------------------------------------------------------------------------
+
+/**
+ * The studio seat (0 to `STUDIO_SEATS - 1`) a participant who becomes active gets: their `preferred` one when nobody else sits there
+ * (a participant who came back to the seat they had), else the lowest free one, which is join order for people who never picked.
+ * `takenByOthers` is the seats of the other active participants. Returns null only when every seat is taken, which cannot happen while
+ * `MAX_PARTICIPANTS < STUDIO_SEATS`.
+ */
+export function chooseStudioSeat(takenByOthers: readonly number[], preferred?: number): number | null {
+  if (preferred !== undefined && isStudioSeat(preferred) && !takenByOthers.includes(preferred)) return preferred;
+  for (let seat = 0; seat < STUDIO_SEATS; seat++) if (!takenByOthers.includes(seat)) return seat;
+  return null;
+}
+
+/** The seat the next person to be seated would get, for the pre-join picture (nobody has picked yet, so the lowest free one). */
+export function nextStudioSeat(participants: readonly Pick<ParticipantRecord, "status" | "seat">[]): number {
+  const taken = participants.flatMap((participant) => (participant.status === "active" && participant.seat !== undefined ? [participant.seat] : []));
+  return chooseStudioSeat(taken) ?? 0;
+}

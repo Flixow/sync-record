@@ -9,6 +9,7 @@ import {
   type FinalizeRequest,
   type JoinInfoResponse,
   type SettingsResponse,
+  type SeatRequest,
   type StatusRequest,
   type TakeResponse,
   type UpdateSettingsRequest,
@@ -39,6 +40,8 @@ const MIME: Record<string, string> = {
   ".woff2": "font/woff2",
   ".webp": "image/webp",
   ".txt": "text/plain; charset=utf-8",
+  ".wasm": "application/wasm",
+  ".tflite": "application/octet-stream",
 };
 
 /** The page may only connect to itself and, when a call is configured, to that one LiveKit origin (signalling over wss, validation over https). */
@@ -46,7 +49,8 @@ function contentSecurityPolicy(call: Config["call"]): string {
   const origins = call ? livekitOrigins(call.url) : null;
   return [
     "default-src 'self'",
-    "script-src 'self'",
+    // 'wasm-unsafe-eval' only: the cut-out model of the studio (MediaPipe) is WebAssembly served from this origin. No 'unsafe-eval', no inline script, no blob: worker (ADR 0001, D17).
+    "script-src 'self' 'wasm-unsafe-eval'",
     "style-src 'self'",
     "img-src 'self' data: blob:",
     "media-src 'self' blob:",
@@ -237,6 +241,12 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
       json(res, 200, await collector.rejoin(sid, who.pid));
       return;
     }
+    if (method === "POST" && rest.length === 1 && rest[0] === "seat") {
+      const body = await readJson(req, SMALL_BODY_BYTES);
+      const request: SeatRequest = { seat: v.studioSeat(body.seat, "seat") };
+      json(res, 200, await collector.setSeat(sid, who.pid, request.seat));
+      return;
+    }
     if (method === "PATCH" && rest.length === 1 && rest[0] === "settings") {
       host(req, url, sid);
       const body = await readJson(req, SMALL_BODY_BYTES);
@@ -246,6 +256,7 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
         if (typeof body[key] !== "boolean") throw new HttpError(400, "invalid_field", { field: key });
         patch[key] = body[key];
       }
+      if (body.studio !== undefined) patch.studio = v.studioSetting(body.studio, "studio");
       const response: SettingsResponse = { settings: await collector.updateSettings(sid, who.pid, patch) };
       json(res, 200, response);
       return;
@@ -318,6 +329,7 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
         ...(body.consentVersion === undefined ? {} : { consentVersion: v.str(body.consentVersion, "consentVersion", 40) }),
         ...(body.callOnly === undefined ? {} : { callOnly: body.callOnly }),
         ...(body.micState === undefined ? {} : { micState: body.micState }),
+        ...(body.studioFallback === undefined ? {} : { studioFallback: v.studioFallback(body.studioFallback, "studioFallback") }),
       };
       const before = await collector.setStatus(sid, who.pid, request);
       if (request.state === "recording" && before !== "recording") {
@@ -375,7 +387,10 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
           clockSamples: v.clockSamples(body.clockSamples, "clockSamples"),
           ...(body.startedBy === undefined ? {} : { startedBy: v.startReason(body.startedBy, "startedBy") }),
           ...(body.take === undefined ? {} : { take: v.nonNegativeInt(body.take, "take") }),
+          ...(body.studio === undefined ? {} : { studio: v.studioTrack(body.studio, "studio") }),
         };
+        // A studio track says which studio and seat it shows; no other kind carries that.
+        if ((request.kind === "studio") !== (request.studio !== undefined)) throw new HttpError(400, "invalid_field", { field: "studio" });
         json(res, 200, await collector.declareTrack(sid, who.pid, request));
         return;
       }

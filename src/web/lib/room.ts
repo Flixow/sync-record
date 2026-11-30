@@ -13,6 +13,9 @@ import {
   type SessionSettings,
   type SessionView,
   type StartReason,
+  type StudioFallback,
+  type StudioId,
+  type StudioTrackInfo,
   type TakeView,
   type TrackKind,
 } from "../../shared/protocol.js";
@@ -41,6 +44,8 @@ import { uploadMode, type UploadMode } from "./upload-policy.js";
 import { uploadsFromManifest, type ParticipantUpload } from "./upload-view-model.js";
 import { Uploader } from "./uploader.js";
 import { t } from "../i18n/index.js";
+import { MainThreadMeter, StudioController, type StudioRecordingWish } from "./studio-controller.js";
+import type { StudioFrameStats } from "./studio-messages.js";
 
 /** `finished` means the session has ended. Between takes the room is in `setup`, with the conversation going on. */
 export type Phase = "setup" | "recording" | "finished";
@@ -108,7 +113,7 @@ export class Room implements DeviceSource {
   recordingMissing: string[];
   session: SessionMirror = {
     loaded: false,
-    settings: { lobby: true, locked: false, autoTake: false },
+    settings: { lobby: true, locked: false, autoTake: false, studio: null },
     take: IDLE_TAKE,
     seatsUsed: 0,
     maxParticipants: 0,
@@ -200,6 +205,10 @@ export class Room implements DeviceSource {
   /** The recorded microphone turned out processed while the call capture was open: the call stays muted until headphones. */
   private processedLatch = false;
   private lastUploadMode: UploadMode = "full";
+  private readonly studio: StudioController;
+  private readonly mainMeter: MainThreadMeter | null;
+  /** The studio recording that runs, if any: a recorder of its own, kept out of `recorders` so that nothing counts it as the take (ADR 0001, D17). */
+  private studioRecorder: RecorderLike | null = null;
 
   // microphone recovery (S-0866): a recorded microphone that ends during a take is opened again and recorded as a new segment
   /** The microphone is not being recorded during a take and the client is bringing it back (`retrying`) or has given up (`failed`); null otherwise. */
@@ -255,6 +264,8 @@ export class Room implements DeviceSource {
       onEndedByBrowser: () => void this.stopScreenRecorders(),
     });
     this.callCapture = new CallCapture({ open: (deviceId) => env.openProcessedMic(deviceId), onChange: () => this.notify() });
+    this.mainMeter = env.createStudio && typeof PerformanceObserver !== "undefined" ? new MainThreadMeter(env.now) : null;
+    this.studio = new StudioController({ factory: env.createStudio, now: env.now, mainBusy: () => this.mainMeter?.read() ?? 0, onChange: () => this.notify() });
     this.levelMonitor = new LevelMonitor({
       now: env.now,
       micActive: () => !(this.call?.connected && this.call.micMuted),
@@ -315,6 +326,7 @@ export class Room implements DeviceSource {
     this.syncTakeStart();
     this.syncAutoTake();
     this.syncMicWatchTimer();
+    this.syncStudio();
     void this.call?.sync(); // the recording path may have a new track (device change, take started, screen share on or off)
   }
 
@@ -396,9 +408,11 @@ export class Room implements DeviceSource {
     void this.flushCaptureLog(); // what happened before the seat (in the lobby) goes now
     if (this.mode === "callOnly") {
       // This device never records: the host's roster says "call only" instead of showing an idle participant.
-      if (this.lastPresence === "callOnly") return;
-      this.lastPresence = "callOnly";
-      void this.api.status({ state: "idle", kinds: [], callOnly: true }).catch(() => {
+      const studioFallback = this.studio.fallback;
+      const callOnlyKey = `callOnly:${studioFallback ? `${studioFallback.level}/${studioFallback.reason}` : ""}`;
+      if (this.lastPresence === callOnlyKey) return;
+      this.lastPresence = callOnlyKey;
+      void this.api.status({ state: "idle", kinds: [], callOnly: true, ...(studioFallback ? { studioFallback } : {}) }).catch(() => {
         this.lastPresence = ""; // retried on the next change
       });
       return;
@@ -409,11 +423,18 @@ export class Room implements DeviceSource {
     else if (this.missingToStart.length === 0) state = "ready";
     const kinds = state === "recording" ? this.recordingKinds : [];
     const micState = this.micLoss?.state;
-    const key = `${state}:${kinds.join(",")}:${micState ?? ""}`;
+    const studioFallback = this.studio.fallback;
+    const key = `${state}:${kinds.join(",")}:${micState ?? ""}:${studioFallback ? `${studioFallback.level}/${studioFallback.reason}` : ""}`;
     if (key === this.lastPresence) return;
     this.lastPresence = key;
     void this.api
-      .status({ state, kinds, ...(micState ? { micState } : {}), ...(state === "recording" ? { consentVersion: CONSENT_VERSION } : {}) })
+      .status({
+        state,
+        kinds,
+        ...(micState ? { micState } : {}),
+        ...(studioFallback ? { studioFallback } : {}),
+        ...(state === "recording" ? { consentVersion: CONSENT_VERSION } : {}),
+      })
       .catch(() => {
         this.lastPresence = ""; // retried on the next change
       });
@@ -615,7 +636,9 @@ export class Room implements DeviceSource {
     if (source === "camera") {
       if (!this.wantCamera) return null;
       const track = this.liveTrack("camera");
-      return track ? { key: `camera:${this.camId}`, track } : undefined;
+      if (!track) return undefined;
+      // The studio picture while the studio works for the call; otherwise the raw camera, as always.
+      return this.studio.callWish() ?? { key: `camera:${this.camId}`, track };
     }
     const plan = this.micPlan();
     if (plan.route === "processed" && this.mode === "recorded") {
@@ -1196,7 +1219,7 @@ export class Room implements DeviceSource {
     return stream;
   }
 
-  private startRecorder(kind: TrackKind, stream: MediaStream, clock: { offsetMs: number; rttMs: number }, clockSamples: ClockSample[], startedBy: StartReason): Promise<RecorderLike> {
+  private startRecorder(kind: TrackKind, stream: MediaStream, clock: { offsetMs: number; rttMs: number }, clockSamples: ClockSample[], startedBy: StartReason, studio?: StudioTrackInfo): Promise<RecorderLike> {
     return this.env.startRecorder({
       kind,
       stream,
@@ -1206,6 +1229,7 @@ export class Room implements DeviceSource {
       clockSamples,
       settings: this.env.streamSettings(stream),
       startedBy,
+      ...(studio ? { studio } : {}),
       ...(this.session.take.state === "recording" ? { take: this.session.take.number } : {}),
       onTrackEvent: (event, atClientMs) => this.logCapture({ event: event === "mute" ? "trackMute" : "trackUnmute" }, atClientMs),
       onEnded: (recorder, reason) => this.onRecorderEnded(recorder, reason),
@@ -1490,6 +1514,7 @@ export class Room implements DeviceSource {
     if (this.phase !== "recording") return false;
     this.phase = this.ended ? "finished" : "setup";
     this.runTake = null;
+    void this.stopStudioRecorder("stopped"); // the run is over: the studio recording ends with it
     this.recorders = [];
     this.highlights = [];
     this.startedAtMs = null;
@@ -1513,6 +1538,7 @@ export class Room implements DeviceSource {
     const active = this.recorders.filter((recorder) => recorder.active);
     // A removed participant cannot reach the clock any more: waiting for a sample would only delay the stop.
     if (active.length > 0 && reason !== "removed") await this.clock.finalSample();
+    void this.stopStudioRecorder(reason); // beside the raw recorders, not awaited: a studio encoder that is slow to stop delays nothing else
     await Promise.all(active.map((recorder) => recorder.stop(reason)));
     const wasRecording = this.endRun();
     this.clearMicLoss();
@@ -1799,10 +1825,135 @@ export class Room implements DeviceSource {
     if (pending && !this.disposed) this.resultsTimer = window.setTimeout(() => void this.pollResults(), 4000);
   }
 
+  // ---- studio (ADR 0001, D17) --------------------------------------------
+  //
+  // The studio is a second consumer of the camera, like the call: the controller reads a clone of the raw camera track, never the
+  // track itself, and the studio recording is a recorder of its own that is started, re-rated and stopped here without ever being
+  // awaited by the raw recorders (a stuck studio encoder can delay nothing else).
+
+  /** The studio of the session as this participant sees it, or null for plain tiles. Only a seated participant with a camera has one. */
+  get studioChoice(): StudioId | null {
+    return this.isActive && this.mode !== "unsupported" && this.wantCamera && this.devices.cameras.length > 0 ? this.session.settings.studio : null;
+  }
+
+  /** The studio seat this participant sits on (from the roster, which the collector fills for every seated participant). */
+  get mySeat(): number {
+    return this.roster.find((entry) => entry.participantId === this.creds.participantId)?.seat ?? 0;
+  }
+
+  /** What the Studio control shows: whether this browser can run the studio, where it stands, and the last measurements. */
+  get studioState(): { available: boolean; running: boolean; fallback: StudioFallback | null; stats: StudioFrameStats | null } {
+    return { available: this.env.createStudio !== undefined, running: this.studio.running, fallback: this.studio.fallback, stats: this.studio.stats };
+  }
+
+  /** The host picks the studio of the session (null: plain tiles). Everybody sees it by the settings event. */
+  async setStudio(studio: StudioId | null): Promise<void> {
+    const response = await this.hostAction(() => this.api.updateSettings({ studio }));
+    if (response) this.session.settings = response.settings;
+    this.notify();
+  }
+
+  /** This participant picks a seat. A seat somebody else holds is refused: the notice says so, the seat stays as it was. */
+  async pickSeat(seat: number): Promise<void> {
+    try {
+      await this.api.setSeat(seat);
+      this.roster = this.roster.map((entry) => (entry.participantId === this.creds.participantId ? { ...entry, seat } : entry));
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "seat_taken") this.notice("warn", t("studio.seatTaken"));
+      else this.notice("error", describeError(error, t));
+    }
+    this.notify();
+  }
+
+  /** The participant asks for the studio again after it fell back. */
+  retryStudio(): void {
+    this.studio.retry();
+  }
+
+  /** Keeps the studio controller and the studio recorder in line with the settings, the seat, the camera and the take. Idempotent: it runs on every change. */
+  private syncStudio(): void {
+    const choice = this.studioChoice;
+    this.studio.update({ studio: choice, seat: this.mySeat, camera: choice === null ? null : this.liveTrack("camera"), recording: this.phase === "recording" && this.mode === "recorded" });
+    this.syncStudioRecorder();
+    this.syncFallbackNotices();
+  }
+
+  private studioKey = "";
+  private studioBusy = false;
+  private studioDirty = false;
+
+  private syncStudioRecorder(): void {
+    if (this.studioBusy) {
+      this.studioDirty = true;
+      return;
+    }
+    const want = this.studio.recording();
+    const key = want ? `${want.info.id}:${want.info.seat}:${want.track.id}` : "";
+    if (key === this.studioKey) return;
+    this.studioBusy = true;
+    void this.applyStudioRecorder(want, key).finally(() => {
+      this.studioBusy = false;
+      if (this.studioDirty) {
+        this.studioDirty = false;
+        this.syncStudioRecorder();
+      }
+    });
+  }
+
+  /** Stops the studio recorder that runs, if any, and starts the one that is wanted, if any. A studio or seat change is a new recording (a new segment). Never throws. */
+  private async applyStudioRecorder(want: StudioRecordingWish | null, key: string): Promise<void> {
+    this.studioKey = key;
+    await this.stopStudioRecorder("stopped");
+    if (!want || this.phase !== "recording") return;
+    const clone = want.track.clone();
+    try {
+      if (!this.env.pickMime("studio")) throw new Error(t("err.codec", { kind: t("rec.track.studio") }));
+      const best = this.clock.hasSamples() ? this.clock.best() : { offsetMs: 0, rttMs: UNKNOWN_RTT_MS };
+      const recorder = await this.startRecorder("studio", new MediaStream([clone]), best, this.clock.samples.slice(-5), "take", want.info);
+      this.studioRecorder = recorder;
+      this.recordings = [...this.recordings, recorder.recording];
+      recorder.recording.onChange(() => this.notify());
+      this.uploader.add(recorder.recording);
+      this.notify();
+    } catch (error) {
+      clone.stop();
+      this.notice("warn", t("studio.recorderFailed", { message: error instanceof Error ? error.message : String(error) }));
+    }
+  }
+
+  private async stopStudioRecorder(reason: EndReason): Promise<void> {
+    const recorder = this.studioRecorder;
+    this.studioRecorder = null;
+    await recorder?.stop(reason).catch(() => undefined);
+  }
+
+  private fallbackSeen = new Map<string, string>();
+
+  /** Says in words when a studio fell back: the participant's own, and (host) anybody's. One notice per change, none for a recovery. */
+  private syncFallbackNotices(): void {
+    const own = this.studio.fallback;
+    const entries = this.roster.filter((entry) => entry.participantId !== this.creds.participantId && entry.studioFallback);
+    const facts = new Map<string, string>();
+    if (own) facts.set(this.creds.participantId, `${own.level}:${own.reason}`);
+    for (const entry of entries) if (this.isHost && entry.studioFallback) facts.set(entry.participantId, `${entry.studioFallback.level}:${entry.studioFallback.reason}`);
+    const previous = this.fallbackSeen;
+    this.fallbackSeen = facts; // before the notices: a notice calls `notify`, which comes back here
+    for (const [pid, fact] of facts) {
+      if (previous.get(pid) === fact) continue;
+      const [level, reason] = fact.split(":") as [StudioFallback["level"], StudioFallback["reason"]];
+      const name = this.roster.find((entry) => entry.participantId === pid)?.name ?? "";
+      const why = t(`studio.why.${reason}`);
+      this.notice("warn", pid === this.creds.participantId ? t(`studio.fallback.self.${level}`, { why }) : t(`studio.fallback.other.${level}`, { name, why }));
+    }
+  }
+
   // ---- teardown ----------------------------------------------------------
 
   dispose(): void {
     this.disposed = true;
+    this.studio.dispose();
+    this.mainMeter?.stop();
+    void this.stopStudioRecorder("stopped");
     document.removeEventListener("keydown", this.onKeyDown);
     this.stopLevel?.();
     this.levelMonitor.stop();

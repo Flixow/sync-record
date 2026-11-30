@@ -580,6 +580,15 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .menu-item .icon { width: 20px; height: 20px; flex: none; }
 .menu-danger { color: var(--danger); font-weight: 650; }
 
+/* The Studio popover: radio groups of studios and seats. No blur of its own; the popover is the glass surface. */
+.studio-panel { display: flex; flex-direction: column; gap: 0.75rem; }
+.studio-section h3 { margin: 0 0 0.3rem; font-size: 0.95rem; }
+.studio-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.35rem; }
+.studio-choice { flex-direction: column; align-items: stretch; gap: 0.3rem; padding: 0.35rem; }
+.studio-choice-text { font-size: 0.85rem; line-height: 1.25; }
+.studio-thumb { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; border-radius: calc(var(--r-popover) - 1rem); background: rgb(255 255 255 / 8%); }
+.studio-choice:disabled { opacity: 0.55; cursor: not-allowed; }
+
 /* The drawer: people, recording, setup. A glass sheet beside the pictures, not over them: the tiles keep their own column, so the blur
    has the dark scene behind it and costs no video frame. The cards inside lose their glass: the drawer is the surface. */
 .drawer { grid-column: 2; grid-row: 1; width: min(380px, 38vw); min-height: 0; margin: 0.75rem 0.75rem 0.75rem 0; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--r-drawer); }

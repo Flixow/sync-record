@@ -190,7 +190,7 @@ export class FakeCollector {
   /** What the collector tells an ACTIVE participant about the room; everybody else gets an empty roster and a seat count of 0 (ADR D3). */
   roster: RosterEntry[] = [];
   seatsUsed = 1;
-  settings: SessionSettings = { lobby: true, locked: false, autoTake: false };
+  settings: SessionSettings = { lobby: true, locked: false, autoTake: false, studio: null };
   /** The manifest the host reads for the uploads of the others. */
   manifest: Manifest | null = null;
   /** What `POST /rejoin` answers when the participant may come back: a new token. */

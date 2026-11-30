@@ -99,7 +99,7 @@ describe("sameTake", () => {
 });
 
 describe("auto take", () => {
-  const on: SessionSettings = { lobby: false, locked: false, autoTake: true };
+  const on: SessionSettings = { lobby: false, locked: false, autoTake: true, studio: null };
   const due = (over: { settings?: SessionSettings; take?: TakeView; seatsUsed?: number } = {}): boolean => autoTakeDue({ settings: on, take: idle(0), seatsUsed: 2, ...over });
 
   it("is due when the host wants it, no take ever ran and a second person has a seat", () => {

@@ -11,6 +11,8 @@ export default defineConfig({
     // The LiveKit client (about 580 kB) is its own chunk, downloaded only when someone joins the conversation.
     chunkSizeWarningLimit: 650,
   },
+  // The studio worker is a classic worker (the MediaPipe loader uses importScripts); it is a file of this origin, never a blob: URL.
+  worker: { format: "iife" },
   server: {
     port: 5173,
     proxy: {

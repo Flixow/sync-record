@@ -14,8 +14,43 @@ export const MANIFEST_SCHEMA_VERSION = 1;
  */
 export const CONSENT_VERSION = "2026-12-link-notice";
 
-export const TRACK_KINDS = ["audio", "camera", "screen"] as const;
+export const TRACK_KINDS = ["audio", "camera", "screen", "studio"] as const;
 export type TrackKind = (typeof TRACK_KINDS)[number];
+
+// ---- shared virtual studio (ADR 0001, D17) ----------------------------------------------------------------------
+
+/** The five studios the host can pick, in the order the picker shows them. Each has `STUDIO_SEATS` seat pictures under `/studios/<id>/<seat>.webp`. */
+export const STUDIO_IDS = ["loft", "library", "terrace", "nightclub", "gallery"] as const;
+export type StudioId = (typeof STUDIO_IDS)[number];
+/** Seats of every studio: a seat is the same room seen from another place. At most `MAX_PARTICIPANTS` are taken at once. */
+export const STUDIO_SEATS = 5;
+
+export function isStudioId(value: unknown): value is StudioId {
+  return typeof value === "string" && (STUDIO_IDS as readonly string[]).includes(value);
+}
+export function isStudioSeat(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value < STUDIO_SEATS;
+}
+
+/** Which studio and seat a studio track shows. Fixed for the life of the track: a change of studio or seat starts a new track. */
+export interface StudioTrackInfo {
+  id: StudioId;
+  seat: number;
+}
+
+/**
+ * How far a participant's studio fell back under load, in the order it happens: the studio recording runs at a lower frame rate,
+ * the studio recording stops, the studio in the call turns off. The plain camera recording is never part of this list.
+ */
+export const STUDIO_FALLBACK_LEVELS = ["recording-reduced", "recording-off", "call-off"] as const;
+export type StudioFallbackLevel = (typeof STUDIO_FALLBACK_LEVELS)[number];
+/** Why: `overload` (the computer could not keep up), `model` (the cut-out model did not load), `graphics` (the drawing surface was lost or is missing), `unsupported` (this browser cannot run the studio). */
+export const STUDIO_FALLBACK_REASONS = ["overload", "model", "graphics", "unsupported"] as const;
+export type StudioFallbackReason = (typeof STUDIO_FALLBACK_REASONS)[number];
+export interface StudioFallback {
+  level: StudioFallbackLevel;
+  reason: StudioFallbackReason;
+}
 
 export type PresenceState = "idle" | "ready" | "recording" | "stopped";
 
@@ -61,6 +96,10 @@ export interface RosterEntry {
   callOnly?: boolean;
   /** Set while this participant's microphone is not being recorded during a take and the client is bringing it back or has given up. */
   micState?: MicState;
+  /** The seat this participant sits on in the session's studio (always set for an active participant; meaningful while `settings.studio` is on). */
+  seat?: number;
+  /** Set while this participant's studio is partly or wholly off because of load or a fault; absent while it works as it should. */
+  studioFallback?: StudioFallback;
 }
 
 /** Host controlled switches of a session. */
@@ -71,6 +110,8 @@ export interface SessionSettings {
   locked: boolean;
   /** The host's client starts the first take by itself as soon as a second person is in the call. */
   autoTake: boolean;
+  /** The studio every participant sits in, or null for plain tiles. Absent in sessions saved before the studio existed (read as null). */
+  studio: StudioId | null;
 }
 
 /**
@@ -126,6 +167,9 @@ export interface JoinRequest {
 /** What somebody who holds an invite link may know before they join: whether they will wait in a lobby. */
 export interface JoinInfoResponse {
   lobby: boolean;
+  /** The studio the session is in and the seat the joiner would get, so the pre-join picture can show it. */
+  studio: StudioId | null;
+  seat: number;
 }
 export interface JoinResponse {
   sessionId: string;
@@ -172,6 +216,8 @@ export interface StatusRequest {
   micState?: MicState;
   /** `true` when the participant only takes part in the conversation: their device cannot record; such a participant never records and the host's UI shows `call only`. */
   callOnly?: boolean;
+  /** The state of this participant's studio fallback; absent when the studio works as it should or is off. */
+  studioFallback?: StudioFallback;
 }
 
 export interface DeclareTrackRequest {
@@ -191,6 +237,8 @@ export interface DeclareTrackRequest {
   startedBy?: StartReason;
   /** The take (its number) the recorder started in; absent outside a take. */
   take?: number;
+  /** Required for `kind: "studio"`: the studio and seat the picture shows. */
+  studio?: StudioTrackInfo;
 }
 
 export interface TrackStateResponse {
@@ -300,6 +348,8 @@ export interface UpdateSettingsRequest {
   lobby?: boolean;
   locked?: boolean;
   autoTake?: boolean;
+  /** A studio id, or null for plain tiles. */
+  studio?: StudioId | null;
 }
 export interface SettingsResponse {
   settings: SessionSettings;
@@ -317,6 +367,13 @@ export type MuteSkipped = "not_in_call" | "mic_off";
 export interface MuteResponse {
   muted: string[];
   skipped?: MuteSkipped;
+}
+export interface SeatRequest {
+  seat: number;
+}
+export interface SeatResponse {
+  participantId: string;
+  seat: number;
 }
 export interface ParticipantActionResponse {
   participantId: string;
@@ -352,6 +409,8 @@ export interface ManifestTrack {
   startedBy?: StartReason;
   /** The take the recorder started in, when the client said. */
   take?: number;
+  /** Studio tracks only: the studio and seat the picture shows. */
+  studio?: StudioTrackInfo;
   /** Last chunk that arrived, on the client clock; with `endClientMs` (the wall time of the stop) it shows a stall before the end. */
   lastSampleClientMs?: number | null;
   bytesReceived: number;

@@ -171,6 +171,7 @@ export class Uploader {
             clockSamples: meta.declareSamples,
             ...(meta.startedBy ? { startedBy: meta.startedBy } : {}),
             ...(meta.take === undefined ? {} : { take: meta.take }),
+            ...(meta.studio === undefined ? {} : { studio: meta.studio }),
           });
           meta.declared = true;
           await recording.saveMeta();

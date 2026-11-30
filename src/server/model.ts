@@ -1,4 +1,5 @@
-import type { CaptureEvent, ClockSample, EndReason, MarkerRecord, ParticipantStatus, SessionSettings, StartReason, TrackKind } from "../shared/protocol.js";
+import { isStudioId, type CaptureEvent, type ClockSample, type EndReason, type MarkerRecord, type ParticipantStatus, type SessionSettings, type StartReason, type StudioTrackInfo, type TrackKind } from "../shared/protocol.js";
+import { chooseStudioSeat } from "./seats.js";
 
 export interface ParticipantRecord {
   id: string;
@@ -17,6 +18,8 @@ export interface ParticipantRecord {
   consent: { version: string; atMs: number } | null;
   /** Microphone losses and re-acquire attempts the client reported (see `CaptureEvent`); absent until the first one. */
   captureEvents?: CaptureEvent[];
+  /** The studio seat (0 to 4): given when the participant becomes active (lowest free one, or the one they had) and changed by their own pick. Kept after they leave, so a return prefers it. Absent in sessions saved before the studio existed. */
+  seat?: number;
 }
 
 export interface TakeRecord {
@@ -41,6 +44,8 @@ export interface TrackRecord {
   /** What made the recorder start; absent for a client that did not say. */
   startedBy?: StartReason;
   take?: number;
+  /** Studio tracks only: the studio and seat of the picture. */
+  studio?: StudioTrackInfo;
   declaredAtMs: number;
   finalized: null | {
     totalBytes: number;
@@ -76,16 +81,25 @@ export interface SessionRecord {
 /** Fills the fields that sessions persisted by an older collector do not have. */
 export function normalizeSession(raw: SessionRecord): SessionRecord {
   const record = raw as Partial<SessionRecord> & Pick<SessionRecord, "id" | "createdAtMs" | "endedAtMs" | "tracks">;
-  const participants = (record.participants ?? []).map((participant) => ({
+  const participants: ParticipantRecord[] = (record.participants ?? []).map((participant) => ({
     ...participant,
     status: participant.status ?? ("active" as const),
     leftAtMs: participant.leftAtMs ?? null,
   }));
+  // Sessions saved before the studio existed: the people who hold a seat get studio seats in join order.
+  const taken: number[] = [];
+  for (const participant of participants) {
+    if (participant.status !== "active") continue;
+    const seat = chooseStudioSeat(taken, participant.seat);
+    if (seat === null) continue;
+    participant.seat = seat;
+    taken.push(seat);
+  }
   return {
     ...record,
     participants,
-    // A session that was recorded before auto take existed never starts a take by itself.
-    settings: { lobby: false, locked: false, autoTake: false, ...record.settings },
+    // A session that was recorded before auto take existed never starts a take by itself; one from before the studio has none (an unknown stored id counts as none).
+    settings: { lobby: false, locked: false, autoTake: false, ...record.settings, studio: isStudioId(record.settings?.studio) ? record.settings.studio : null },
     takes: record.takes ?? [],
   };
 }
