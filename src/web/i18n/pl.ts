@@ -901,6 +901,7 @@ export const pl: Record<MessageKey, string> = {
   "studio.fallback.other.call-off": "{name}: studio jest wyłączone w rozmowie, bo {why} Zwykłe nagranie kamery trwa dalej.",
   "studio.retry": "Spróbuj ponownie ze studiem",
   "studio.recorderFailed": "Nagranie studia nie ruszyło: {message}. Zwykłe nagranie kamery nie jest naruszone.",
+  "studio.storageLow": "Nagranie studia zatrzymano, bo na dysku zostało mało miejsca. Zwykłe nagranie kamery trwa dalej.",
   "rec.track.studio": "Kamera studia",
   "prejoin.studio": "Usiądziesz w studiu „{studio}”, miejsce {n}.",
 };

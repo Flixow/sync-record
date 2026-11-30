@@ -348,6 +348,7 @@ export class Room implements DeviceSource {
     const kinds: TrackKind[] = ["audio"];
     if (this.wantCamera && this.devices.cameras.length > 0) kinds.push("camera");
     if (this.screen.sharing) kinds.push("screen");
+    if (this.studioChoice !== null && this.mode === "recorded" && kinds.includes("camera") && !["recording-off", "call-off"].includes(this.studio.level)) kinds.push("studio");
     return kinds;
   }
 
@@ -1094,9 +1095,17 @@ export class Room implements DeviceSource {
   private async checkStorageWhileRecording(): Promise<void> {
     await this.refreshStorage();
     if (!this.storage) return;
-    const kinds = this.recordingKinds;
+    const studioRuns = this.studioRecorder !== null;
+    const kinds: TrackKind[] = studioRuns ? [...this.recordingKinds, "studio"] : this.recordingKinds;
     const level = storageLevel(this.storage.free, kinds);
-    this.liveStorage = { level, free: this.storage.free, minutes: minutesLeft(this.storage.free, kinds) };
+    if (studioRuns && level === "critical") {
+      // The studio recording writes as much as the camera one. It goes first, so that a full disk never stops a raw recording.
+      this.studioStorageBlock = true;
+      this.notice("warn", t("studio.storageLow"));
+      this.syncStudioRecorder();
+    }
+    const shown = this.studioStorageBlock ? this.recordingKinds : kinds;
+    this.liveStorage = { level: storageLevel(this.storage.free, shown), free: this.storage.free, minutes: minutesLeft(this.storage.free, shown) };
     this.notify();
   }
 
@@ -1873,12 +1882,15 @@ export class Room implements DeviceSource {
   /** Keeps the studio controller and the studio recorder in line with the settings, the seat, the camera and the take. Idempotent: it runs on every change. */
   private syncStudio(): void {
     const choice = this.studioChoice;
+    if (this.phase !== "recording") this.studioStorageBlock = false;
     this.studio.update({ studio: choice, seat: this.mySeat, camera: choice === null ? null : this.liveTrack("camera"), recording: this.phase === "recording" && this.mode === "recorded" });
     this.syncStudioRecorder();
     this.syncFallbackNotices();
   }
 
   private studioKey = "";
+  /** Set when the disk runs low in a take: the studio recording is given up so that the raw recordings keep the space. Cleared when the take ends. */
+  private studioStorageBlock = false;
   private studioBusy = false;
   private studioDirty = false;
 
@@ -1887,7 +1899,7 @@ export class Room implements DeviceSource {
       this.studioDirty = true;
       return;
     }
-    const want = this.studio.recording();
+    const want = this.studioStorageBlock ? null : this.studio.recording();
     const key = want ? `${want.info.id}:${want.info.seat}:${want.track.id}` : "";
     if (key === this.studioKey) return;
     this.studioBusy = true;

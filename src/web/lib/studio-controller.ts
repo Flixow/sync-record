@@ -41,6 +41,8 @@ export interface StudioRecordingWish {
 }
 export class StudioController {
   private engine: StudioEngine | null = null;
+  /** Counts the pipelines made, so that the call republishes when a new one replaces a stopped one. */
+  private generation = 0;
   private state: FallbackState;
   private input: StudioInput = { studio: null, seat: 0, camera: null, recording: false };
   private picture = "";
@@ -73,7 +75,7 @@ export class StudioController {
   callWish(): StudioCallWish | null {
     const engine = this.engine;
     if (!engine?.ready || !studioInCall(this.state.level)) return null;
-    return { key: "studio", track: engine.callTrack };
+    return { key: `studio:${this.generation}`, track: engine.callTrack };
   }
 
   /** The studio track to record and the studio and seat it shows, while a studio recording is wanted and possible. Null otherwise. */
@@ -84,14 +86,22 @@ export class StudioController {
   /** Brings the pipeline in line with what the room wants now. Cheap when nothing changed. */
   update(input: StudioInput): void {
     this.input = input;
-    const wanted = input.studio !== null && input.camera !== null;
-    if (!wanted) {
+    if (input.studio === null) {
       this.stop();
       this.state = initialFallback(this.deps.now());
       return;
     }
     if (this.state.level === "call-off") {
       this.stop(); // the pipeline is off at this level; the state says why until a retry
+      return;
+    }
+    if (input.camera === null) {
+      // The camera is gone for a moment (a take ended and the devices reopen): the studio stays wanted, so the fallback level and the
+      // loaded model stay, and the pipeline just has no picture until the camera is back.
+      if (this.engine && this.sourceId !== "") {
+        this.sourceId = "";
+        this.engine.setSource(null);
+      }
       return;
     }
     if (!this.engine) this.start();
@@ -123,6 +133,7 @@ export class StudioController {
   }
 
   private start(): void {
+    this.generation += 1;
     const engine = this.deps.factory?.({
       onReady: () => this.deps.onChange(),
       onStats: (stats) => this.onStats(stats),

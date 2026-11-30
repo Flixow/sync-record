@@ -904,6 +904,7 @@ export const en = {
   "studio.fallback.other.call-off": "{name}: the studio is off in the call because {why} Their plain camera recording goes on.",
   "studio.retry": "Try the studio again",
   "studio.recorderFailed": "The studio recording could not start: {message}. The plain camera recording is not affected.",
+  "studio.storageLow": "The studio recording stopped because the disk is nearly full. The plain camera recording goes on.",
   "rec.track.studio": "Studio camera",
   "prejoin.studio": "You will sit in the {studio}, seat {n}.",
 } as const;

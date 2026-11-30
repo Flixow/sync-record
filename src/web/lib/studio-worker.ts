@@ -173,7 +173,10 @@ function emit(timestamp: number): void {
     // A sink that is not keeping up must not make this worker wait: that frame is dropped, the next one goes.
     if (writer.desiredSize !== null && writer.desiredSize <= 0) continue;
     shared ??= new VideoFrame(outCanvas, { timestamp });
-    writer.write(shared.clone()).catch(() => {
+    const copy = shared.clone();
+    writer.write(copy).catch(() => {
+      copy.close();
+      if (outputs.get(id)?.writer !== writer) return; // a late failure of an output that was replaced since
       outputs.delete(id);
       scope.postMessage({ type: "outputClosed", id });
     });
