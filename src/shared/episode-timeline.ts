@@ -1,3 +1,4 @@
+import { normalize, type Edl, type Range } from "./edl.js";
 import { cardParticipantId, type LayoutId } from "./layout.js";
 import { LEVEL_FLOOR_DB, LEVEL_FRAME_MS, PEAKS_PER_SECOND, type ProjectFile, type ProjectSource } from "./project.js";
 import { sceneAt, type Scene, type SceneOverride } from "./scenes.js";
@@ -184,3 +185,49 @@ export const layoutOverride = (range: Span, layout: LayoutId): SceneOverride => 
 
 /** Whether a manual change touches the range. */
 export const touchesOverride = (overrides: SceneOverride[], range: Span): boolean => overrides.some((override) => override.s < range.e && override.e > range.s);
+
+// ---- cuts made on the timeline ---------------------------------------------------------------------------------------------
+
+/** Word edges a cut handle snaps to: a cut starts after a word ends and ends before a word starts. Both lists sorted. */
+export interface CutSnaps {
+  starts: number[];
+  ends: number[];
+  /** How near (ms) an edge must be to be pulled to a word edge. */
+  reach: number;
+}
+
+/** The nearest of the sorted `points` to `ms` when it is within `reach`, else `ms`. */
+export function snapTo(ms: number, points: number[], reach: number): number {
+  let low = 0;
+  let high = points.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if ((points[mid] as number) < ms) low = mid + 1;
+    else high = mid;
+  }
+  let best = ms;
+  let bestDistance = reach + 1;
+  for (const point of [points[low - 1], points[low]]) {
+    if (point === undefined) continue;
+    const distance = Math.abs(point - ms);
+    if (distance < bestDistance) {
+      best = point;
+      bestDistance = distance;
+    }
+  }
+  return bestDistance <= reach ? best : ms;
+}
+
+/**
+ * The cut list after one edge of the removed range `range` was dragged to `ms` (snapped to a word edge when `snaps` says so). The
+ * range keeps at least the minimum selection length and stays inside [0, durationMs]; dragging it into a neighbour joins them.
+ */
+export function resizeCut(edl: Edl, range: Range, edge: "s" | "e", ms: number, durationMs: number, snaps?: CutSnaps): Edl {
+  const others = edl.removed.filter((other) => other.s !== range.s || other.e !== range.e);
+  const target = snaps ? snapTo(Math.round(ms), edge === "s" ? snaps.ends : snaps.starts, snaps.reach) : Math.round(ms);
+  const next: Range = edge === "s" ? { s: Math.min(Math.max(0, target), range.e - MIN_SELECTION_MS), e: range.e } : { s: range.s, e: Math.max(Math.min(durationMs, target), range.s + MIN_SELECTION_MS) };
+  return { removed: normalize([...others, next], durationMs) };
+}
+
+/** The removed range that contains `ms` or, failing that, the one that ends at it (a click on the right edge). Null when none. */
+export const removedAt = (removed: Range[], ms: number): Range | null => removed.find((range) => ms >= range.s && ms <= range.e) ?? null;

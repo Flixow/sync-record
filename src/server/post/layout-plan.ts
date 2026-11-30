@@ -108,5 +108,5 @@ export async function activityTracks(project: ProjectFile, dir: string): Promise
 export async function resolveScenes(project: ProjectFile, dir: string, plan: ScenePlan): Promise<Scene[]> {
   const tracks = await activityTracks(project, dir);
   if (tracks.length === 0) return [];
-  return applyOverrides(planScenes(tracks, project.durationMs, plan.params), plan.overrides);
+  return applyOverrides(planScenes(tracks, project.durationMs, plan.params), plan.overrides, plan.splits);
 }

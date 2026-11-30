@@ -4,6 +4,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { CONFORM_SAMPLE_RATE, LEVEL_FLOOR_DB, LEVEL_FRAME_MS, PEAKS_PER_SECOND, PROXY_HEIGHT, frameMs, type JobRecord, type ProjectFile, type ProjectSource } from "../../shared/project.js";
 import type { Config } from "../config.js";
+import { autoTrimLeadIn } from "./edl-store.js";
 import { ffmpeg, runTool } from "./exec.js";
 import { boostFilter, microphoneLevels } from "./mic-levels.js";
 import type { JobContext } from "./jobs.js";
@@ -286,6 +287,8 @@ export function conformHandler(deps: ConformDeps) {
         throw new Error(`duration check failed: ${late.map((check) => `${check.file} expected ${check.expectedSec.toFixed(3)} s, got ${check.actualSec.toFixed(3)} s`).join("; ")}`);
       }
       const wallMs = Date.now() - startedAt;
+      // the wait before the second participant arrives is cut once, on the first preparation, before the page is told it is done
+      await autoTrimLeadIn(dir, await deps.store.require(sid));
       await deps.store.update(sid, (draft) => {
         draft.conform = { status: "done", atMs: Date.now(), error: null, wallMs };
       });

@@ -158,3 +158,47 @@ describe("playback skipping and the timeline data", () => {
     expect(combinePeaks([]).length).toBe(0);
   });
 });
+
+describe("edit state: the automatic trim written after the page opened", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("takes over a newer saved version when nothing is unsaved, and tells about the trim", async () => {
+    const server = fakeBackend(file(0));
+    const edit = new EditState(server.backend, 60_000, file(0));
+    expect(edit.autoTrim).toBeUndefined();
+    server.set({ ...file(1, [{ s: 0, e: 22_000 }]), autoTrim: { kind: "leadIn", ms: 22_000 } });
+    let changes = 0;
+    edit.subscribe(() => changes++);
+    await edit.pull();
+    expect(edit.edl.removed).toEqual([{ s: 0, e: 22_000 }]);
+    expect(edit.rev).toBe(1);
+    expect(edit.autoTrim).toEqual({ kind: "leadIn", ms: 22_000 });
+    expect(changes).toBe(1);
+    expect(edit.canUndo).toBe(false);
+  });
+
+  it("leaves an edit in progress alone, and does nothing when the server has nothing newer", async () => {
+    const server = fakeBackend(file(0));
+    const edit = new EditState(server.backend, 60_000, file(0));
+    await edit.pull();
+    expect(edit.rev).toBe(0);
+    edit.apply(removeRange(edit.edl, { s: 3000, e: 4000 }, 60_000));
+    server.set(file(1, [{ s: 0, e: 22_000 }]));
+    await edit.pull();
+    expect(edit.edl.removed).toEqual([{ s: 3000, e: 4000 }]);
+    expect(edit.rev).toBe(0);
+  });
+
+  it("keeps the record of the trim through a save and a reload after a conflict", async () => {
+    const server = fakeBackend({ ...file(1, [{ s: 0, e: 22_000 }]), autoTrim: { kind: "leadIn", ms: 22_000 } });
+    const edit = new EditState(server.backend, 60_000, { ...file(1, [{ s: 0, e: 22_000 }]), autoTrim: { kind: "leadIn", ms: 22_000 } });
+    expect(edit.autoTrim?.ms).toBe(22_000);
+    server.set({ ...file(5, [{ s: 0, e: 20_000 }]), autoTrim: { kind: "leadIn", ms: 22_000 } });
+    edit.apply(removeRange(edit.edl, { s: 30_000, e: 31_000 }, 60_000));
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS + 10);
+    expect(edit.conflict).toBe(true);
+    expect(edit.rev).toBe(5);
+    expect(edit.autoTrim?.ms).toBe(22_000);
+  });
+});
