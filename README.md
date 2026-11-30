@@ -35,7 +35,7 @@ directory or any S3-compatible bucket you choose.
 - Disk space check before and during recording (`navigator.storage.estimate`), with no hard session limit.
 - A guest joins with a link, a name and one click: a pre-join screen shows their camera and microphone level (before and
   during the lobby), then they are in the call and record by themselves. No consent boxes, no headphones question (an
-  optional headphones toggle and a speaker-bleed test stay in the setup card), and a live roster that shows who is
+  optional headphones toggle and a speaker-bleed test stay in the devices popover of the toolbar), and a live roster that shows who is
   recording what.
 - English and Polish interface.
 - Post-production on the collector, all local: transcript (faster-whisper, model chosen by available memory), cutting
@@ -455,11 +455,12 @@ The toolbar has icon buttons for the microphone and the camera (each with a menu
 toggle them), screen sharing (shared with everyone, recorded only during takes; the button is hidden when the browser has no
 screen capture, as on phones), the layout menu, a "more" menu (with **End session** for the host), leave, and buttons that open
 a drawer on the right: **People** (the invite link, the roster, the lobby and lock for the host), **Recording** (the take, the
-track list, the local copies) and **Setup** (the recording setup). The layout is the viewer's own choice and is remembered in the
+track list, the local copies). A **Devices** button opens a popover with the microphone and camera choice, the level meter, the optional
+headphones toggle, the speaker-bleed test and the disk space (it opens by itself once while the microphone is not allowed yet). The layout is the viewer's own choice and is remembered in the
 browser: **Automatic** (equal tiles, and a screen share becomes the big picture with the people in a strip, as in Meet), **Tiles**
 (equal tiles always), **Speaker** (the person who speaks, with a delay so a cough does not switch it) and **Sidebar**. Each tile
 has a pin button; a pinned tile is always the big one. The layout only arranges what is shown: it does not touch the recorders.
-A guest the host lets in from the lobby joins the conversation automatically. Recording is a second step, the **Setup** panel.
+A guest the host lets in from the lobby joins the conversation automatically. Recording is a second step, the **Devices** popover.
 Participants join through the same invite link as for recording; there is no second link and no account.
 The interface is available in English and Polish.
 When the three variables are not all set, the room page says so on every device ("The conversation is off on this server"; the
@@ -662,7 +663,7 @@ running take. The app shows no consent box and no recording notice: the invite l
 is the basis. Every participant sees the roster with who is recording which tracks. The collector stores the version of that basis
 (`consentVersion`, currently `2026-12-link-notice`) and the time per participant in the manifest.
 
-**Headphones.** Browsers have no headphone API. The pre-join screen and the setup card have an optional "I am wearing headphones"
+**Headphones.** Browsers have no headphone API. The pre-join screen and the devices popover have an optional "I am wearing headphones"
 toggle, pre-set from device names (AirPods, Headphones, Headset and similar, re-checked when devices change) with a plain note that
 this is a guess; your own choice always wins. A separate test plays a quiet tone and listens on the microphone to detect speaker
 bleed. Nothing here blocks joining or recording.

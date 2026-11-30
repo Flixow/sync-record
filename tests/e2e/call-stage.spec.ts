@@ -57,10 +57,7 @@ test("layouts, pin, screen share and drawers on the stage", async () => {
   await expectCallTiles([host, bartek], 2);
   await expect(host.getByTestId("stage")).toBeVisible();
   await expect(host.getByTestId("toolbar")).toBeVisible();
-  for (const page of [host, bartek]) {
-    await page.getByTestId("drawer-close").click(); // the setup panel was open for the recording setup
-    await expect(page.getByTestId("drawer")).toBeHidden();
-  }
+  await expect(host.getByTestId("drawer")).toBeHidden(); // no card, no panel in the way: the stage has the whole window
 
   // ---- two people, nothing shared: equal tiles ----
   const grid = host.getByTestId("call-grid");
@@ -125,11 +122,12 @@ test("layouts, pin, screen share and drawers on the stage", async () => {
   await expect(host.getByTestId("call-grid")).toHaveAttribute("data-arrangement", "grid");
 
   // ---- the device menu of the toolbar, and the drawers ----
-  await host.getByTestId("call-mic-menu").click();
-  await expect(host.getByTestId("toolbar-mic-select")).toBeVisible();
-  await expect(host.getByTestId("toolbar-mic-select").locator("option").first()).toBeAttached();
+  await host.getByTestId("call-devices").click();
+  await expect(host.getByTestId("mic-select")).toBeVisible();
+  await expect(host.getByTestId("mic-select").locator("option").first()).toBeAttached();
+  await expect(host.getByTestId("prepare-status")).toHaveAttribute("data-ready", "true");
   await host.keyboard.press("Escape");
-  await expect(host.getByTestId("toolbar-mic-select")).toBeHidden();
+  await expect(host.getByTestId("mic-select")).toBeHidden();
 
   await host.getByTestId("panel-people").click();
   await expect(host.getByTestId("drawer")).toBeVisible();

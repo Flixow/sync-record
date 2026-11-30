@@ -2,9 +2,9 @@ import { h } from "../lib/dom.js";
 import { t, type MessageKey } from "../i18n/index.js";
 import { icon } from "./icons.js";
 
-export type PanelId = "people" | "recording" | "setup";
+export type PanelId = "people" | "recording";
 
-const TITLES: Record<PanelId, MessageKey> = { people: "panel.people", recording: "panel.recording", setup: "panel.setup" };
+const TITLES: Record<PanelId, MessageKey> = { people: "panel.people", recording: "panel.recording" };
 
 export interface Drawer {
   el: HTMLElement;

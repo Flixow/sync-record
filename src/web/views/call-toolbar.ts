@@ -6,14 +6,15 @@ import { t } from "../i18n/index.js";
 import { callAudioPanel } from "./call-audio-panel.js";
 import { icon, type IconName } from "./icons.js";
 import { popover } from "./popover.js";
-import { selectOptions } from "./select-options.js";
 
 const MODE_ICON: Record<LayoutMode, IconName> = { auto: "auto", grid: "grid", spotlight: "spotlight", sidebar: "sidebar" };
 
 export interface CallControls {
-  /** The buttons of the conversation (mute, camera, share, layout, more, leave), for the middle of the toolbar. */
+  /** The buttons of the conversation (devices, mute, camera, share, sound, layout, more, leave), for the middle of the toolbar. */
   el: HTMLElement;
   update: () => void;
+  /** Opens the devices popover when it is closed (the take banner's "Finish preparing", and once while the setup is incomplete). */
+  openSetup: () => void;
   dispose: () => void;
 }
 
@@ -37,9 +38,9 @@ function face(button: HTMLButtonElement, name: IconName, label: string): void {
  * menu, a "more" menu (the explanations that used to sit above the controls, plus what the room adds), and leave in red. Every
  * control keeps its test id; the share toggle is `share-screen` while nothing is shared and `stop-sharing` while it is.
  * Ctrl/Cmd+D toggles the microphone and Ctrl/Cmd+E the camera, as in other conversation tools.
- * `moreItems` are added to the "more" menu (the host's "End session").
+ * `setupBody` is the content of the devices popover. `moreItems` are added to the "more" menu (the host's "End session").
  */
-export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly Node[]): CallControls {
+export function callControls(room: Room, prefs: CallPrefs, setupBody: HTMLElement, moreItems: readonly Node[]): CallControls {
   const muteButton = iconButton("call-mute", "", () => void room.call?.toggleMic());
   const cameraButton = iconButton("call-camera", "", () => void room.call?.toggleCamera());
   const shareButton = iconButton("share-screen", "", () => {
@@ -48,17 +49,12 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
   });
   const leaveButton = iconButton("call-leave", "tb-leave", () => void room.call?.leave());
 
-  const micSelect = h("select", { id: "toolbar-mic-select", "data-testid": "toolbar-mic-select" });
-  micSelect.addEventListener("change", () => void room.selectMic(micSelect.value));
-  const camSelect = h("select", { id: "toolbar-cam-select", "data-testid": "toolbar-cam-select" });
-  camSelect.addEventListener("change", () => void room.selectCamera(camSelect.value));
-  const micChevron = h("button", { type: "button", class: "tb-chevron", "data-testid": "call-mic-menu", "aria-haspopup": "dialog", "aria-expanded": "false", onclick: () => micMenu.toggle(micChevron) }, icon("chevronUp"));
-  const camChevron = h("button", { type: "button", class: "tb-chevron", "data-testid": "call-camera-menu", "aria-haspopup": "dialog", "aria-expanded": "false", onclick: () => camMenu.toggle(camChevron) }, icon("chevronUp"));
-  micChevron.setAttribute("aria-label", t("call.menu.mic"));
-  camChevron.setAttribute("aria-label", t("call.menu.camera"));
-  const camMissing = h("p", { class: "hint" }, t("setup.noCameraFound"));
-  const micMenu = popover(t("call.menu.mic"), h("div", { class: "stack" }, h("label", { for: "toolbar-mic-select" }, t("setup.mic")), micSelect), h("span", { class: "tb-split" }, muteButton, micChevron));
-  const camMenu = popover(t("call.menu.camera"), h("div", { class: "stack" }, h("label", { for: "toolbar-cam-select" }, t("setup.camera")), camSelect, camMissing), h("span", { class: "tb-split" }, cameraButton, camChevron));
+  // The device setup (microphone and camera choice, level, headphones, storage) is one popover of its own; it works before the call too.
+  const setupButton = iconButton("call-devices", "", () => setupMenu.toggle(setupButton));
+  setupButton.setAttribute("aria-haspopup", "dialog");
+  setupButton.setAttribute("aria-expanded", "false");
+  face(setupButton, "setup", t("call.devices"));
+  const setupMenu = popover(t("call.devices"), h("div", { class: "popover-wide popover-tall" }, setupBody), setupButton);
 
   const layoutButton = iconButton("call-layout", "", () => layoutMenu.toggle(layoutButton));
   layoutButton.setAttribute("aria-haspopup", "dialog");
@@ -104,8 +100,8 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
   face(moreButton, "more", t("call.more"));
   const moreMenu = popover(t("call.more"), h("div", { class: "stack", "data-testid": "more-menu" }, infoCall, infoShare, infoShareHint, ...moreItems), moreButton);
 
-  const menus = [micMenu, camMenu, audioMenu, layoutMenu, moreMenu];
-  const el = h("div", { class: "tb-group", role: "group", "aria-label": t("call.group") }, micMenu.el, camMenu.el, shareButton, audioMenu.el, layoutMenu.el, moreMenu.el, leaveButton);
+  const menus = [setupMenu, audioMenu, layoutMenu, moreMenu];
+  const el = h("div", { class: "tb-group", role: "group", "aria-label": t("call.group") }, setupMenu.el, muteButton, cameraButton, shareButton, audioMenu.el, layoutMenu.el, moreMenu.el, leaveButton);
   face(leaveButton, "leave", t("call.leave"));
 
   const onKey = (event: KeyboardEvent): void => {
@@ -126,7 +122,7 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
     const call = room.call;
     const inCall = call !== null && (call.state === "connected" || call.state === "reconnecting");
     const callOnly = room.mode === "callOnly";
-    for (const node of [micMenu.el, camMenu.el, audioMenu.el, layoutMenu.el, leaveButton]) node.hidden = !inCall;
+    for (const node of [muteButton, cameraButton, audioMenu.el, layoutMenu.el, leaveButton]) node.hidden = !inCall;
     if (!inCall) for (const menu of menus) menu.close(); // a menu that was open when the call ended must not come back open
     if (call) {
       face(muteButton, call.micMuted ? "micOff" : "mic", t(call.micMuted ? "call.unmute" : "call.mute"));
@@ -135,17 +131,10 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
       cameraButton.dataset.off = String(call.cameraMuted);
       cameraButton.disabled = !call.hasCamera;
     }
-    // Switching a device is the recorded device's business: it picks the microphone and camera that are recorded and sent.
-    const switching = room.mode === "recorded" && room.permission === "granted";
-    micChevron.hidden = !switching;
-    camChevron.hidden = !switching;
-    if (switching) {
-      selectOptions(micSelect, room.devices.mics, room.micId, t("setup.mic"));
-      selectOptions(camSelect, room.devices.cameras, room.camId, t("setup.camera"));
-      const hasCamera = room.devices.cameras.length > 0;
-      camSelect.hidden = !hasCamera;
-      camMissing.hidden = hasCamera;
-    }
+    // Choosing and checking the devices is the recorded device's business: it picks the microphone and camera that are recorded and sent.
+    setupMenu.el.hidden = room.mode !== "recorded";
+    setupButton.dataset.attention = String(room.mode === "recorded" && room.phase === "setup" && room.missingToStartKeys.length > 0);
+    if (setupMenu.el.hidden) setupMenu.close();
 
     const controls = room.screenControls;
     shareButton.hidden = !room.canShareScreen; // a phone has no screen to share: no button that cannot work
@@ -168,6 +157,9 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
   return {
     el,
     update,
+    openSetup: () => {
+      if (!setupMenu.el.hidden && setupMenu.panel.hidden) setupMenu.toggle(setupButton);
+    },
     dispose: () => {
       document.removeEventListener("keydown", onKey);
       for (const menu of menus) menu.close();

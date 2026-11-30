@@ -4,7 +4,7 @@ import path from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { E2E_DATA_DIR } from "../../playwright.config.js";
 import { prepareEpisode } from "../support/project-page.js";
-import { RoomHarness, launchE2EBrowser, openPanel, resumeRecordingAfterReload, startTakeTimed, stopTakeAndEndSession } from "../support/room-e2e.js";
+import { RoomHarness, launchE2EBrowser, openPanel, openSetup, resumeRecordingAfterReload, startTakeTimed, stopTakeAndEndSession } from "../support/room-e2e.js";
 
 interface ManifestTrack {
   kind: string;
@@ -60,7 +60,7 @@ async function cuesBeforeClusters(file: string): Promise<boolean> {
 }
 
 async function setUp(page: Page): Promise<void> {
-  await openPanel(page, "setup");
+  await openSetup(page);
   // Either the permission button shows up, or the browser already granted access and the devices are listed.
   const allow = page.getByTestId("allow-media");
   const mic = page.getByTestId("mic-select");

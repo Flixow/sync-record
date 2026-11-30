@@ -12,7 +12,7 @@ const SETUP_CONTROLS: Record<SetupStep, readonly string[]> = {
   mic: ["allow-media", "mic-select"],
 };
 
-/** Takes the participant to the first thing that is still missing in "Prepare your recording" (a panel beside the conversation). */
+/** Takes the participant to the first thing that is still missing in "Prepare your recording" (the devices popover of the toolbar). */
 function focusFirstMissing(steps: readonly SetupStep[], openSetup: () => void): void {
   const first = steps[0];
   if (!first) return;
@@ -48,7 +48,7 @@ export interface TakeBar {
  * The take bar (ADR 0001, D5): the host's Start take / Stop take with who is ready, what a guest is told while waiting or
  * recording, the banner for somebody who is not recording during a take, and the upload progress after a take. It is no card of
  * its own: each part sits where the stage wants it (see `TakeBar`). Every element is created once and re-attached, so a click or
- * focus survives the once-a-second refresh of the timer. `openSetup` shows the setup panel (for "Finish preparing").
+ * focus survives the once-a-second refresh of the timer. `openSetup` shows the devices popover (for "Finish preparing").
  */
 export function takeBar(room: Room, openSetup: () => void): TakeBar {
   const button = (testId: string, classes: string, onclick: () => void): HTMLButtonElement =>
