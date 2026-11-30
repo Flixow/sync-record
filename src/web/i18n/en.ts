@@ -815,7 +815,7 @@ export const en = {
   "prev.tr.follow": "Follow playback",
   "prev.tr.tools": "Pauses, listening to the cut, subtitle files",
   "prev.lay.clip": "Short preview ({aspect})",
-  "prev.cl.explain": "Each short is a vertical 9:16 video cut from the conversation. Preview shows it exactly as it will be rendered.",
+  "prev.cl.explain": "Each short is a vertical 9:16 video cut from the conversation. Preview plays its excerpts in order in the browser, with the captions and the hook card over the picture. It costs nothing; the file is only made when you render.",
   "prev.cl.preview": "Preview in 9:16",
   "prev.cl.stop": "Stop",
   "pj.pub.title": "Publish",

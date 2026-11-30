@@ -1,5 +1,4 @@
 import { DEFAULT_DRIFT_OPTIONS } from "../../shared/drift.js";
-import type { Range } from "../../shared/edl.js";
 import { presetById } from "../../shared/presets.js";
 import type { JobRecord, ProjectFile } from "../../shared/project.js";
 import { ApiError, SessionApi } from "../lib/api.js";
@@ -21,7 +20,7 @@ import { episodeTimeline, type EpisodeTimeline } from "./episode-timeline.js";
 import { layoutPanel, type LayoutPanel } from "./layout-panel.js";
 import { sceneSources } from "./scene-sources.js";
 import { publishPanel, type PublishPanel } from "./publish-panel.js";
-import { stage, type Stage } from "./stage.js";
+import { stage, type ClipRequest, type Stage } from "./stage.js";
 import { isStepId, stepTabs, type StepId } from "./steps.js";
 import { transcriptPanel, type TranscriptPanel } from "./transcript-panel.js";
 import { liveTranscript, type LiveTranscript } from "./transcript-live.js";
@@ -614,9 +613,9 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     pubPanel.update(current);
   }
 
-  /** Plays a stretch of the recording on the stage's player, with the picture in the shape of a short. */
-  function play(range: Range): void {
-    stg?.playClip(range, "9:16");
+  /** Plays a short on the stage's player, with the picture in the shape of a short and the captions over it. */
+  function play(request: ClipRequest): void {
+    stg?.playClip(request, "9:16");
   }
 
   // ---- step 1: prepare ---------------------------------------------------------------------------------------------------

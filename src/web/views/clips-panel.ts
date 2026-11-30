@@ -15,7 +15,7 @@ import { captionStyleSelect } from "./caption-style-select.js";
 import { failureBanner, progressBar, stageLabel } from "./job-status.js";
 import { banner } from "./layout.js";
 import { formatSelect } from "./preset-select.js";
-import type { ClipPlayback } from "./stage.js";
+import type { ClipPlayback, ClipRequest } from "./stage.js";
 
 const ACTIVE = new Set(["queued", "running"]);
 /** A clip is meant for a vertical feed; a recording without picture gets the audio format instead. */
@@ -43,8 +43,8 @@ function llmReason(failure: string): string {
 export interface ClipsPanelHooks {
   /** Runs a call that changes the project: shows its error and refreshes the page's state. */
   run: (action: () => Promise<unknown>) => Promise<void>;
-  /** Previews a stretch of the recording as a short (vertical, as it will be rendered) on the page's player. */
-  play: (range: Range) => void;
+  /** Previews a short (vertical, as it will be rendered) in the browser, on the page's player: its excerpts in order with the captions and the hook card over them. */
+  play: (request: ClipRequest) => void;
   /** Stops the preview that `play` started. */
   stop?: () => void;
   /** Reports the preview that plays now (null: none), at once and on every change; returns the way to stop listening. */
@@ -138,19 +138,20 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
   const hasVideo = (): boolean => state?.project.sources.some((source) => source.hasVideo && source.kind !== "audio") ?? false;
 
   // ---- previewing a stretch as a short ------------------------------------------------------------------------------------
-  const isPlaying = (range: Range): boolean => playing !== null && playing.range.s === range.s && playing.range.e === range.e;
+  const previewKey = (parts: Range[]): string => parts.map((part) => `${part.s}-${part.e}`).join(",");
+  const isPlaying = (key: string): boolean => playing !== null && playing.key === key;
 
   function paintPreview(button: HTMLElement): void {
-    const on = isPlaying({ s: Number(button.dataset.previewS), e: Number(button.dataset.previewE) });
+    const on = isPlaying(button.dataset.previewKey ?? "");
     button.textContent = on ? t("prev.cl.stop") : hasVideo() ? t("prev.cl.preview") : t("pj.cl.play");
     button.dataset.state = on ? "playing" : "idle";
   }
   const paintPreviews = (): void => {
-    for (const button of el.querySelectorAll<HTMLElement>("[data-preview-s]")) paintPreview(button);
+    for (const button of el.querySelectorAll<HTMLElement>("[data-preview-key]")) paintPreview(button);
   };
 
-  function startPreview(range: Range): void {
-    hooks.play(range);
+  function startPreview(request: ClipRequest): void {
+    hooks.play(request);
     stopWatching?.();
     stopWatching =
       hooks.onPlaying?.((clip) => {
@@ -159,19 +160,26 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
       }) ?? null;
   }
 
-  /** The button that previews a stretch as a short, and stops it while it plays. Only for one stretch: the player cannot play excerpts out of order. */
-  function previewButton(testId: string, clip: Range): HTMLButtonElement {
-    // only the two ends go to the page's player, not the card they come from
-    const range: Range = { s: clip.s, e: clip.e };
+  /**
+   * The button that previews a short in the browser (no render), and stops it while it plays. A compilation plays its excerpts
+   * in order. `captionStyle` is read at the click, so the choice of a saved short's row is what the preview shows.
+   */
+  function previewButton(testId: string, parts: Range[], hook: string | null, captionStyle: () => string): HTMLButtonElement {
+    // only the ends go to the page's player, not the card they come from
+    const segments: Range[] = parts.map((part) => ({ s: part.s, e: part.e }));
+    const key = previewKey(segments);
     const button = h("button", {
       type: "button",
       class: "btn btn-small",
       "data-testid": testId,
-      "data-preview-s": String(range.s),
-      "data-preview-e": String(range.e),
-      disabled: !playable,
+      "data-preview-key": key,
+      disabled: !playable || !transcript,
       title: playable ? undefined : t("pj.cl.noMedia"),
-      onclick: () => (isPlaying(range) ? hooks.stop?.() : startPreview(range)),
+      onclick: () => {
+        if (isPlaying(key)) return hooks.stop?.();
+        const style = captionStyle();
+        startPreview({ key, segments, words: transcript?.words ?? [], hook, captionStyle: style === "off" ? null : style });
+      },
     });
     paintPreview(button);
     return button;
@@ -451,7 +459,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
       h(
         "div",
         { class: "row" },
-        several ? null : previewButton("pj-cl-play", clip),
+        previewButton("pj-cl-play", parts, clip.hook ?? clip.title, () => (transcriptDone() ? DEFAULT_CAPTIONS : "off")),
         h("button", { type: "button", class: savedClip ? "btn btn-small" : "btn btn-small btn-primary", "data-testid": "pj-cl-save", disabled: savedClip !== undefined, onclick: () => approve(clip) }, savedClip ? t("pj.cl.savedOne") : t("pj.cl.save")),
         savedClip ? null : h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-cl-discard", onclick: () => discard(clip.id) }, t("pj.cl.discard")),
         savedClip
@@ -596,7 +604,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
         { class: "row" },
         h("div", { class: "field" }, h("span", {}, t("pj.cl.preset")), preset),
         h("div", { class: "field" }, h("span", {}, t("pj.cl.captions")), captions),
-        several ? null : previewButton("pj-cl-row-play", clip),
+        previewButton("pj-cl-row-play", clipSegments(clip), clip.hook ?? clip.name, () => captions.value),
         h(
           "button",
           {

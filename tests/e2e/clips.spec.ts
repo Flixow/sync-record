@@ -5,6 +5,8 @@ import path from "node:path";
 import { chromium, expect, test, type Browser } from "@playwright/test";
 import { E2E_DATA_DIR, E2E_SECRET } from "../../playwright.config.js";
 import { issueToken } from "../../src/server/tokens.js";
+import { captionStyleById, layoutCaptions } from "../../src/shared/captions.js";
+import { wordsOnSegments } from "../../src/shared/segments.js";
 import type { TranscriptFile } from "../../src/shared/transcript.js";
 import { makeSyntheticSession } from "../support/synthetic.js";
 import { openFold, openStep } from "../support/project-page.js";
@@ -254,8 +256,54 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await expect(compilation.getByTestId("pj-cl-seg")).toHaveCount(2);
     await expect(compilation.getByTestId("pj-cl-seg").first()).toContainText("Our biggest customer");
     await expect(compilation.getByTestId("pj-cl-seg").nth(1)).toContainText("Most of the time the slow part");
-    // the live preview plays one stretch only: a compilation has the rough cut instead
-    await expect(compilation.getByTestId("pj-cl-play")).toHaveCount(0);
+    // the in-browser preview plays the excerpts in the short's order: the later one in the recording comes first, then the earlier one
+    const at = (): Promise<number> => page.evaluate(() => document.querySelector<HTMLAudioElement>('[data-testid="pj-player"]')?.currentTime ?? -1);
+    const first = parts[0] as { s: number; e: number };
+    const second = parts[1] as { s: number; e: number };
+    await compilation.getByTestId("pj-cl-play").click();
+    await expect(page.getByTestId("pj-clip-overlay")).toBeVisible();
+    await expect(page.getByTestId("pj-lay-canvas")).toHaveAttribute("data-aspect", "9:16");
+    await expect.poll(at).toBeGreaterThanOrEqual(first.s / 1000 - 0.2);
+    // sample what the overlay says while the preview plays, together with the player's position
+    const samples = await page.evaluate(async () => {
+      const audio = document.querySelector<HTMLAudioElement>('[data-testid="pj-player"]');
+      const found: { at: number; text: string; hook: boolean }[] = [];
+      const started = performance.now();
+      while (audio && !audio.paused && performance.now() - started < 20_000) {
+        const caption = document.querySelector<HTMLElement>('[data-testid="pj-clip-caption"]');
+        const hook = document.querySelector<HTMLElement>('[data-testid="pj-clip-hookcard"]');
+        found.push({ at: audio.currentTime * 1000, text: caption && !caption.hidden ? (caption.dataset.text ?? "") : "", hook: hook !== null && !hook.hidden });
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+      return found;
+    });
+    // segment 2 played after segment 1, and the preview stopped at its end
+    const inFirst = samples.filter((sample) => sample.at >= first.s && sample.at < first.e);
+    const inSecond = samples.filter((sample) => sample.at >= second.s && sample.at < second.e);
+    expect(inFirst.length).toBeGreaterThan(5);
+    expect(inSecond.length).toBeGreaterThan(5);
+    expect(samples.findIndex((sample) => sample.at >= second.s && sample.at < second.e)).toBeGreaterThan(samples.findLastIndex((sample) => sample.at >= first.s && sample.at < first.e) - 1);
+    expect(await page.evaluate(() => document.querySelector<HTMLAudioElement>('[data-testid="pj-player"]')?.paused)).toBe(true);
+    await expect(page.getByTestId("pj-clip-overlay")).toBeHidden();
+    // the overlay text at time t is the caption event at t of the layout the render burns in
+    const style = captionStyleById("clean");
+    expect(style).not.toBeNull();
+    const events = layoutCaptions(wordsOnSegments(SCRIPT_WORDS, parts), { width: 1080, height: 1920 }, style as NonNullable<typeof style>);
+    const shortAt = (ms: number): number => (ms >= first.s && ms < first.e ? ms - first.s : first.e - first.s + (ms - second.s));
+    let compared = 0;
+    for (const sample of [...inFirst, ...inSecond]) {
+      const t = shortAt(sample.at);
+      if (events.some((event) => Math.abs(event.s - t) < 90 || Math.abs(event.e - t) < 90)) continue;
+      const event = events.find((item) => t >= item.s && t < item.e);
+      expect(sample.text, `overlay at ${Math.round(t)} ms of the short`).toBe(event ? event.lines.join(" ") : "");
+      compared += 1;
+    }
+    expect(compared).toBeGreaterThan(20);
+    expect(samples.some((sample) => sample.text !== "")).toBe(true);
+    // the hook card shows over the first two seconds only
+    const inside = [...inFirst, ...inSecond];
+    expect(inside.filter((sample) => shortAt(sample.at) < 1900).every((sample) => sample.hook)).toBe(true);
+    expect(inside.filter((sample) => shortAt(sample.at) > 2100).some((sample) => sample.hook)).toBe(false);
     // each excerpt has its own in and out points
     await expect(compilation.getByTestId("pj-cl-in-later")).toHaveCount(2);
     const before = await compilation.getByTestId("pj-cl-seg").nth(1).getAttribute("data-start");
@@ -276,7 +324,7 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await expect(saved).toHaveCount(1);
     await expect(saved).toContainText("2 excerpts");
     await expect(saved.getByTestId("pj-cl-row-hook")).toContainText("Nobody expected it.");
-    await expect(saved.getByTestId("pj-cl-row-play")).toHaveCount(0);
+    await expect(saved.getByTestId("pj-cl-row-play")).toBeEnabled();
     // the approved row shows the same rough cut, and changing the row (here its format) does not replace the video: a cut that plays goes on playing
     await expect(saved.getByTestId("pj-cl-cut-media")).toBeVisible();
     await saved.getByTestId("pj-cl-cut-media").evaluate((element) => element.setAttribute("data-mark", "kept"));
