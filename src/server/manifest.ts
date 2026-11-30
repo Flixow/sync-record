@@ -48,6 +48,9 @@ function manifestTrack(track: TrackRecord, received: number): ManifestTrack {
     markers: markers.map((marker) => ({ ...marker, atServerMsEstimated: marker.atClientMs + clock.offsetMs })),
     endClientMs: track.finalized?.endClientMs ?? null,
     endReason: track.finalized?.endReason ?? null,
+    ...(track.startedBy ? { startedBy: track.startedBy } : {}),
+    ...(track.take === undefined ? {} : { take: track.take }),
+    ...(track.finalized?.lastSampleClientMs === undefined ? {} : { lastSampleClientMs: track.finalized.lastSampleClientMs }),
     bytesReceived: received,
     chunkCount: track.finalized?.chunkCount ?? null,
     durationSec: track.output?.durationSec ?? null,
@@ -74,9 +77,17 @@ export function buildManifest(session: SessionRecord, appVersion: string, receiv
       displayName: participant.name,
       host: participant.host,
       joinedAtServerMs: participant.joinedAtMs,
+      ...(participant.admittedAtMs === undefined ? {} : { admittedAtServerMs: participant.admittedAtMs }),
       consent: participant.consent ? { version: participant.consent.version, atServerMs: participant.consent.atMs } : null,
       userAgent: participant.userAgent,
       tracks,
+      ...(participant.captureEvents?.length
+        ? {
+            capture: participant.captureEvents
+              .map(({ offsetMs, ...event }) => ({ ...event, atServerMsEstimated: event.atClientMs + offsetMs }))
+              .sort((a, b) => a.atServerMsEstimated - b.atServerMsEstimated),
+          }
+        : {}),
       ...(participant.status === "left" || participant.status === "removed" ? { status: participant.status } : {}),
     });
   }

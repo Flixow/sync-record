@@ -66,6 +66,16 @@ describe.runIf(hasFfmpeg())("the stale preview mix notice", () => {
     expect(await stale()).toBe(false);
   });
 
+  it("is raised for a mix made under the earlier balance rule, with the same tracks and boosts", async () => {
+    const signature = path.join(server.dir, "post", SID, "proxies", "mix.sources");
+    const current = await readFile(signature, "utf8");
+    expect(current.split("\n")[0]).toMatch(/ balance 2$/);
+    await writeFile(signature, current.replace(" balance 2", "")); // the recipe line before the reference level skipped the padding
+    expect(await stale()).toBe(true);
+    await writeFile(signature, current);
+    expect(await stale()).toBe(false);
+  });
+
   it("is raised when the mix was made from other tracks", async () => {
     const signature = path.join(server.dir, "post", SID, "proxies", "mix.sources");
     await writeFile(signature, "conformed/p1-anna-audio-0001.flac 0");

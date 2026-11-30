@@ -1,5 +1,7 @@
 import type {
   CallTokenResponse,
+  CaptureEvent,
+  CaptureEventsRequest,
   ClaimLinkResponse,
   ClaimResponse,
   ClockResponse,
@@ -108,6 +110,7 @@ export class SessionApi {
   callToken = () => this.call<CallTokenResponse>("POST", this.path("/call-token"), { token: this.token, json: {} });
   clock = () => this.call<ClockResponse>("POST", this.path("/clock"), { token: this.token, timeoutMs: 4000 });
   status = (request: StatusRequest) => this.call<void>("POST", this.path("/status"), { token: this.token, json: request });
+  captureEvents = (events: CaptureEvent[]) => this.call<void>("POST", this.path("/capture-events"), { token: this.token, json: { events } satisfies CaptureEventsRequest });
   marker = () => this.call<MarkerEvent>("POST", this.path("/markers"), { token: this.token, json: {} });
   end = (force: boolean) => this.call<Manifest>("POST", this.path("/end"), { token: this.token, json: { force } });
   manifest = () => this.call<Manifest>("GET", this.path("/manifest"), { token: this.token });

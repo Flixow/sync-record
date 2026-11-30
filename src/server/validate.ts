@@ -1,4 +1,4 @@
-import { ID_PATTERN, MARKER_KINDS, TRACK_KINDS, type ClockSample, type EndReason, type MarkerRecord, type TrackKind } from "../shared/protocol.js";
+import { CAPTURE_EVENT_KINDS, CAPTURE_TRIGGERS, ID_PATTERN, MAX_CAPTURE_EVENTS, MARKER_KINDS, START_REASONS, TRACK_KINDS, type CaptureEvent, type CaptureEventKind, type CaptureTrigger, type ClockSample, type StartReason, type EndReason, type MarkerRecord, type TrackKind } from "../shared/protocol.js";
 import { HttpError } from "./errors.js";
 
 const bad = (field: string): HttpError => new HttpError(400, "invalid_field", { field });
@@ -43,7 +43,7 @@ export function kind(value: unknown, field: string): TrackKind {
   return value as TrackKind;
 }
 
-const END_REASONS: readonly EndReason[] = ["stopped", "takeStopped", "removed", "trackEnded", "sessionEnded", "crash", "forced", "error"];
+const END_REASONS: readonly EndReason[] = ["stopped", "takeStopped", "removed", "trackEnded", "trackMuted", "stalled", "micChanged", "sessionEnded", "crash", "forced", "error"];
 export function endReason(value: unknown, field: string): EndReason {
   if (typeof value !== "string" || !(END_REASONS as readonly string[]).includes(value)) throw bad(field);
   return value as EndReason;
@@ -84,4 +84,44 @@ export function settings(value: unknown, field: string): Record<string, number |
     else throw bad(field);
   }
   return out;
+}
+
+export function startReason(value: unknown, field: string): StartReason {
+  if (typeof value !== "string" || !(START_REASONS as readonly string[]).includes(value)) throw bad(field);
+  return value as StartReason;
+}
+
+export function captureEvents(value: unknown, field: string): CaptureEvent[] {
+  if (!Array.isArray(value) || value.length > MAX_CAPTURE_EVENTS) throw bad(field);
+  return value.map((item) => {
+    const o = asObject(item);
+    const event = o.event;
+    if (typeof event !== "string" || !(CAPTURE_EVENT_KINDS as readonly string[]).includes(event)) throw bad(field);
+    const out: CaptureEvent = { id: str(o.id, field, 64), atClientMs: num(o.atClientMs, field), offsetMs: num(o.offsetMs, field), event: event as CaptureEventKind };
+    const trigger = o.trigger;
+    if (event === "lost" || event === "reacquire" || trigger !== undefined) {
+      if (typeof trigger !== "string" || !(CAPTURE_TRIGGERS as readonly string[]).includes(trigger)) throw bad(field);
+      out.trigger = trigger as CaptureTrigger;
+    }
+    if (o.attempt !== undefined) out.attempt = nonNegativeInt(o.attempt, field);
+    if (o.device !== undefined) {
+      if (o.device !== "same" && o.device !== "default" && o.device !== "chosen") throw bad(field);
+      out.device = o.device;
+    }
+    if (o.result !== undefined) {
+      if (o.result !== "ok" && o.result !== "failed" && o.result !== "gaveUp") throw bad(field);
+      out.result = o.result;
+    }
+    if (o.error !== undefined) out.error = str(o.error, field, 64);
+    if (o.decision !== undefined) {
+      if (o.decision !== "start" && o.decision !== "wait") throw bad(field);
+      out.decision = o.decision;
+    }
+    if (o.missing !== undefined) {
+      if (!Array.isArray(o.missing) || o.missing.length > 8) throw bad(field);
+      out.missing = o.missing.map((item) => str(item, field, 32));
+    }
+    if (o.microphones !== undefined) out.microphones = nonNegativeInt(o.microphones, field);
+    return out;
+  });
 }

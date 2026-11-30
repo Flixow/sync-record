@@ -4,7 +4,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
-import { estimateDrift } from "../../shared/drift.js";
+import { estimateDrift, recordedEndMs } from "../../shared/drift.js";
 import { ID_PATTERN, type Manifest, type ManifestTrack } from "../../shared/protocol.js";
 import { DEFAULT_FPS, EMPTY_TRANSCRIPT, PROJECT_SCHEMA_VERSION, type ProjectFile, type ProjectHighlight, type ProjectSource } from "../../shared/project.js";
 import type { Config } from "../config.js";
@@ -129,7 +129,7 @@ export class ProjectStore {
       if (probe.durationSec <= 0) continue;
       const drift = estimateDrift({
         startClientMs: track.startClientMs,
-        endClientMs: track.endClientMs,
+        endClientMs: recordedEndMs(track.endClientMs, track.lastSampleClientMs),
         mediaDurationSec: probe.durationSec,
         samples: track.clock.samples,
       });

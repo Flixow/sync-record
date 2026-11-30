@@ -16,6 +16,11 @@ export interface TakeFacts {
   ready: boolean;
   /** A recorder of this participant runs, or one is being started right now. */
   recording: boolean;
+  /**
+   * A recording run of this participant is open: it stays open while a lost microphone is being brought back, even when no recorder is
+   * active at that moment. It ends with the take.
+   */
+  runOpen: boolean;
   /** The take number the running recorders belong to; null when they were started while no take ran. */
   runTake: number | null;
 }
@@ -52,12 +57,13 @@ export class TakeController {
     // A device that cannot record never takes part in a take; a participant who is not in the session has nothing to start or stop.
     if (facts.mode !== "recorded" || facts.status !== "active" || facts.ended) return NOTHING;
 
+    const open = facts.recording || facts.runOpen;
     if (take.state === "idle") {
-      return { stop: facts.recording && facts.runTake !== null, start: false, adopt: false };
+      return { stop: open && facts.runTake !== null, start: false, adopt: false };
     }
 
     // A take is running. Recorders of an older take are stale (their stop event was missed): they end first.
-    const stale = facts.recording && facts.runTake !== null && facts.runTake !== take.number;
+    const stale = open && facts.runTake !== null && facts.runTake !== take.number;
     if (facts.recording && !stale) {
       this.attempted.add(take.number);
       return { stop: false, start: false, adopt: facts.runTake === null };
@@ -80,7 +86,7 @@ export interface TakeNotice {
  * What the participant is told while a take runs and they are not recording: since when it runs and what is missing.
  * Null when nothing is to be said (no take, already recording, a device that is never recorded, not in the session).
  */
-export function takeNotice(take: TakeView, facts: Omit<TakeFacts, "runTake">, missing: readonly string[]): TakeNotice | null {
+export function takeNotice(take: TakeView, facts: Omit<TakeFacts, "runTake" | "runOpen">, missing: readonly string[]): TakeNotice | null {
   if (take.state !== "recording" || facts.mode !== "recorded" || facts.status !== "active" || facts.ended || facts.recording) return null;
   return { takeNumber: take.number, sinceServerMs: take.startedAtServerMs, missing: [...missing] };
 }

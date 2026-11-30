@@ -42,6 +42,8 @@ export interface EventStreamLike {
 export interface RoomEnv {
   /** The client clock in ms (see clock.ts); the level policy runs on it. */
   now: () => number;
+  /** Waits `ms` (the pauses between attempts to bring a lost microphone back). */
+  sleep: (ms: number) => Promise<void>;
   /** Missing browser features that block the local recording / the conversation (see support.ts). */
   recordingMissing: () => string[];
   callMissing: () => string[];
@@ -72,6 +74,7 @@ export interface RoomEnv {
 export function browserEnv(): RoomEnv {
   return {
     now: clientNowMs,
+    sleep: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
     recordingMissing: supportedForRecording,
     callMissing: supportedForCall,
     openEvents: (url) => new EventSource(url) as unknown as EventStreamLike,

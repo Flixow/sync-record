@@ -371,6 +371,8 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, input[ty
 .call-tile[data-role="strip"] .call-meter { height: 26px; top: 0.3rem; left: 0.3rem; }
 .call-caption .call-tag-warn { background: var(--warn-soft); color: var(--warn); }
 .call-tile[data-source-level="clipping"] .call-caption .call-tag-warn { background: var(--danger-soft); color: var(--danger); }
+.tag-warn, .call-caption .tag-warn { background: var(--danger-soft); color: var(--danger); }
+.mic-lost-pick { display: inline-flex; gap: 0.4rem; align-items: center; margin-left: 0.4rem; }
 .call-tile-pin { position: absolute; top: 0.4rem; right: 0.4rem; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 999px; background: rgb(0 0 0 / 55%); color: #fff; cursor: pointer; opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
 .call-tile:hover .call-tile-pin, .call-tile:focus-within .call-tile-pin, .call-tile[data-pinned="true"] .call-tile-pin { opacity: 1; }
 .call-tile-pin[aria-pressed="true"] { background: var(--brand); }
