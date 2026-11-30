@@ -4,6 +4,7 @@ import { presetById } from "../../shared/presets.js";
 import type { JobRecord, ProjectFile } from "../../shared/project.js";
 import { ApiError, SessionApi } from "../lib/api.js";
 import { h, setChildren } from "../lib/dom.js";
+import { autoStartStage } from "../lib/prepare-chain.js";
 import { SceneState } from "../lib/scene-state.js";
 import type { ExportRecord, ProjectApi, ProjectState } from "../lib/project-api.js";
 import { formatBytes, formatDuration } from "../lib/storage-math.js";
@@ -21,6 +22,7 @@ import { publishPanel, type PublishPanel } from "./publish-panel.js";
 import { stage, type Stage } from "./stage.js";
 import { isStepId, stepTabs, type StepId } from "./steps.js";
 import { transcriptPanel, type TranscriptPanel } from "./transcript-panel.js";
+import { liveTranscript, type LiveTranscript } from "./transcript-live.js";
 
 const ACTIVE = new Set(["queued", "running"]);
 /** Below this width the transcript goes under the step, as a section that can be folded. */
@@ -164,12 +166,36 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     }
   }
 
+  /** Set once the page has looked at the project for the first time: the automatic start happens at most once per page. */
+  let autoTried = false;
+
+  /** A project that was never prepared is prepared by itself (the server setting `POST_AUTO_PREPARE`): the same chain a click on "Prepare episode" starts. */
+  async function autoStart(current: ProjectState): Promise<boolean> {
+    const lowDisk = current.disk.freeBytes !== null && current.disk.freeBytes < current.disk.minFreeBytes;
+    const stage = autoStartStage({ autoPrepare: current.settings.autoPrepare, tried: autoTried, busy: current.jobs.some((job) => ACTIVE.has(job.status)), lowDisk, project: current.project });
+    // a project that is busy (the page was reloaded while it was being prepared) is looked at again when the job ends
+    if (!current.jobs.some((job) => ACTIVE.has(job.status))) autoTried = true;
+    if (stage === null || advancing) return false;
+    chain = stage;
+    advancing = true;
+    try {
+      await api.startJob(stage, stage === "transcribe" ? { lang: trLang } : {});
+      return true;
+    } catch (error) {
+      chain = null;
+      setChildren(notice, banner("error", errorText(error), "pj-error"));
+      return false;
+    } finally {
+      advancing = false;
+    }
+  }
+
   async function refresh(): Promise<void> {
     window.clearTimeout(timer);
     try {
       state = await api.state();
       missing = false;
-      if (await advanceChain(state)) state = await api.state();
+      if ((await autoStart(state)) || (await advanceChain(state))) state = await api.state();
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) {
         state = null;
@@ -297,6 +323,10 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
   let stg: Stage | null = null;
   let stgKey = "";
   let trPanel: TranscriptPanel | null = null;
+  /** The read-only transcript that fills in while the job runs; the finished transcript's panel replaces it. */
+  let trLive: LiveTranscript | null = null;
+  /** The retry button of the failed-transcript notice: its enabled state follows the jobs on every look, not only when it is built. */
+  let trRetry: HTMLButtonElement | null = null;
   let trKey = "";
   /** The layout of the program: one scene state edited by the layout fold and by the timeline. */
   interface LayoutBoard {
@@ -330,6 +360,8 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     stg = null;
     trPanel?.dispose();
     trPanel = null;
+    trLive?.dispose();
+    trLive = null;
     trKey = "";
     trEmpty.hidden = false;
     lay = null;
@@ -381,20 +413,71 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     el.classList.toggle("shell-nle", editing);
   }
 
+  /** The live transcript asks for what exists at most this often (the file is rewritten every two seconds). */
+  const LIVE_EVERY_MS = 2500;
+  let liveAskedAt = 0;
+  let liveAsking = false;
+
+  function askLive(): void {
+    const mine = trLive;
+    if (!mine || liveAsking || Date.now() - liveAskedAt < LIVE_EVERY_MS) return;
+    liveAsking = true;
+    liveAskedAt = Date.now();
+    void api
+      .transcriptPartial()
+      .then((file) => {
+        if (!disposed && trLive === mine) mine.update(file);
+      })
+      .catch(() => undefined) // none yet (the job has not written one) or just finished: the next look decides
+      .finally(() => {
+        liveAsking = false;
+      });
+  }
+
   function syncTranscript(current: ProjectState): void {
     const { project, jobs } = current;
-    const key = stg && project.transcript.status === "done" ? `${stgKey}|${project.transcript.atMs}` : "";
+    const running = stg !== null && project.transcript.status === "running";
+    const key = stg && project.transcript.status === "done" ? `${stgKey}|${project.transcript.atMs}` : running ? `${stgKey}|live` : stg && project.transcript.status === "failed" ? `${stgKey}|failed|${project.transcript.atMs}` : "";
     if (key === trKey) {
       trPanel?.update(jobs);
+      if (trRetry) trRetry.disabled = jobs.some((job) => ACTIVE.has(job.status));
+      askLive();
       return;
     }
     trKey = key;
+    trRetry = null;
     trPanel?.dispose();
     trPanel = null;
+    trLive?.dispose();
+    trLive = null;
     trEmpty.hidden = false;
     setChildren(trHost);
     if (!key || !stg) return;
     const mine = stg;
+    if (running) {
+      trLive = liveTranscript(mine);
+      trEmpty.hidden = true;
+      setChildren(trHost, trLive.el);
+      liveAskedAt = 0;
+      askLive();
+      return;
+    }
+    if (project.transcript.status === "failed") {
+      // the editor does not wait for the transcript, so its failure is told here, where the words would be
+      trEmpty.hidden = true;
+      const retry = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-tr-retry", disabled: current.jobs.some((job) => ACTIVE.has(job.status)), onclick: () => void run(() => api.startJob("transcribe", { lang: trLang })) }, t("flow.tr.retry"));
+      trRetry = retry;
+      setChildren(
+        trHost,
+        h(
+          "div",
+          { class: "stack" },
+          failureBanner("flow.tr.failed", project.transcript.error, "pj-tr-failed"),
+          h("div", { class: "row" }, retry),
+        ),
+      );
+      return;
+    }
     void api
       .transcript()
       .then((file) => {
@@ -756,9 +839,12 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     stepBar.hidden = false;
     lead.hidden = false;
     const prepared = hasAudio(project) && project.transcript.status === "done";
-    lead.textContent = t(prepared ? "flow.lead.ready" : "flow.lead.prepare");
-    // until the user picks a step, the page shows the first one that is not done
-    if (!stepChosen) tabs.select(prepared ? "episode" : "prepare");
+    // the editor needs the recordings only: the transcript fills in beside it when it is ready
+    const editable = hasAudio(project);
+    const leadKey: MessageKey = prepared ? "flow.lead.ready" : editable ? (project.transcript.status === "failed" ? "flow.lead.trFailed" : "flow.lead.transcribing") : "flow.lead.prepare";
+    lead.textContent = t(leadKey);
+    // until the user picks a step, the page shows the first one that is not done: the editor as soon as the recordings are ready
+    if (!stepChosen) tabs.select(editable ? "episode" : "prepare");
 
     const available = hasAudio(project);
     needEpisode.hidden = available;
@@ -798,6 +884,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
       window.clearTimeout(timer);
       wide.removeEventListener("change", keepOpen);
       trPanel?.dispose();
+      trLive?.dispose();
       disposeBoard(lay);
       audioTimeline?.dispose();
       exPanel?.dispose();
