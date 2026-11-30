@@ -231,7 +231,10 @@ above the transcript shows the combined waveform, the removed ranges, the highli
 click or drag. Undo and redo are `Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z` and `Ctrl+Y`. The edit is saved a moment after every
 change as `POST_DIR/<id>/edl.json` (a save made from a stale copy is refused and the saved edit is loaded instead);
 nothing in the recordings changes. **Render preview** writes the audio with the cuts applied (`proxies/mix-cut.m4a`) so
-you can hear the real joins.
+you can hear the real joins. Preparing the recordings for the first time also cuts the wait before the second participant
+arrived (everything up to 3 s before that person's first track, when it is at least 10 s) as the first revision of the list;
+a banner on the timeline says so and puts it back in one step, and a list that already has a revision is never overwritten.
+Cuts can also be made on the timeline itself, with or without a transcript (`docs/episode-timeline.md`).
 
 ### Export
 
@@ -282,6 +285,8 @@ toolbar or a click in the transcript moves the player; the view zooms (buttons o
 over the lanes selects a stretch, and a click on the picture lane selects a scene; for the selection you pick the main picture and the
 layout, or put it back to automatic. These are the same overrides, history and save as the scene table above, so the table, the
 timeline, the preview and the export always agree. The microphones are always in the mix; the timeline only decides the picture.
+The same selection is cut out of the episode with `Delete` (or marked with `I` and `O` at the playhead), a cut stretch is restored with
+`Enter` or reshaped by its edges, and a right click opens the actions for what is under the pointer (`Ctrl+B` splits a scene at the playhead).
 A microphone recorded much quieter than the others (more than 10 dB under the loudest) is lifted by a static boost, up to 48 dB, before voice
 activity, scenes, silences, the transcript, the preview mix and the export compare or mix it; run **Prepare again** on an older project to rebuild its mix.
 

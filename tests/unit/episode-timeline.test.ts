@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampZoom, commonOf, dragRange, fitPxPerSec, participantLanes, soundRuns, sourceOverride, tickStepMs, windowColumns } from "../../src/shared/episode-timeline.js";
+import { clampZoom, commonOf, dragRange, fitPxPerSec, MIN_SELECTION_MS, participantLanes, removedAt, resizeCut, snapTo, soundRuns, sourceOverride, tickStepMs, windowColumns } from "../../src/shared/episode-timeline.js";
 import type { ProjectFile, ProjectSource } from "../../src/shared/project.js";
 import { applyOverrides, type Scene } from "../../src/shared/scenes.js";
 
@@ -116,5 +116,39 @@ describe("source override", () => {
     expect(commonOf(scenes, (scene) => scene.sources[0])).toBeNull();
     expect(commonOf(scenes.slice(0, 1), (scene) => scene.layout)).toBe("side-by-side");
     expect(commonOf([], (scene) => scene.layout)).toBeNull();
+  });
+});
+
+describe("cuts made on the timeline", () => {
+  const edl = { removed: [{ s: 1000, e: 3000 }, { s: 8000, e: 9000 }] };
+
+  it("moves one edge of a removed range and keeps the others", () => {
+    expect(resizeCut(edl, { s: 1000, e: 3000 }, "e", 4500, 20_000).removed).toEqual([{ s: 1000, e: 4500 }, { s: 8000, e: 9000 }]);
+    expect(resizeCut(edl, { s: 1000, e: 3000 }, "s", 200, 20_000).removed).toEqual([{ s: 200, e: 3000 }, { s: 8000, e: 9000 }]);
+  });
+
+  it("keeps a minimum length, stays inside the recording and joins a neighbour it is dragged into", () => {
+    expect(resizeCut(edl, { s: 1000, e: 3000 }, "e", 500, 20_000).removed[0]).toEqual({ s: 1000, e: 1000 + MIN_SELECTION_MS });
+    expect(resizeCut(edl, { s: 8000, e: 9000 }, "e", 99_000, 20_000).removed[1]).toEqual({ s: 8000, e: 20_000 });
+    expect(resizeCut(edl, { s: 1000, e: 3000 }, "e", 8500, 20_000).removed).toEqual([{ s: 1000, e: 9000 }]);
+  });
+
+  it("snaps an edge to a word edge within reach: a cut starts after a word and ends before the next", () => {
+    const snaps = { starts: [3100, 5000], ends: [900, 2800], reach: 150 };
+    expect(resizeCut(edl, { s: 1000, e: 3000 }, "s", 950, 20_000, snaps).removed[0]?.s).toBe(900);
+    expect(resizeCut(edl, { s: 1000, e: 3000 }, "e", 3180, 20_000, snaps).removed[0]?.e).toBe(3100);
+    expect(resizeCut(edl, { s: 1000, e: 3000 }, "e", 4000, 20_000, snaps).removed[0]?.e).toBe(4000);
+  });
+
+  it("finds the nearest point only within reach", () => {
+    expect(snapTo(1000, [], 100)).toBe(1000);
+    expect(snapTo(1000, [850, 1090, 2000], 100)).toBe(1090);
+    expect(snapTo(1000, [850, 1210], 100)).toBe(1000);
+  });
+
+  it("finds the removed range under a position, edges included", () => {
+    expect(removedAt(edl.removed, 2000)).toEqual({ s: 1000, e: 3000 });
+    expect(removedAt(edl.removed, 3000)).toEqual({ s: 1000, e: 3000 });
+    expect(removedAt(edl.removed, 5000)).toBeNull();
   });
 });

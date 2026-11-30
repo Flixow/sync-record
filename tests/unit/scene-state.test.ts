@@ -12,10 +12,10 @@ const SOURCES: LayoutSource[] = [
 ];
 
 /** What the server would resolve for a plan: one automatic scene over the program, the overrides on top. */
-const resolve = (plan: ScenePlan): Scene[] => applyOverrides([{ s: 0, e: 10_000, layout: plan.params.layout, sources: ["a", "b"] }], plan.overrides);
+const resolve = (plan: ScenePlan): Scene[] => applyOverrides([{ s: 0, e: 10_000, layout: plan.params.layout, sources: ["a", "b"] }], plan.overrides, plan.splits);
 
 const file = (rev: number, plan: ScenePlan = newPlan(), extra: Partial<ScenesBody> = {}): ScenesFile => ({
-  schemaVersion: 1,
+  schemaVersion: 2,
   rev,
   updatedAtMs: 0,
   plan,
@@ -134,3 +134,50 @@ describe("scene state", () => {
     expect(state.canUndo).toBe(false);
   });
 });
+
+describe("scene state: hard splits", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("divides a scene at once, keeps the boundary after the save and takes it back with one undo", async () => {
+    const server = fakeBackend(file(1));
+    const state = new SceneState(server.backend, file(1));
+    state.split(4000);
+    expect(state.scenes.map((scene) => [scene.s, scene.e])).toEqual([[0, 4000], [4000, 10_000]]);
+    expect(state.scenes.map((scene) => scene.layout)).toEqual(["solo", "solo"]);
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS + 10);
+    expect(server.calls[0]?.body.plan.splits).toEqual([4000]);
+    // the server resolved it the same way: two scenes that look alike are not merged back
+    expect(state.scenes).toHaveLength(2);
+    state.undo();
+    expect(state.scenes.map((scene) => [scene.s, scene.e])).toEqual([[0, 10_000]]);
+    expect(state.plan.splits).toEqual([]);
+  });
+
+  it("does nothing at an existing boundary or outside the scenes", () => {
+    const server = fakeBackend(file(1));
+    const state = new SceneState(server.backend, file(1));
+    state.split(0);
+    state.split(10_000);
+    state.split(20_000);
+    expect(state.canUndo).toBe(false);
+    state.split(4000);
+    state.split(4000);
+    expect(state.plan.splits).toEqual([4000]);
+  });
+
+  it("makes a range automatic again: manual changes and the splits inside it go, the splits on its edges stay", () => {
+    const server = fakeBackend(file(1));
+    const state = new SceneState(server.backend, file(1));
+    state.split(2000);
+    state.split(5000);
+    state.split(8000);
+    state.addOverride({ s: 2000, e: 8000, layout: "side-by-side" });
+    state.resetRange(2000, 8000);
+    expect(state.plan.overrides).toEqual([]);
+    expect(state.plan.splits).toEqual([2000, 8000]);
+    state.clearOverrides();
+    expect(state.plan.splits).toEqual([]);
+  });
+});
+
