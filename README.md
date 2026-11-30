@@ -796,6 +796,55 @@ seeks the preview with the test hook, cancels a 4K export and renders a vertical
 `session.spec.ts` also has the guest share a screen (the browser must auto-select a capture source, which `FAKE_MEDIA_ARGS` does)
 and, during the take, stop that share and share again (a second screen track); set `E2E_SCREEN=0` to leave the first screen track out.
 
+### Studio pass and studio load (on demand, not in CI)
+
+Two specs measure the shared studio (ADR 0001, D17 and D18) with the real pipeline; both are skipped unless their variable is set, so the
+normal run and CI do not see them. They are for a machine whose result is the question (a computer with a graphics card, a weak laptop,
+this VPS), not a gate.
+
+- `studio-load.spec.ts` (`STUDIO_MEASURE=1`): what the studio costs in a call of 2 and of 4, studio off and on.
+- `studio-pass.spec.ts` (`STUDIO_PASS=1`): one pass from the call to the exported episode. Two people join, the host picks the loft studio, each
+  takes a seat, one take, the session ends, the project is made, the editor opens in the studio look, the preview shows the studio picture
+  (`data-via="studio"`) at five instants, one fragment goes to plain tiles and back, and the whole episode is exported in the studio look and in
+  plain tiles (`youtube-1080p30`). It prints one line `STUDIO_PASS {json}` (also appended to `$STUDIO_PASS_OUT/studio-pass.jsonl`): the camera
+  rate the browser delivered, the studio worker's busy share, model and drawing time per frame, the level of each person every 2 s, the studio file
+  of each person against their raw camera file (length, frame rate, largest gap, missing frames, the gaps over 0.5 s with their place), the "studio
+  missing" notices of the editor, the preview's `data-via` at each instant and the lengths of the two exports. Five frames of each export, the
+  editor and a 20 s clip of the studio export go to `$STUDIO_PASS_OUT`.
+
+Camera: the studio needs a person in front of the camera, which Chrome's default test pattern is not. Chrome's fake camera plays a file
+(`--use-file-for-fake-video-capture`, `.y4m` or `.mjpeg`); the frame rate of the file is the camera's rate (the load of the studio is once
+per camera frame, so a slower file is a lighter load). Make the file from any head-and-shoulders clip, for example at 10 frames a second:
+
+```sh
+ffmpeg -i person.mp4 -vf "fps=10,scale=1280:720,format=yuv420p" -r 10 camera-10fps.y4m
+```
+
+```sh
+STUDIO_PASS=1 STUDIO_PASS_CAMERA=camera-10fps.y4m STUDIO_PASS_RATE=10 STUDIO_PASS_TAKE_S=65 STUDIO_PASS_OUT=studio-out \
+  E2E_BROWSER_CHANNEL=chrome E2E_HEADED=1 npx playwright test tests/e2e/studio-pass.spec.ts
+```
+
+| Variable | Meaning |
+|---|---|
+| `STUDIO_PASS_CAMERA` | The camera file (required, unless `E2E_CDP_URL` attaches a Chrome started with `--use-file-for-fake-video-capture`). |
+| `STUDIO_PASS_TAKE_S` | Length of the take in seconds (default 65). |
+| `STUDIO_PASS_STAGE` | `record` stops after the recording and its numbers (a quick rate sweep); `full` (default) goes on to the editor and the exports. |
+| `STUDIO_PASS_OUT` | Where the pictures and the JSON line go (default: the test's output folder). |
+| `STUDIO_PASS_RATE` | A label for the file's frame rate, copied into the JSON line. |
+| `STUDIO_PASS_EXPECT_FULL` | `1`: fail when the studio was not on before the take or left level `full` at any sample. |
+| `E2E_HEADED` | `1`: a visible browser window (headless Chrome may throttle timers on some machines, which falsifies a load measurement). |
+| `E2E_SYNTH_MIC` | `1`: the microphone is a tone made in the page, for a machine whose system blocks Chrome's fake microphone (macOS without a microphone grant); the camera stays the fake camera. |
+
+Measured once on a 12-core VPS without a graphics card (Chrome 156, SwiftShader, host and guest in a browser each, a 13 s head-and-shoulders
+clip as the camera, one take of 65 s, 1 Playwright worker): the studio stayed at level `full` for the whole take at a camera of 10, 15 and
+20 frames a second (model about 15 ms, drawing about 16 ms per frame, worker busy 0.3, 0.45 and 0.6) and fell to `recording-reduced` after
+18 s at 25. A browser that runs under a CPU quota of two cores (a service started by a task runner) is not a fair test: the model then takes
+0.6 to 5 s a frame and the studio is off within 40 s at any rate. Read the `GPU` line and the load average before trusting a number.
+
+Every run of both specs logs one `GPU {json}` line from `SystemInfo.getInfo`: the renderer string says whether the browser drew with a graphics
+card (`ANGLE (Apple, ANGLE Metal Renderer ...)`, `NVIDIA`) or with the processor (`SwiftShader`, `llvmpipe`). Read it before reading any number.
+
 ## Limits and honest notes
 
 - Recording works in Chromium-based browsers only (Chrome, Edge, Brave). Safari and Firefox (and phones) can join the conversation as call only, without a recording.
