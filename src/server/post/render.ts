@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { TranscriptFile } from "../../shared/transcript.js";
 import { captionFilter, captionSidecars, captionStyleById, layoutCaptions, toAss } from "../../shared/captions.js";
+import { END_CARD_MS, HOOK_CARD_MS, joinOverlapFrames, NO_EFFECTS, parseEffects, type ShortEffects } from "../../shared/effects.js";
 import { complement, keptRanges, normalize, type Edl, type Range } from "../../shared/edl.js";
 import type { Background } from "../../shared/layout.js";
 import { remapScenes, type Scene } from "../../shared/scenes.js";
@@ -22,6 +23,7 @@ import { ffmpeg, runTool, type ToolContext } from "./exec.js";
 import type { JobContext } from "./jobs.js";
 import type { ProjectStore } from "./projects.js";
 import { FADE_MS } from "./render-audio.js";
+import { endCardGraph, programEffectsGraph, programFrames } from "./render-effects.js";
 
 export interface RenderDeps {
   config: Config;
@@ -60,9 +62,10 @@ const sec = (ms: number): string => (ms / 1000).toFixed(6);
 
 /**
  * Audio of the program: every conformed track mixed, cut to the kept ranges with a short fade on every join, as
- * stereo. Returns the graph text and the label of its output.
+ * stereo. With `overlapMs` the joins are crossfades of that length (the pieces overlap: the program is shorter by that much per
+ * join). Returns the graph text and the label of its output.
  */
-export function audioProgramGraph(inputs: number, kept: Range[], totalMs: number, fadeMs = FADE_MS, wired?: { lines: string[]; labels: string[] }): { graph: string; label: string } {
+export function audioProgramGraph(inputs: number, kept: Range[], totalMs: number, fadeMs = FADE_MS, wired?: { lines: string[]; labels: string[] }, overlapMs = 0): { graph: string; label: string } {
   const lines: string[] = [...(wired?.lines ?? [])];
   const pads = wired?.labels ?? Array.from({ length: inputs }, (_, i) => `[${i}:a]`);
   const mix = inputs === 1 ? `${pads[0]}alimiter=limit=0.95[mix]` : `${pads.join("")}amix=inputs=${inputs}:normalize=0:duration=longest,alimiter=limit=0.95[mix]`;
@@ -75,11 +78,22 @@ export function audioProgramGraph(inputs: number, kept: Range[], totalMs: number
       const length = range.e - range.s;
       const fade = Math.min(fadeMs, length / 2);
       const f = [`atrim=start=${sec(range.s)}:end=${sec(range.e)}`, "asetpts=PTS-STARTPTS"];
-      if (fade > 0 && range.s > 0) f.push(`afade=t=in:st=0:d=${sec(fade)}`);
-      if (fade > 0 && range.e < totalMs) f.push(`afade=t=out:st=${sec(length - fade)}:d=${sec(fade)}`);
+      // with crossfaded joins only the outer edges get a fade; the joins are handled by acrossfade
+      const inner = overlapMs > 0;
+      if (fade > 0 && range.s > 0 && (!inner || i === 0)) f.push(`afade=t=in:st=0:d=${sec(fade)}`);
+      if (fade > 0 && range.e < totalMs && (!inner || i === kept.length - 1)) f.push(`afade=t=out:st=${sec(length - fade)}:d=${sec(fade)}`);
       lines.push(`[s${i}]${f.join(",")}[k${i}]`);
     });
-    lines.push(`${kept.map((_, i) => `[k${i}]`).join("")}concat=n=${kept.length}:v=0:a=1[cat]`);
+    if (overlapMs > 0) {
+      let previous = "[k0]";
+      for (let i = 1; i < kept.length; i++) {
+        const out = i === kept.length - 1 ? "[cat]" : `[x${i}]`;
+        lines.push(`${previous}[k${i}]acrossfade=d=${sec(overlapMs)}:c1=tri:c2=tri${out}`);
+        previous = out;
+      }
+    } else {
+      lines.push(`${kept.map((_, i) => `[k${i}]`).join("")}concat=n=${kept.length}:v=0:a=1[cat]`);
+    }
   }
   lines.push("[cat]pan=stereo|c0=c0|c1=c0[stereo]");
   return { graph: lines.join(";\n"), label: "[stereo]" };
@@ -178,6 +192,14 @@ export function renderHandler(deps: RenderDeps) {
     const kept = segments ? snapSegments(segmentsAfterEdl(segments, edl), fps) : snapRanges(keptRanges(effective, project.durationMs), fps);
     if (kept.length === 0) throw new Error("everything is removed");
     const keptMs = kept.reduce((sum, range) => sum + (range.e - range.s), 0);
+    // effects (a video only): the push-in and the joins work on the excerpts of a compilation; a single stretch is one piece
+    const effects: ShortEffects = preset.kind === "video" ? parseEffects(job.params.effects) : NO_EFFECTS;
+    const pieceFrames = segments ? kept.map((range) => Math.round((range.e - range.s) / frameMs(fps))) : [kept.reduce((sum, range) => sum + Math.round((range.e - range.s) / frameMs(fps)), 0)];
+    const overlapFrames = segments ? joinOverlapFrames(effects.transitions, fps, pieceFrames) : 0;
+    const overlapMs = (overlapFrames / fps) * 1000;
+    const endMs = effects.endCard ? END_CARD_MS : 0;
+    // the length of the file: the excerpts, less what each transition overlaps, plus the end card
+    const programMs = overlapFrames === 0 && endMs === 0 ? keptMs : (programFrames(pieceFrames, overlapFrames) / fps) * 1000 + endMs;
     const target: Loudness = {
       lufs: typeof job.params.lufs === "number" ? job.params.lufs : deps.config.post.loudnessLufs,
       truePeakDb: typeof job.params.truePeakDb === "number" ? job.params.truePeakDb : deps.config.post.truePeakDb,
@@ -205,7 +227,7 @@ export function renderHandler(deps: RenderDeps) {
       mics.forEach(({ index }, k) => { labels[index] = cleaned.labels[k] as string; });
       wired = { lines: [...(wired?.lines ?? []), ...cleaned.lines], labels };
     }
-    const audio = audioProgramGraph(audioSources.length, kept, project.durationMs, undefined, wired);
+    const audio = audioProgramGraph(audioSources.length, kept, project.durationMs, undefined, wired, overlapMs);
     let measured: Measured | null = null;
     ctx.progress(0.01, "loudness");
     if (loudnessOn) measured = await measureLoudness(ctx, deps, dir, inputs, audio.graph, audio.label, target);
@@ -221,7 +243,7 @@ export function renderHandler(deps: RenderDeps) {
     let graph = audio.graph;
     // The AAC encoder adds 1024 samples of priming silence. With no edit list to skip them, the audio is advanced by
     // that much (and padded at the end), so decoded audio and video line up.
-    const advance = preset.kind === "video" ? ",atrim=start_sample=1024,asetpts=PTS-STARTPTS,apad=pad_len=1024" : "";
+    const advance = preset.kind === "video" ? `${endMs > 0 ? `,apad=pad_dur=${sec(endMs)}` : ""},atrim=start_sample=1024,asetpts=PTS-STARTPTS,apad=pad_len=1024` : "";
     const aLabel = `${audio.label}${measured ? loudnormFilter(target, measured) : "anull"}${advance}[aout]`;
     graph += `;\n${aLabel}`;
     let args: string[];
@@ -229,7 +251,7 @@ export function renderHandler(deps: RenderDeps) {
     const cleanup: string[] = [];
     // the words of the program: those of the kept ranges moved to where they play
     const removed = segments ? [] : complement(kept, 0, project.durationMs);
-    const programWords = (all: TranscriptFile["words"]): TranscriptFile["words"] => (segments ? wordsOnSegments(all, kept) : all);
+    const programWords = (all: TranscriptFile["words"]): TranscriptFile["words"] => (segments ? wordsOnSegments(all, kept, overlapMs) : all);
     if (preset.kind === "video") {
       const scenes = await programScenes(project, dir, kept, job.params.source, segments !== null);
       const used = new Set(scenes.flatMap((scene) => scene.sources));
@@ -244,22 +266,32 @@ export function renderHandler(deps: RenderDeps) {
       const video = layoutVideoGraph({ inputs: videoInputs, cards: cardsOf(project).filter((card) => used.has(card.id)).map((card) => ({ id: card.id, name: card.name })), canvas: { width: preset.width, height: preset.height }, fps: preset.fps, scenes, kept, totalMs: project.durationMs, background });
       graph += `;\n${video.graph}`;
       videoLabel = video.label;
+      const shaped = programEffectsGraph({ label: videoLabel, canvas: { width: preset.width, height: preset.height }, fps: preset.fps, pieceFrames, overlapFrames, transition: effects.transitions, pushIn: effects.pushIn, progressBar: effects.progressBar });
+      if (shaped.lines.length > 0) graph += `;\n${shaped.lines.join(";\n")}`;
+      videoLabel = shaped.label;
       const captionsParam = job.params.captions;
-      if (captionsParam !== undefined && captionsParam !== null && captionsParam !== false) {
-        const styleId = typeof captionsParam === "object" && captionsParam !== null && typeof (captionsParam as Record<string, unknown>).style === "string" ? String((captionsParam as Record<string, unknown>).style) : "clean";
+      const captionsOn = captionsParam !== undefined && captionsParam !== null && captionsParam !== false;
+      if (captionsOn || effects.hook !== null) {
+        const styleId = !captionsOn ? "clean" : typeof captionsParam === "object" && captionsParam !== null && typeof (captionsParam as Record<string, unknown>).style === "string" ? String((captionsParam as Record<string, unknown>).style) : "clean";
         const style = captionStyleById(styleId);
         if (!style) throw new Error(`unknown caption style ${styleId}`);
         const transcript = await readTranscript(dir);
         const canvas = { width: preset.width, height: preset.height };
-        const events = layoutCaptions(programWords(transcript.words), canvas, style, { removed });
+        // the hook card is part of the same ASS file; without captions the file holds the card alone
+        const events = captionsOn ? layoutCaptions(programWords(transcript.words), canvas, style, { removed }) : [];
         const ass = path.join(dir, "tmp", `${job.id}-captions.ass`);
-        await writeFile(ass, toAss(events, canvas, style));
+        await writeFile(ass, toAss(events, canvas, style, effects.hook !== null ? { hook: { text: effects.hook, startMs: 0, endMs: HOOK_CARD_MS } } : {}));
         graph += `;\n${videoLabel}${captionFilter(ass, FONTS_DIR)}[vcap]`;
         videoLabel = "[vcap]";
         cleanup.push(ass);
       }
+      if (effects.endCard) {
+        const ended = endCardGraph(videoLabel, effects.endCard, { width: preset.width, height: preset.height }, preset.fps);
+        graph += `;\n${ended.lines.join(";\n")}`;
+        videoLabel = ended.label;
+      }
       const x264Preset = typeof job.params.x264Preset === "string" && /^[a-z]+$/.test(job.params.x264Preset) ? job.params.x264Preset : "veryfast";
-      args = ["-map", videoLabel, "-map", "[aout]", ...videoEncodeArgs(preset, ctx.threads, x264Preset), "-t", sec(keptMs), temp];
+      args = ["-map", videoLabel, "-map", "[aout]", ...videoEncodeArgs(preset, ctx.threads, x264Preset), "-t", sec(programMs), temp];
     } else {
       args = ["-map", "[aout]", ...audioEncodeArgs(preset), temp];
     }
@@ -267,7 +299,7 @@ export function renderHandler(deps: RenderDeps) {
     await mkdir(path.dirname(script), { recursive: true });
     await writeFile(script, graph);
     try {
-      await ffmpeg(ctx, { ffmpegPath: deps.config.ffmpegPath, threads: ctx.threads, expectedSec: keptMs / 1000, onProgress: (fraction) => ctx.progress(0.1 + 0.88 * fraction, "encode") }, [...inputArgs(inputs), "-filter_complex_script", script, ...args]);
+      await ffmpeg(ctx, { ffmpegPath: deps.config.ffmpegPath, threads: ctx.threads, expectedSec: programMs / 1000, onProgress: (fraction) => ctx.progress(0.1 + 0.88 * fraction, "encode") }, [...inputArgs(inputs), "-filter_complex_script", script, ...args]);
     } catch (error) {
       await rm(temp, { force: true });
       throw error;
@@ -286,9 +318,9 @@ export function renderHandler(deps: RenderDeps) {
       await writeFile(path.join(outDir, `export-${preset.id}${clipTag}.srt`), sidecars.srt);
       await writeFile(path.join(outDir, `export-${preset.id}${clipTag}.vtt`), sidecars.vtt);
     }
-    await addExport(dir, { id: job.id, preset: preset.id, file: path.join("exports", job.id, base), bytes: info.size, durationMs: Math.round(keptMs), createdAtMs: Date.now(), loudnessLufs: loudnessOn ? target.lufs : null, edlRev: edl.rev });
+    await addExport(dir, { id: job.id, preset: preset.id, file: path.join("exports", job.id, base), bytes: info.size, durationMs: Math.round(programMs), createdAtMs: Date.now(), loudnessLufs: loudnessOn ? target.lufs : null, edlRev: edl.rev });
     if (deps.config.post.retention === "keep-exports") await deps.store.dropIntermediates(job.sid, "proxies").catch(() => undefined);
-    return { file: path.join("exports", job.id, base), bytes: info.size, keptMs, wallMs: Date.now() - startedAt, measured };
+    return { file: path.join("exports", job.id, base), bytes: info.size, keptMs: programMs, wallMs: Date.now() - startedAt, measured };
   };
 }
 

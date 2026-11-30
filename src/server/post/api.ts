@@ -12,6 +12,7 @@ import { microphoneLevels } from "./mic-levels.js";
 import { parseScenes, readScenes, saveScenes } from "./scenes-store.js";
 import { suggestScenePlan } from "./scene-suggest.js";
 import { llmTransport } from "./llm.js";
+import { parseEffects } from "../../shared/effects.js";
 import { captionStyleById } from "../../shared/captions.js";
 import { ensureRnnoiseModel } from "./audio-clean.js";
 import { handlePublishRoutes } from "./api-publish.js";
@@ -139,6 +140,11 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
         if (params.captions !== undefined && params.captions !== false) {
           const style = typeof params.captions === "object" && params.captions !== null ? (params.captions as Record<string, unknown>).style : "clean";
           if (typeof style !== "string" || !captionStyleById(style)) throw new HttpError(400, "invalid_field", { field: "captions" });
+        }
+        try {
+          parseEffects(params.effects);
+        } catch {
+          throw new HttpError(400, "invalid_field", { field: "effects" });
         }
         if (params.clean !== undefined && params.clean !== null) {
           const c = params.clean as Record<string, unknown>;

@@ -4,6 +4,7 @@
 
 import { captionPlacements, captionStyleById, layoutCaptions, type CaptionLine, type CaptionPlacement, type CaptionStyle } from "../../shared/captions.js";
 import type { Range } from "../../shared/edl.js";
+import { HOOK_CARD_MS } from "../../shared/effects.js";
 import { wordsOnSegments } from "../../shared/segments.js";
 import type { Canvas } from "../../shared/safe-area.js";
 import type { TranscriptWord } from "../../shared/transcript.js";
@@ -11,8 +12,6 @@ import { h, setChildren } from "../lib/dom.js";
 
 /** The canvas of a short: what the vertical presets render. */
 export const SHORT_CANVAS: Canvas = { width: 1080, height: 1920 };
-/** How long the hook card stays over the start of the short. */
-export const HOOK_CARD_MS = 2000;
 
 /** What the preview of one short shows over the picture. */
 export interface ClipOverlayModel {

@@ -6,6 +6,7 @@ const STYLE_LABEL: Record<string, MessageKey> = {
   clean: "pj.cap.clean",
   "bold-box": "pj.cap.boldBox",
   "karaoke-pop": "pj.cap.karaokePop",
+  pop: "pj.cap.pop",
   minimal: "pj.cap.minimal",
 };
 

@@ -1,5 +1,6 @@
 import { adjustClip, clipLengthMs, clipSegments, REASON_TEXT, segmentText, wordStep, type ClipProject, type ClipSuggestion } from "../../shared/clips.js";
 import type { Range } from "../../shared/edl.js";
+import type { JoinTransition } from "../../shared/effects.js";
 import { trimTo } from "../../shared/lexicon.js";
 import { presetById } from "../../shared/presets.js";
 import type { JobRecord } from "../../shared/project.js";
@@ -22,6 +23,16 @@ const ACTIVE = new Set(["queued", "running"]);
 const CLIP_PRESET = "vertical-1080p30";
 const AUDIO_CLIP_PRESET = "audio-mp3";
 const DEFAULT_CAPTIONS = "clean";
+
+/** What the effects controls of an approved short say; the defaults change nothing but the hook card over the first two seconds. */
+interface EffectsChoice {
+  hook: boolean;
+  transitions: JoinTransition;
+  pushIn: boolean;
+  progressBar: boolean;
+  endCard: boolean;
+}
+const DEFAULT_EFFECTS: EffectsChoice = { hook: true, transitions: "cut", pushIn: false, progressBar: false, endCard: false };
 /** The longest excerpt on a card, in characters: one moment, or one excerpt of a compilation. */
 const EXCERPT_CHARS = 360;
 const SEGMENT_EXCERPT_CHARS = 220;
@@ -111,6 +122,8 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
   let disposed = false;
   /** The captions style chosen for each approved short; it is a choice of the next render, not part of the short. */
   const captionChoice = new Map<string, string>();
+  /** The effects chosen for each approved short, likewise a choice of the next render. */
+  const effectsChoice = new Map<string, EffectsChoice>();
 
   const suggestButton = h("button", { type: "button", class: "btn btn-primary", "data-testid": "pj-cl-suggest", onclick: () => suggest(false) }, t("pj.cl.suggest"));
   // the one place the paid model is reached from: it names its price before the click, and a click is one request
@@ -246,6 +259,19 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
   };
 
   // ---- rendering an approved short ----------------------------------------------------------------------------------------
+  const effectsOf = (clip: ClipProject): EffectsChoice => effectsChoice.get(clip.id) ?? DEFAULT_EFFECTS;
+  const setEffect = (clip: ClipProject, patch: Partial<EffectsChoice>): void => void effectsChoice.set(clip.id, { ...effectsOf(clip), ...patch });
+  /** The `effects` of the render request: what the controls of the short say, with its hook (or title) and the end card's lines. */
+  const effectsParam = (clip: ClipProject): Record<string, unknown> => {
+    const choice = effectsOf(clip);
+    return {
+      hook: choice.hook ? trimTo(clip.hook ?? clip.name, 110) : false,
+      transitions: choice.transitions,
+      pushIn: choice.pushIn,
+      progressBar: choice.progressBar,
+      endCard: choice.endCard ? { title: trimTo(clip.name, 100), line: t("pj.cl.fx.endLine") } : false,
+    };
+  };
   const captionStyleOf = (clip: ClipProject): string => captionChoice.get(clip.id) ?? (state?.project.transcript.status === "done" ? DEFAULT_CAPTIONS : "off");
 
   /** A compilation plays its excerpts in its own order: the render takes the list; one stretch is a range. */
@@ -253,7 +279,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
 
   function startRender(clip: ClipProject, captionStyle: string): void {
     const video = presetById(clip.preset)?.kind === "video";
-    void hooks.run(() => api.startJob("render", { preset: clip.preset, ...(video ? { captions: captionStyle === "off" ? false : { style: captionStyle } } : {}), ...renderRange(clip), clip: clip.id }));
+    void hooks.run(() => api.startJob("render", { preset: clip.preset, ...(video ? { captions: captionStyle === "off" ? false : { style: captionStyle }, effects: effectsParam(clip) } : {}), ...renderRange(clip), clip: clip.id }));
   }
 
   function jobNote(job: JobRecord): string {
@@ -595,6 +621,32 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     captions.disabled = !video || !transcriptReady;
     captions.addEventListener("change", () => captionChoice.set(clip.id, captions.value));
 
+    // effects of the render: a fold with a few choices, each with its default; they only apply to a video
+    const check = (testId: string, label: MessageKey, key: "hook" | "pushIn" | "progressBar" | "endCard"): HTMLElement => {
+      const box = h("input", { type: "checkbox", "data-testid": testId, disabled: !video });
+      box.checked = effectsOf(clip)[key];
+      box.addEventListener("change", () => setEffect(clip, { [key]: box.checked }));
+      return h("label", { class: "row" }, box, h("span", {}, t(label)));
+    };
+    const joins = h(
+      "select",
+      { "data-testid": "pj-cl-fx-transitions", disabled: !video || !several, title: several ? undefined : t("pj.cl.fx.joinsOne") },
+      ...(["cut", "crossfade", "slide"] as const).map((kind) => h("option", { value: kind }, t(`pj.cl.fx.join.${kind}`))),
+    );
+    joins.value = effectsOf(clip).transitions;
+    joins.addEventListener("change", () => setEffect(clip, { transitions: joins.value as JoinTransition }));
+    const effects = h(
+      "details",
+      { class: "clip-effects", "data-testid": "pj-cl-fx" },
+      h("summary", {}, t("pj.cl.fx.title")),
+      h("p", { class: "hint" }, t("pj.cl.fx.hint")),
+      check("pj-cl-fx-hook", "pj.cl.fx.hook", "hook"),
+      h("div", { class: "field" }, h("span", {}, t("pj.cl.fx.joins")), joins),
+      check("pj-cl-fx-pushin", "pj.cl.fx.pushIn", "pushIn"),
+      check("pj-cl-fx-progress", "pj.cl.fx.progress", "progressBar"),
+      check("pj-cl-fx-endcard", "pj.cl.fx.endCard", "endCard"),
+    );
+
     const length = several ? t("pj.cl.compilation", { count: clip.segments?.length ?? 0, length: formatClock(clipLengthMs(clip)) }) : t("pj.cl.range", { start: formatClock(clip.s), end: formatClock(clip.e), length: formatClock(clip.e - clip.s) });
     return [
       h("div", { class: "row" }, h("strong", {}, clip.name), h("span", { class: "hint" }, length)),
@@ -629,6 +681,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
           t("pj.cl.delete"),
         ),
       ),
+      effects,
     ];
   }
 
