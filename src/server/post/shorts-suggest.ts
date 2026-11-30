@@ -30,17 +30,21 @@ export class ShortsRuns {
   }
 
   async latest(sid: string): Promise<ShortsRun | null> {
-    let run: ShortsRun;
-    try {
-      run = JSON.parse(await readFile(this.file(sid), "utf8")) as ShortsRun;
-    } catch {
-      return null;
-    }
-    if (run.status === "running" && !this.active.has(sid)) {
-      run = { ...run, status: "failed", stage: null, endedAtMs: Date.now(), error: "interrupted", detail: null };
-      await writeJson(this.file(sid), run);
-    }
-    return run;
+    const read = async (): Promise<ShortsRun | null> => {
+      try {
+        return JSON.parse(await readFile(this.file(sid), "utf8")) as ShortsRun;
+      } catch {
+        return null;
+      }
+    };
+    const run = await read();
+    if (run?.status !== "running" || this.active.has(sid)) return run;
+    // not active now, yet the file says running: the run may have ended between the read and the check, so read once more before blaming a restart
+    const again = await read();
+    if (again?.status !== "running") return again;
+    const lost: ShortsRun = { ...again, status: "failed", stage: null, endedAtMs: Date.now(), error: "interrupted", detail: null };
+    await writeJson(this.file(sid), lost);
+    return lost;
   }
 
   /** Starts a run, or returns the one that is active. Throws 404 for an unknown project; everything else is the run's own outcome. */
@@ -51,10 +55,14 @@ export class ShortsRuns {
       if (current) return current;
     }
     const run: ShortsRun = { id: randomBytes(8).toString("hex"), status: "running", stage: "transcript", params, startedAtMs: Date.now(), endedAtMs: null, error: null, detail: null, result: null };
-    await writeJson(this.file(sid), run);
-    console.info(`shorts run ${run.id} of ${sid} started (model requested: ${params.llm})`);
-    const work = this.execute(sid, run).finally(() => this.active.delete(sid));
+    // the run is marked active before anything is written, so a look at the project in between never takes it for lost
+    const stored = writeJson(this.file(sid), run);
+    const work = stored.then(() => {
+      console.info(`shorts run ${run.id} of ${sid} started (model requested: ${params.llm})`);
+      return this.execute(sid, run);
+    }).catch(() => undefined).finally(() => this.active.delete(sid));
     this.active.set(sid, work);
+    await stored;
     return run;
   }
 
