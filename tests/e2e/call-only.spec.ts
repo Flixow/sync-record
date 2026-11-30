@@ -8,6 +8,7 @@ import {
   expectVideoFlowing,
   expectConversationCard,
   joinCall,
+  openPanel,
   keepMicCaptures,
   launchE2EBrowser,
   liveMicCaptures,
@@ -70,12 +71,13 @@ test("a guest who cannot record joins the conversation only: visible as call onl
   await expect(bartek.getByTestId("call-grid").locator('[data-testid^="call-tile-camera-"]')).toHaveCount(2);
   await expect(bartek.getByTestId(`call-tile-camera-${pidOf(1, "Hanna")}`)).toHaveAttribute("data-video", "true");
   await expect(host.getByTestId(`call-tile-camera-${bartekId}`)).toHaveAttribute("data-video", "true");
-  await expect(bartek.getByTestId("call-mute")).toContainText("Mute"); // joined unmuted: there is no recording to protect, so no headphones question
+  await expect(bartek.getByTestId("call-mute")).toHaveAttribute("aria-label", "Mute"); // joined unmuted: there is no recording to protect, so no headphones question
   await expect(bartek.getByTestId("take-card")).toBeHidden();
   // the call mic of a device that is not recorded is the processed capture
   expect((await liveMicCaptures(bartek)).map((capture) => capture.echoCancellation)).toEqual([true]);
 
   // ---- the host sees him as call only; they hear and see each other ----
+  await openPanel(host, "people");
   const row = host.getByTestId(`roster-${bartekId}`);
   await expect(row).toBeVisible();
   await expect(row).toHaveAttribute("data-readiness", "callOnly");

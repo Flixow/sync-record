@@ -12,6 +12,7 @@ import {
   expectVideoFlowing,
   joinCall,
   launchE2EBrowser,
+  openPanel,
   noteTakeStart,
   participantByName,
   pidOf,
@@ -181,6 +182,7 @@ async function runResilience(hostSeat: HostSeat, proxy: CuttableProxy): Promise<
   await bartek.waitForTimeout(3000);
 
   // ---- Bartek presses Stop for himself: his recording ends, the take and the conversation go on ----
+  await openPanel(bartek, "recording");
   await bartek.getByTestId("stop-recording").click();
   await expect(bartek.getByTestId("rec-badge")).toBeHidden({ timeout: 30_000 });
   await expect(bartek.getByTestId("call-leave")).toBeVisible();

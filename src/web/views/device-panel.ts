@@ -2,19 +2,7 @@ import { h, setChildren } from "../lib/dom.js";
 import type { DeviceSource } from "../lib/prejoin.js";
 import { t } from "../i18n/index.js";
 import { banner } from "./layout.js";
-
-function selectOptions(select: HTMLSelectElement, devices: MediaDeviceInfo[], selected: string, fallback: string): void {
-  const signature = JSON.stringify([devices.map((d) => [d.deviceId, d.label]), selected]);
-  if (select.dataset.signature === signature) return;
-  select.dataset.signature = signature;
-  select.replaceChildren(
-    ...devices.map((device, index) => {
-      const option = h("option", { value: device.deviceId }, device.label || `${fallback} ${index + 1}`);
-      option.selected = device.deviceId === selected;
-      return option;
-    }),
-  );
-}
+import { selectOptions } from "./select-options.js";
 
 /**
  * Camera picture, microphone and camera choice, the level meter and the optional headphones toggle: the device check of the pre-join

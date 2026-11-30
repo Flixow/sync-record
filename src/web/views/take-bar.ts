@@ -5,17 +5,18 @@ import { readinessDot, takeBarModel } from "../lib/take-bar-view-model.js";
 import { ownProgress } from "../lib/upload-view-model.js";
 import { t } from "../i18n/index.js";
 import { confirmEndSession } from "./end-session.js";
-import { card } from "./layout.js";
+import { icon } from "./icons.js";
 
 /** Where the focus goes for each step of the setup that can still be missing, first one that exists on the page. */
 const SETUP_CONTROLS: Record<SetupStep, readonly string[]> = {
   mic: ["allow-media", "mic-select"],
 };
 
-/** Takes the participant to the first thing that is still missing in "Prepare your recording" (it sits further down the page). */
-function focusFirstMissing(steps: readonly SetupStep[]): void {
+/** Takes the participant to the first thing that is still missing in "Prepare your recording" (a panel beside the conversation). */
+function focusFirstMissing(steps: readonly SetupStep[], openSetup: () => void): void {
   const first = steps[0];
   if (!first) return;
+  openSetup();
   for (const testId of SETUP_CONTROLS[first]) {
     const control = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
     if (!control) continue;
@@ -25,36 +26,55 @@ function focusFirstMissing(steps: readonly SetupStep[]): void {
   }
 }
 
+/** What the take bar puts on the stage, one element per place it has there. */
+export interface TakeBar {
+  /** False while the take bar has nothing to say to this person (a device that is not recorded and not the host, an ended session). */
+  readonly visible: boolean;
+  /** "Start take" and "Stop take" for the toolbar (the host's). */
+  startButton: HTMLButtonElement;
+  stopButton: HTMLButtonElement;
+  /** "End session" for the host's menu. */
+  endButton: HTMLButtonElement;
+  /** Top-left of the stage: which take runs and for how long, and what this person is doing in it. */
+  status: HTMLElement;
+  /** Over the stage: the host's hints before a take and the banner of somebody who is not recording in a running take. */
+  alerts: HTMLElement;
+  /** The recording panel: who is ready and the upload after a take. */
+  details: HTMLElement;
+  update: () => void;
+}
+
 /**
  * The take bar (ADR 0001, D5): the host's Start take / Stop take with who is ready, what a guest is told while waiting or
- * recording, the banner for somebody who is not recording during a take, and the upload progress after a take. Every element
- * is created once and re-attached, so a click or focus survives the once-a-second refresh of the timer.
+ * recording, the banner for somebody who is not recording during a take, and the upload progress after a take. It is no card of
+ * its own: each part sits where the stage wants it (see `TakeBar`). Every element is created once and re-attached, so a click or
+ * focus survives the once-a-second refresh of the timer. `openSetup` shows the setup panel (for "Finish preparing").
  */
-export function takeCard(room: Room): { el: HTMLElement; update: () => void } {
+export function takeBar(room: Room, openSetup: () => void): TakeBar {
   const button = (testId: string, classes: string, onclick: () => void): HTMLButtonElement =>
     h("button", { type: "button", class: classes, "data-testid": testId, onclick });
 
-  const startButton = button("start-take", "btn btn-primary btn-large", () => void room.startTake());
-  const stopButton = button("stop-take", "btn btn-danger btn-large", () => {
+  const startButton = button("start-take", "btn btn-primary tb-take", () => void room.startTake());
+  const stopButton = button("stop-take", "btn btn-danger tb-take", () => {
     if (confirm(t("take.stopConfirm"))) void room.stopTake();
   });
-  const endButton = button("end-session", "btn btn-ghost", () => confirmEndSession(room));
-  startButton.textContent = t("take.start");
-  stopButton.textContent = t("take.stop");
-  endButton.textContent = t("rec.end");
+  const endButton = button("end-session", "menu-item menu-danger", () => confirmEndSession(room));
+  startButton.append(icon("record"), h("span", {}, t("take.start")));
+  stopButton.append(icon("stop"), h("span", {}, t("take.stop")));
+  endButton.append(h("span", {}, t("rec.end")));
 
   // The live region carries state changes only ("Take 2 is running"); the timer next to it ticks silently, and it is the only timer.
   const statusLine = h("p", { class: "take-status", role: "status", "data-testid": "take-status" });
   const timer = h("span", { class: "timer take-timer", "data-testid": "take-timer" });
-  const hostRow = h("div", { class: "row" }, startButton, stopButton);
-  const hostHint = h("p", { class: "hint", "data-testid": "take-hint" });
-  const callOnlyHint = h("p", { class: "hint", "data-testid": "take-call-only" });
-  const endRow = h("div", { class: "row end-row" }, endButton);
-  const longWarning = h("div", { class: "banner banner-warn", role: "status", "data-testid": "take-long" });
   const ownLine = h("p", { class: "take-own", role: "status", "data-testid": "take-own" });
+  const status = h("div", { class: "take-chip" }, h("div", { class: "take-head" }, statusLine, timer), ownLine);
+  const hostHint = h("p", { class: "stage-chip", "data-testid": "take-hint" });
+  const callOnlyHint = h("p", { class: "stage-chip", "data-testid": "take-call-only" });
+  const longWarning = h("div", { class: "banner banner-warn", role: "status", "data-testid": "take-long" });
+  const takeNone = h("p", { class: "hint" }, t("take.none"));
 
   const bannerStart = button("take-banner-start", "btn btn-primary", () => void room.start());
-  const bannerFinish = button("take-banner-finish", "btn", () => focusFirstMissing(room.missingToStartKeys));
+  const bannerFinish = button("take-banner-finish", "btn", () => focusFirstMissing(room.missingToStartKeys, openSetup));
   bannerFinish.textContent = t("take.banner.finish");
   const bannerTitle = h("strong");
   const bannerMissing = h("p", { "data-testid": "take-banner-missing" });
@@ -66,15 +86,13 @@ export function takeCard(room: Room): { el: HTMLElement; update: () => void } {
     bannerMissing,
     h("div", { class: "row" }, bannerFinish, bannerStart),
   );
+  const alerts = h("div", { class: "stage-alerts" }, longWarning, hostHint, callOnlyHint, takeBanner);
 
   const readiness = h("ul", { class: "plain-list readiness", "aria-label": t("take.ready.group"), "data-testid": "take-readiness" });
   const uploadTitle = h("h3", { role: "status" });
   const uploadList = h("ul", { class: "plain-list", "data-testid": "take-uploads-list" });
   const uploads = h("section", { class: "stack", "aria-label": t("take.upload.group"), "data-testid": "take-uploads" }, uploadTitle, uploadList);
-
-  const body = h("div", { class: "stack" }, h("div", { class: "row take-head" }, statusLine, timer), longWarning, hostRow, hostHint, callOnlyHint, takeBanner, ownLine, readiness, uploads, endRow);
-  const el = card(t("take.title"), body);
-  el.dataset.testid = "take-card";
+  const details = h("div", { class: "stack", "data-testid": "take-card" }, takeNone, readiness, uploads);
 
   const readinessRows = new Map<string, { li: HTMLElement; name: HTMLElement; text: HTMLElement; dot: HTMLElement }>();
   const uploadRows = new Map<string, HTMLElement>();
@@ -99,6 +117,8 @@ export function takeCard(room: Room): { el: HTMLElement; update: () => void } {
     return li;
   }
 
+  let visible = false;
+
   function update(): void {
     const nowServerMs = room.serverNowMs();
     const model = takeBarModel({
@@ -113,18 +133,25 @@ export function takeCard(room: Room): { el: HTMLElement; update: () => void } {
       recording: room.recordingKinds.length > 0,
       missingToStart: room.takeNotice?.missing ?? room.missingToStart,
     });
-    el.hidden = !model.visible;
+    visible = model.visible;
+    status.hidden = !model.visible;
+    alerts.hidden = !model.visible;
+    details.hidden = !model.visible;
+    startButton.hidden = !model.visible;
+    stopButton.hidden = !model.visible;
+    endButton.hidden = !model.visible;
     if (!model.visible) return;
 
     const clock = model.elapsedMs === null ? "" : formatDuration(model.elapsedMs / 1000);
-    statusLine.textContent = model.running ? t("take.running", { number: model.runningNumber }) : model.takesDone > 0 ? t("take.done", { count: model.takesDone }) : room.isHost ? t("take.none") : "";
+    statusLine.textContent = model.running ? t("take.running", { number: model.runningNumber }) : model.takesDone > 0 ? t("take.done", { count: model.takesDone }) : "";
+    statusLine.hidden = statusLine.textContent === "";
     timer.textContent = clock;
     timer.hidden = clock === "";
+    takeNone.hidden = !(room.isHost && !model.running && model.takesDone === 0);
 
     startButton.hidden = !model.host || !model.host.canStart || model.running;
     stopButton.hidden = !model.host || !model.host.canStop;
-    hostRow.hidden = startButton.hidden && stopButton.hidden;
-    endRow.hidden = !model.host;
+    endButton.hidden = !model.host;
     hostHint.hidden = !model.host?.hint;
     if (model.host?.hint) hostHint.textContent = t(model.host.hint === "nobodyReady" ? "take.hint.nobodyReady" : "take.hint.someNotReady");
     const callOnly = model.host?.callOnly ?? [];
@@ -145,6 +172,7 @@ export function takeCard(room: Room): { el: HTMLElement; update: () => void } {
     ownLine.hidden = own.kind !== "recording" && own.kind !== "waitingForHost";
     if (own.kind === "recording") ownLine.textContent = t("take.recording");
     if (own.kind === "waitingForHost") ownLine.textContent = t("take.waitingForHost");
+    status.hidden = statusLine.hidden && timer.hidden && ownLine.hidden;
 
     // The host sees who is ready; everybody else only sees their own line.
     readiness.hidden = !room.isHost;
@@ -185,5 +213,16 @@ export function takeCard(room: Room): { el: HTMLElement; update: () => void } {
     }
   }
 
-  return { el, update };
+  return {
+    get visible() {
+      return visible;
+    },
+    startButton,
+    stopButton,
+    endButton,
+    status,
+    alerts,
+    details,
+    update,
+  };
 }

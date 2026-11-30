@@ -1,5 +1,5 @@
 import { type Browser, expect, test } from "@playwright/test";
-import { endSession, expectBackInConversation, expectCallTiles, expectConversationCard, expectRecording, expectRecordedTracks, joinCall, launchE2EBrowser, participantByName, prepareRecorder, removeE2EData, RoomHarness, stopTake } from "../support/room-e2e.js";
+import { endSession, expectBackInConversation, expectCallTiles, expectConversationCard, expectRecording, expectRecordedTracks, joinCall, launchE2EBrowser, openPanel, participantByName, prepareRecorder, removeE2EData, RoomHarness, stopTake } from "../support/room-e2e.js";
 
 // The guest's way in (D-8bdd65a592): link, name, one click, the browser's prompt, in the call. No consent boxes and no headphones question; the
 // pre-join screen shows the picture and the level of the devices before and during the lobby; and the host's first take starts by itself.
@@ -45,6 +45,7 @@ test("the pre-join screen shows the devices, then one click puts the guest in th
   await page.getByTestId("join-submit").click();
   await expect(page.getByTestId("session-id")).toBeVisible();
   await expect(page.getByTestId("call-leave")).toBeVisible({ timeout: 30_000 }); // in the call without another click
+  await openPanel(page, "setup");
   await expect(page.getByTestId("prepare-status")).toHaveAttribute("data-ready", "true");
   await expect(page.getByTestId("call-error")).toBeHidden();
 });
@@ -52,6 +53,7 @@ test("the pre-join screen shows the devices, then one click puts the guest in th
 test("a guest who asks to join sees and hears their devices while waiting, and is in the call when let in", async () => {
   const hostSeat = await rooms.createSession("Hanna");
   const { page: host } = hostSeat;
+  await openPanel(host, "people");
   await host.getByTestId("toggle-lobby").check();
   await expect(host.getByTestId("toggle-lobby")).toBeChecked();
 
@@ -71,6 +73,7 @@ test("a guest who asks to join sees and hears their devices while waiting, and i
   await host.getByTestId("admit-p2-bartek").click();
   await expect(page.getByTestId("call-leave")).toBeVisible({ timeout: 30_000 }); // the call opens by itself
   await expect(page.getByTestId("membership-title")).toBeHidden();
+  await openPanel(page, "setup");
   await expect(page.getByTestId("prepare-status")).toHaveAttribute("data-ready", "true");
 });
 
@@ -79,6 +82,7 @@ test("the first take starts when the second person joins, the guest records by i
   const { page: host, sessionId } = hostSeat;
   await prepareRecorder(host);
   await joinCall(host);
+  await openPanel(host, "people");
   await expect(host.getByTestId("toggle-auto-take")).not.toBeChecked(); // this run's collector starts sessions with it off (playwright.config.ts)
   await host.getByTestId("toggle-auto-take").check();
   await expect(host.getByTestId("toggle-auto-take")).toBeChecked();
@@ -113,6 +117,7 @@ test("with auto take off the second person's arrival starts nothing", async () =
   const hostSeat = await rooms.createSession("Hanna");
   const { page: host } = hostSeat;
   await prepareRecorder(host);
+  await openPanel(host, "people");
   await expect(host.getByTestId("toggle-auto-take")).not.toBeChecked();
   const { page: bartek } = await rooms.joinAsGuest(hostSeat.invite, "Bartek");
   await expectConversationCard(bartek);

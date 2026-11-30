@@ -14,6 +14,7 @@ import {
   launchQuietBrowser,
   maxVolumeDb,
   participantByName,
+  openSoundMenu,
   prepareRecorder,
   removeE2EData,
   startTake,
@@ -95,6 +96,7 @@ test("a quiet microphone is lifted for the others by its owner, a voice is loude
   await expectHearing(host, "the host hears Cichy");
 
   // ---- the controls are there, and the microphone one works in this browser ----
+  await openSoundMenu(quiet);
   const micGain = quiet.getByTestId("call-mic-gain");
   await expect(micGain).toBeEnabled();
   await expect(quiet.getByTestId("call-mic-gain-unavailable")).toBeHidden();
@@ -106,6 +108,7 @@ test("a quiet microphone is lifted for the others by its owner, a voice is loude
   expect(before).toBeGreaterThan(-47);
 
   // ---- the host makes Cichy louder on the host's side only (+9.5 dB at most) ----
+  await openSoundMenu(host);
   const voice = host.locator('[data-testid^="call-volume-p"]');
   await expect(voice).toHaveCount(1);
   await voice.fill("300");

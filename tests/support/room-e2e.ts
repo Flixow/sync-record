@@ -12,7 +12,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
-import { chromium, expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { chromium, expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import type { Manifest, ManifestParticipant, ManifestTrack } from "../../src/shared/protocol.js";
 import { E2E_DATA_DIR } from "../../playwright.config.js";
 
@@ -193,6 +193,7 @@ function baseURL(): string {
  * headphones toggle ticked (then the call may share the recorder's raw microphone): the setup says this device is ready to record.
  */
 export async function prepareRecorder(page: Page, headphones = false): Promise<void> {
+  await openPanel(page, "setup");
   const allow = page.getByTestId("allow-media");
   const mic = page.getByTestId("mic-select");
   await expect(allow.or(mic)).toBeVisible();
@@ -209,6 +210,38 @@ export async function prepareRecorder(page: Page, headphones = false): Promise<v
 export async function shareScreen(page: Page): Promise<void> {
   await page.getByTestId("share-screen").click();
   await expect(page.getByTestId("stop-sharing")).toBeEnabled();
+}
+
+export type Panel = "people" | "recording" | "setup";
+
+/**
+ * Opens a panel of the stage's drawer (people, recording, setup): a click on its toolbar button, unless it is open already.
+ * Returns the panel, whose content is only visible while it is open.
+ */
+export async function openPanel(page: Page, panel: Panel): Promise<Locator> {
+  const body = page.getByTestId(`drawer-${panel}`);
+  const button = page.getByTestId(`panel-${panel}`);
+  // The button shows and the setup panel opens by itself in the same update: wait for the button, then look.
+  await expect(button).toBeVisible();
+  if (!(await body.isVisible())) await button.click();
+  await expect(body).toBeVisible();
+  return body;
+}
+
+/** Opens the "more" menu of the toolbar (the host's "End session" is in it) and returns it. */
+export async function openMoreMenu(page: Page): Promise<Locator> {
+  const menu = page.getByTestId("more-menu");
+  if (!(await menu.isVisible())) await page.getByTestId("call-more").click();
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
+/** Opens the sound popover of the toolbar (microphone gain, listening volumes) and returns it. */
+export async function openSoundMenu(page: Page): Promise<Locator> {
+  const panel = page.getByTestId("call-audio");
+  if (!(await panel.isVisible())) await page.getByTestId("call-audio-menu").click();
+  await expect(panel).toBeVisible();
+  return panel;
 }
 
 export const cameraTiles = (page: Page) => page.locator('[data-testid^="call-tile-camera-"]');
@@ -267,6 +300,7 @@ export async function startTakeTimed(host: Page, recording: readonly Page[], lab
 
 /** Every recording on this device has been uploaded completely (the rows of "Recordings on this device"). */
 export async function expectUploadsComplete(page: Page): Promise<void> {
+  await openPanel(page, "recording");
   const rows = page.locator('[data-testid^="local-"][data-complete]');
   await expect(rows.first()).toBeVisible();
   await expect(page.locator('[data-testid^="local-"][data-complete="false"]')).toHaveCount(0, { timeout: 90_000 });
@@ -277,6 +311,7 @@ export async function expectUploadsComplete(page: Page): Promise<void> {
  * still recording when the session ends; then the session ends (see `endSession`). The page must accept dialogs (the confirmations).
  */
 export async function stopTakeAndEndSession(host: Page, others: readonly Page[], how: "take" | "ownRecording" = "take"): Promise<void> {
+  if (how === "ownRecording") await openPanel(host, "recording");
   await host.getByTestId(how === "take" ? "stop-take" : "stop-recording").click();
   await endSession(host, others);
 }
@@ -287,6 +322,7 @@ export async function stopTakeAndEndSession(host: Page, others: readonly Page[],
  */
 export async function endSession(host: Page, others: readonly Page[]): Promise<void> {
   await expectUploadsComplete(host);
+  await openMoreMenu(host);
   await host.getByTestId("end-session").click();
   await expect(host.getByTestId("finished-done")).toBeVisible({ timeout: 60_000 });
   for (const page of others) {
@@ -452,7 +488,7 @@ export async function expectRecording(pages: readonly Page[]): Promise<void> {
 export async function expectBackInConversation(pages: readonly Page[], members: number): Promise<void> {
   for (const page of pages) {
     await expect(page.getByTestId("rec-badge")).toBeHidden({ timeout: 30_000 });
-    await expect(page.getByTestId("prepare-card")).toBeVisible();
+    await expect(page.getByTestId("panel-setup")).toBeVisible();
     await expect(page.getByTestId("finished-done")).toHaveCount(0);
     await expect(page.getByTestId("session-ended")).toHaveCount(0);
     await expect(page.getByTestId("call-leave")).toBeVisible();

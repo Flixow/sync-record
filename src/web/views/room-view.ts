@@ -1,6 +1,7 @@
 import { MAX_PARTICIPANTS } from "../../shared/protocol.js";
 import type { TrackKind } from "../../shared/protocol.js";
 import { clientNowMs } from "../lib/clock.js";
+import { CallPrefs } from "../lib/call-prefs.js";
 import { h, setChildren } from "../lib/dom.js";
 import type { LocalRecording } from "../lib/opfs.js";
 import type { Room } from "../lib/room.js";
@@ -11,13 +12,16 @@ import { formatBytes, formatDuration, minutesLeft, plannedBytes, PLANNED_HOURS, 
 import { uploadModeLine } from "../lib/upload-view-model.js";
 import { getLang, t } from "../i18n/index.js";
 import { inviteExpiresAtMs, formatInviteExpiry } from "../lib/invite-expiry.js";
-import { callCard } from "./call-view.js";
+import { callControls } from "./call-toolbar.js";
+import { callStage } from "./call-stage.js";
+import { drawer, type PanelId } from "./drawer.js";
 import { devicePanel } from "./device-panel.js";
+import { icon, type IconName } from "./icons.js";
 import { banner, card, header } from "./layout.js";
 import { lobbyBanner } from "./lobby-banner.js";
 import { callOnlyNotice, membershipCard } from "./membership-view.js";
 import { peoplePanel } from "./people-panel.js";
-import { takeCard } from "./take-bar.js";
+import { takeBar } from "./take-bar.js";
 
 /** "Screen", and "Screen #2" for the second share of this take. */
 function trackName(recording: LocalRecording, recorders: readonly RecorderLike[]): string {
@@ -31,7 +35,8 @@ const KIND_ORDER: TrackKind[] = ["audio", "camera", "screen"];
 
 /**
  * Builds the room page and returns it with an `update` that mirrors `room`
- * state into the DOM. Controls (inputs, selects, buttons) are created once and
+ * state into the DOM. Somebody who is in the room sees the stage: the conversation, an icon toolbar and a side drawer (people,
+ * recording, setup); everything else (the lobby, a removed or ended participant, the results) is a page of cards. Controls (inputs, selects, buttons) are created once and
  * re-attached on every update, so focus, open dropdowns and clicks survive the
  * frequent progress updates.
  */
@@ -46,18 +51,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     if (confirm(t("rec.stopConfirm"))) void room.stopMine("stopped");
   });
   const beepButton = button("host-beep", "btn", () => void room.hostBeep());
-  // Share screen / Stop sharing while the take runs; the focus follows the control that can be pressed next.
-  const shareButton = button("share-screen", "btn", () =>
-    void room.shareScreen().then(() => {
-      if (room.screenControls.stop) stopShareButton.focus();
-    }),
-  );
-  const stopShareButton = button("stop-sharing", "btn", () =>
-    void room.stopSharing().then(() => {
-      if (room.screenControls.share) shareButton.focus();
-    }),
-  );
-  const shareNote = h("span", { class: "hint", role: "status", "data-testid": "screen-share-state" });
   const highlightButton = button("mark-highlight", "btn", () => void room.markHighlight());
   const highlightNote = h("p", { class: "hint", role: "status", "data-testid": "highlight-note" });
   const forceButton = button("force-end", "btn btn-small btn-ghost", () => {
@@ -104,29 +97,30 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const inviteCard = card(t("room.invite.title"), inviteBody);
   const people = peoplePanel(room);
   const lobbyAlert = lobbyBanner(room);
-  const take = takeCard(room);
+  const prefs = new CallPrefs(room.sid);
+  const panel = drawer();
+  const take = takeBar(room, () => panel.show("setup"));
   const membership = membershipCard(room);
   const callOnlyBanner = callOnlyNotice();
   const callOffBanner = h("div", { class: "banner banner-warn", role: "status", "data-testid": "call-off-notice" });
   const callOffTitle = h("strong", {});
   const callOffBody = h("p", {});
   callOffBanner.append(callOffTitle, callOffBody);
-  const call = callCard(room);
-  // On a narrow screen the two columns become one list; each part names its place in it (see `.room-grid` in styles.css), so the
-  // conversation, the take bar and the moderation come before the recording setup.
+  const stage = callStage(room, prefs);
+  const controls = callControls(room, prefs, [take.endButton]);
+  // A choice of layout or a pin shows at once, without waiting for the next change of the room.
+  const unsubscribePrefs = prefs.subscribe(() => {
+    stage.update();
+    controls.update();
+  });
+  // On a narrow screen the page of cards becomes one list; each part names its place in it (see `.room-grid` in styles.css).
   const slots: [HTMLElement, string][] = [
-    [callOnlyBanner, "notice"],
-    [callOffBanner, "notice"],
     [membership.el, "membership"],
-    [call.el, "call"],
-    [take.el, "take"],
-    [people.el, "people"],
-    [recordingCard, "recording"],
-    [inviteCard, "invite"],
-    [setupCard, "prepare"],
     [finishedCard, "after"],
     [resultsCard, "after"],
     [localCard, "local"],
+    [inviteCard, "invite"],
+    [people.el, "people"],
   ];
   for (const [element, slot] of slots) element.dataset.slot = slot;
 
@@ -136,23 +130,12 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   highlightButton.textContent = t("rec.highlight");
   highlightButton.title = t("rec.highlightHint");
   beepButton.title = t("rec.beepHint");
-  shareButton.textContent = t("rec.screen.share");
-  stopShareButton.textContent = t("rec.screen.stop");
   forceButton.textContent = t("res.force");
   refreshButton.textContent = t("res.refresh");
   copyButton.textContent = t("room.invite.copy");
   retryLockButton.textContent = t("room.lock.retry");
 
   // ---- static layout --------------------------------------------------------
-  // The share controls belong to the conversation card; without a conversation on the server they sit in the recording card.
-  const recordingShareSlot = h("div", { class: "stack" });
-  const shareHint = h("p", { class: "hint" }, t("rec.screen.hint"));
-  const shareRow = h(
-    "div",
-    { class: "stack", "data-testid": "screen-share" },
-    h("div", { class: "row", role: "group", "aria-label": t("share.group") }, shareButton, stopShareButton, shareNote),
-    shareHint,
-  );
   const micText = h("strong");
   const micAction = h("span");
   const micDismiss = h("button", { type: "button", class: "banner-close", "aria-label": t("common.dismiss"), "data-testid": "mic-warning-dismiss", onclick: () => room.dismissMicWarning() }, "×");
@@ -171,18 +154,13 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const echoNote = h("div", { class: "banner banner-info", role: "status", "data-testid": "echo-note" }, h("strong", {}, t("echo.note.title")), h("p", {}, t("echo.note.body")), echoDismiss);
   const uploadLine = h("p", { class: "status-line", role: "status", "data-testid": "upload-mode" });
   const notes = h("div", { class: "stack notes" }, micWarningEl, echoNote, uploadLine);
-  notes.dataset.slot = "notes";
 
   setChildren(
     recordingBody,
-    h("div", { class: "rec-head" }, h("span", { class: "rec-badge", "data-testid": "rec-badge" }, h("span", { class: "dot-live" }), t("rec.live"))),
-    clapSlot,
-    liveStorageSlot,
     trackList,
     h("p", { class: "hint" }, t("rec.keepOpen")),
     h("div", { class: "row" }, highlightButton, beepButton, stopButton),
     highlightNote,
-    recordingShareSlot,
   );
   const inviteHint = h("p", { class: "hint" });
   setChildren(
@@ -193,6 +171,55 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     copyButton,
     copiedNote,
   );
+
+  // ---- the stage -------------------------------------------------------------
+  // The conversation fills the page; the toolbar is under it and the drawer beside it. The recording state is a chip at the top,
+  // not a card: the REC badge says that this device records, the take chip says which take runs and for how long.
+  const recBadge = h("span", { class: "rec-badge stage-rec", "data-testid": "rec-badge" }, h("span", { class: "dot-live" }), t("rec.live"));
+  recBadge.hidden = true;
+  const stageTop = h("div", { class: "stage-top" }, h("div", { class: "stage-chips" }, recBadge, take.status), stage.status);
+  const stageView = h("div", { class: "stage-view" }, callOffBanner, stage.el);
+  // Everything that asks for attention floats above the toolbar and takes no room from the pictures: the host's lobby alert, the
+  // take banner, errors of the conversation, the clap prompt, microphone and storage warnings.
+  const toasts = h("div", { class: "stage-toasts" }, lobbyAlert.el, callOnlyBanner, take.alerts, stage.messages, clapSlot, liveStorageSlot, notes);
+  const stageMain = h("div", { class: "stage-main" }, stageTop, stageView, toasts);
+
+  const PANELS: [PanelId, IconName, "panel.people" | "panel.recording" | "panel.setup"][] = [
+    ["people", "people", "panel.people"],
+    ["recording", "record", "panel.recording"],
+    ["setup", "setup", "panel.setup"],
+  ];
+  const panelButtons = new Map<PanelId, { button: HTMLButtonElement; badge: HTMLElement }>();
+  for (const [id, iconName, label] of PANELS) {
+    const badge = h("span", { class: "tb-badge" });
+    badge.hidden = true;
+    const button = h("button", { type: "button", class: "tb-btn", "data-testid": `panel-${id}`, "aria-label": t(label), title: t(label), "aria-expanded": "false", onclick: () => panel.toggle(id) }, icon(iconName), badge);
+    panelButtons.set(id, { button, badge });
+  }
+  const toolbar = h(
+    "div",
+    { class: "toolbar", role: "toolbar", "aria-label": t("call.toolbar"), "data-testid": "toolbar" },
+    h("div", { class: "tb-group tb-left" }, take.startButton, take.stopButton),
+    controls.el,
+    h("div", { class: "tb-group tb-right", role: "group", "aria-label": t("panel.group") }, ...[...panelButtons.values()].map((item) => item.button)),
+  );
+  const stageEl = h("section", { class: "stage", "data-testid": "stage", "aria-label": t("call.title") }, stageMain, panel.el, toolbar);
+  stageEl.hidden = true;
+  const available: Record<PanelId, boolean> = { people: false, recording: false, setup: false };
+  function syncPanelButtons(): void {
+    for (const [id, item] of panelButtons) {
+      item.button.hidden = !available[id];
+      item.button.setAttribute("aria-pressed", String(panel.open === id));
+      item.button.setAttribute("aria-expanded", String(panel.open === id));
+    }
+  }
+  panel.onChange(syncPanelButtons);
+  const sideCol = h("div", { class: "side-col" });
+  /** Puts `children` into `parent` in order; one that is there already is not touched, so focus and scroll survive updates. */
+  function place(parent: HTMLElement, children: readonly HTMLElement[]): void {
+    for (const child of children) if (child.parentElement !== parent) parent.append(child);
+  }
+  let setupOffered = false;
 
   // ---- update helpers -------------------------------------------------------
   /** The one device panel sits in the lobby card while the person waits, and in the setup card once they have a seat. */
@@ -374,19 +401,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     copyButton.onclick = () => void navigator.clipboard.writeText(inviteInput.value).then(() => (copiedNote.textContent = t("room.invite.copied")));
   }
 
-  function updateShare(): void {
-    const slot = room.call !== null ? call.shareSlot : recordingShareSlot;
-    if (shareRow.parentElement !== slot) slot.append(shareRow);
-    shareRow.hidden = !room.canShareScreen; // a phone has no screen to share: no button that cannot work
-    const controls = room.screenControls;
-    shareButton.disabled = !controls.share;
-    stopShareButton.disabled = !controls.stop;
-    // A device that is not recorded shares to the conversation only: no word about recording.
-    const callOnly = room.mode === "callOnly";
-    shareHint.hidden = callOnly;
-    shareNote.textContent = t(controls.stop ? (callOnly ? "share.on.callOnly" : "share.on") : controls.share ? (callOnly ? "share.off.callOnly" : "share.off") : "share.needJoin");
-  }
-
   function updateNotes(): void {
     const warning = room.micWarning;
     micWarningEl.hidden = warning === null;
@@ -429,7 +443,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     const inRoom = conversation || screen === "callOnly";
     membership.el.hidden = !outside;
     callOnlyBanner.hidden = screen !== "callOnly";
-    // Without a conversation on the server the call card is absent; say why, so nobody waits for faces and voices that cannot come.
+    // Without a conversation on the server there are no pictures; say why, so nobody waits for faces and voices that cannot come.
     callOffBanner.hidden = !(inRoom && room.session.loaded && !room.callAvailable && !room.ended);
     callOffTitle.textContent = t("call.off.title");
     callOffBody.textContent = t(room.isHost ? "call.off.host" : "call.off.guest");
@@ -438,16 +452,26 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     recordingCard.hidden = !(conversation && room.phase === "recording");
     finishedCard.hidden = !(conversation && room.phase === "finished");
     resultsCard.hidden = !(inRoom && room.isHost && room.ended);
-    // The conversation card exists only when the collector has a LiveKit server; it is independent of the recording phase.
-    call.el.hidden = !(inRoom && room.call !== null && !room.ended);
+    // The conversation exists only when the collector has a LiveKit server; it is independent of the recording phase.
+    stage.el.hidden = !(inRoom && room.call !== null && !room.ended);
     // The people panel is the host's moderation desk and everyone's roster; a device that is not recorded sees the conversation card only.
     people.el.hidden = !(conversation || (screen === "callOnly" && room.isHost));
     // Local copies stay reachable (download, delete) even when the token expired, the participant was removed or left.
     localCard.hidden = !(room.mode === "recorded" && room.lock === "held" && screen !== "lobby" && screen !== "loading");
     inviteCard.hidden = true;
-    // The host on a device that is not recorded still runs the takes and ends the session.
-    take.el.hidden = !(conversation || (screen === "callOnly" && room.isHost));
     lobbyAlert.el.hidden = !(inRoom && room.isHost);
+    // Somebody in the room has the stage until the session ends; then the page of cards (results, uploads, local copies) takes over.
+    const onStage = inRoom && !room.ended;
+    stageEl.hidden = !onStage;
+    roomGrid.hidden = onStage;
+    shell.dataset.stage = String(onStage);
+    if (onStage) {
+      place(panel.body("people"), [inviteCard, people.el]);
+      place(panel.body("recording"), [take.details, recordingCard, localCard]);
+      place(panel.body("setup"), [setupCard]);
+    } else {
+      place(sideCol, [inviteCard, people.el, localCard]);
+    }
 
     if (outside) membership.update();
     if (screen === "lobby") updateDevices();
@@ -456,9 +480,9 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
       return;
     }
 
-    updateShare();
-    if (!call.el.hidden) call.update();
-    if (!take.el.hidden) take.update();
+    if (!stage.el.hidden) stage.update();
+    controls.update();
+    take.update();
     if (!lobbyAlert.el.hidden) lobbyAlert.update();
     if (conversation) {
       updateNotes();
@@ -474,7 +498,34 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     if (!people.el.hidden) people.update();
     updateLocal();
     updateInvite();
+    updateStage(conversation, onStage);
     document.title = lobbyAlert.title(`${t("room.session", { id: room.sid.slice(0, 8) })} · ${t("brand.name")}`);
+  }
+
+  /** The toolbar's panel buttons, the REC badge, and the drawer: which panel exists now, and the setup panel once, while something is still missing. */
+  function updateStage(conversation: boolean, onStage: boolean): void {
+    recBadge.hidden = room.phase !== "recording";
+    available.people = onStage && !people.el.hidden;
+    available.recording = onStage && (conversation || take.visible);
+    available.setup = onStage && !setupCard.hidden;
+    const roster = room.roster;
+    const waiting = room.isHost ? roster.filter((entry) => entry.status === "waiting").length : 0;
+    const present = roster.filter((entry) => entry.status === "active").length;
+    const people_ = panelButtons.get("people");
+    if (people_) {
+      people_.badge.hidden = present + waiting === 0;
+      people_.badge.textContent = String(present);
+      people_.badge.dataset.alert = String(waiting > 0);
+      people_.button.setAttribute("aria-label", waiting > 0 ? t("panel.people.waiting", { count: waiting }) : t("panel.people"));
+    }
+    const recording_ = panelButtons.get("recording");
+    if (recording_) recording_.button.dataset.live = String(room.phase === "recording");
+    if (onStage && conversation && !setupOffered && room.phase === "setup" && room.missingToStartKeys.length > 0) {
+      setupOffered = true;
+      panel.show("setup");
+    }
+    if (panel.open !== null && !available[panel.open]) panel.show(null);
+    syncPanelButtons();
   }
 
   function updatePrepare(): void {
@@ -487,30 +538,23 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   }
 
   const heading = h("h1", { class: "page-title", "data-testid": "session-id" }, t("room.session", { id: room.sid.slice(0, 8) }));
-  const el = h(
-    "div",
-    { class: "shell" },
-    header(),
-    h(
-      "main",
-      { class: "page room" },
-      heading,
-      banners,
-      lobbyAlert.el,
-      // The notes (microphone, echo, upload) sit below the conversation and the take bar: when one appears, nothing above it moves.
-      h("div", { class: "room-grid" }, h("div", { class: "main-col" }, callOnlyBanner, callOffBanner, call.el, take.el, notes, setupCard, recordingCard, finishedCard, resultsCard, membership.el), h("div", { class: "side-col" }, inviteCard, people.el, localCard)),
-    ),
-  );
+  // The page of cards: the lobby and the other screens of somebody who is not in the room, and the results after the session.
+  const roomGrid = h("div", { class: "room-grid" }, h("div", { class: "main-col" }, finishedCard, resultsCard, membership.el), sideCol);
+  const shell = h("div", { class: "shell" }, header(), h("main", { class: "page room" }, heading, banners, roomGrid, stageEl));
+  const el = shell;
 
   // Elapsed time, the take timer and the clap prompt refresh once a second.
   const ticker = window.setInterval(() => {
     if (!el.isConnected) {
       window.clearInterval(ticker);
       devices.dispose();
+      unsubscribePrefs();
+      controls.dispose();
+      stage.dispose();
       return;
     }
     if (room.phase === "recording") updateRecording();
-    if (!take.el.hidden) take.update();
+    take.update();
   }, 1000);
 
   update();

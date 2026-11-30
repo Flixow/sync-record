@@ -73,7 +73,7 @@ test("without headphones the call gets its own processed microphone while the re
   await expect.poll(async () => (await liveMicCaptures(bartek)).length, { message: "the call's own capture opened" }).toBe(2);
   const bartekCaptures = (await liveMicCaptures(bartek)).map((capture) => capture.echoCancellation).sort();
   expect(bartekCaptures, "one raw capture for the recording, one processed capture for the call").toEqual([false, true]);
-  await expect(bartek.getByTestId("call-mute")).toContainText("Mute");
+  await expect(bartek.getByTestId("call-mute")).toHaveAttribute("aria-label", "Mute");
   await expect(bartek.getByTestId("call-joined-muted")).toBeHidden();
   await expect(bartek.getByTestId("echo-note")).toBeVisible();
   await expectHearing(host, "the host hears Bartek's processed microphone");
