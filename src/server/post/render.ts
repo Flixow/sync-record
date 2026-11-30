@@ -241,7 +241,8 @@ export function renderHandler(deps: RenderDeps) {
       }
       // the studio recordings of the cameras that a scene shows in the studio look; the rest of the project's studio files are never opened
       const studioInputs: { source: StudioSegment; input: number }[] = [];
-      const studioCameras = new Set(scenes.filter((scene) => scene.look === "studio").flatMap((scene) => scene.sources));
+      // a short (cut from segments) is checked in plain tiles in its preview, so its export is plain as well
+      const studioCameras = new Set(segments ? [] : scenes.filter((scene) => scene.look === "studio").flatMap((scene) => scene.sources));
       for (const segment of studioSegments(project.sources)) {
         if (segment.studio.cameraId === null || !studioCameras.has(segment.studio.cameraId)) continue;
         inputs.push({ file: await deps.store.localSource(job.sid, segment.sourceKey, segment.id) });

@@ -123,7 +123,7 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
         segment.video.hidden = true;
         for (const type of ["loadeddata", "seeked", "canplay"]) segment.video.addEventListener(type, () => updateLooks(audio.currentTime * 1000));
       }
-      const box = h("div", { class: "lay-tile lay-look", "data-testid": "pj-lay-look", "data-source": source.id, "data-via": "camera" }, ...[layers.raw, ...layers.segments.map((segment) => segment.video)].filter((video): video is HTMLVideoElement => video !== null));
+      const box = h("div", { class: "lay-tile lay-look", "data-testid": "pj-lay-look", "data-source": source.id, "data-via": "camera" }, h("div", { class: "lay-look-stage" }, ...[layers.raw, ...layers.segments.map((segment) => segment.video)].filter((video): video is HTMLVideoElement => video !== null)));
       box.hidden = true;
       container.append(box);
       entries.set(source.id, { source, tile: box, backdrop: null, layers });
@@ -213,8 +213,12 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
       placed.add(tile.sourceId);
       const css = tileCss(tile, canvas);
       Object.assign(entry.tile.style, css);
-      // the pictures inside a studio look are cropped like a plain camera's: the box is the tile, each picture fills it
-      for (const video of entry.layers ? videosOf(entry) : []) Object.assign(video.style, { objectFit: css.objectFit, objectPosition: css.objectPosition });
+      // a studio look is a 16:9 picture (the camera is cropped to its shape first, as in the render) that the tile crops: the stage is that picture, sized and moved so the tile shows the crop
+      if (entry.layers) {
+        const stageBox = entry.tile.firstElementChild as HTMLElement;
+        const pct = (value: number): string => `${(100 * value).toFixed(4)}%`;
+        Object.assign(stageBox.style, { width: pct(tile.sourceSize.w / tile.crop.w), height: pct(tile.sourceSize.h / tile.crop.h), left: pct(-tile.crop.x / tile.crop.w), top: pct(-tile.crop.y / tile.crop.h) });
+      }
       entry.tile.style.zIndex = String(index + 1);
       entry.tile.hidden = false;
       for (const video of videosOf(entry)) shown.add(video);

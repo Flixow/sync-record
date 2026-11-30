@@ -27,7 +27,14 @@ export function lookNoticeLines(project: ProjectFile, scenes: readonly Scene[], 
   }
   return [...byPerson.values()].map((person) => {
     if (person.noStudio) return t("pj.look.notice.none", { name: person.name });
-    const spans = [...person.spans].sort((a, b) => a.s - b.s).map((span) => `${formatClock(span.s)}–${formatClock(span.e)}`);
+    // a gap that runs across scenes is one span
+    const joined: Span[] = [];
+    for (const span of [...person.spans].sort((a, b) => a.s - b.s)) {
+      const last = joined[joined.length - 1];
+      if (last && span.s <= last.e) last.e = Math.max(last.e, span.e);
+      else joined.push({ ...span });
+    }
+    const spans = joined.map((span) => `${formatClock(span.s)}–${formatClock(span.e)}`);
     return t("pj.look.notice.gap", { name: person.name, spans: spans.join(", ") });
   });
 }
