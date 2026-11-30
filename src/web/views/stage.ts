@@ -1,4 +1,6 @@
 import { keptDuration, toOutput, type Edl, type Range } from "../../shared/edl.js";
+import { segmentsAfterEdl } from "../../shared/segments.js";
+import type { TranscriptWord } from "../../shared/transcript.js";
 import type { Aspect } from "../../shared/layout.js";
 import type { ProjectFile } from "../../shared/project.js";
 import { h, setChildren } from "../lib/dom.js";
@@ -9,6 +11,7 @@ import type { EdlFile, ProjectApi } from "../lib/project-api.js";
 import { attachSkipPlayer, type SkipPlayer } from "../lib/skip-player.js";
 import { formatClock } from "../lib/time.js";
 import { t } from "../i18n/index.js";
+import { buildOverlayModel, type ClipOverlayModel } from "./caption-overlay.js";
 import { banner } from "./layout.js";
 import { combinePeaks, timeline, type Timeline } from "./timeline.js";
 
@@ -28,11 +31,12 @@ export interface Stage {
   /** Called after the playhead was moved on purpose (timeline, a word, a scene, a clip), not for the player's own jumps over cuts. */
   onSeek(listener: (ms: number) => void): () => void;
   /**
-   * Plays the stretch [range.s, range.e) and stops at its end. The picture of the layout preview is shown in `aspect`
-   * while it plays (9:16 for a short) and goes back to the saved shape at its end, on `stopClip`, on a pause or a seek.
-   * Without pictures it only plays the audio. Brings the preview into view if it is off screen.
+   * Plays the short in `request` in the browser: its segments in order (a jump over what lies between them, no server render),
+   * stopping at the end of the last one, with the picture of the layout preview shown in `aspect` (9:16 for a short) and the
+   * overlay of the captions and the hook card over it. The picture goes back to the saved shape at the end, on `stopClip`, on a
+   * pause or a seek. Without pictures it only plays the audio. Brings the preview into view if it is off screen.
    */
-  playClip(range: Range, aspect: Aspect): void;
+  playClip(request: ClipRequest, aspect: Aspect): void;
   /** Stops a clip preview and restores the saved shape; does nothing when none is playing. */
   stopClip(): void;
   /** Called at once and on every change with the clip preview that plays now, or null. */
@@ -48,10 +52,24 @@ export interface Stage {
   dispose(): void;
 }
 
-/** A stretch of the recording that is being played as a preview, and the shape of the picture shown for it. */
+/** What the panel asks the stage to preview: one short, as the segments it is made of (project timeline, in playing order). */
+export interface ClipRequest {
+  /** Names the short (the panel tells its buttons apart by it). */
+  key: string;
+  segments: Range[];
+  /** The transcript words of the recording; the overlay lays out those of the segments. */
+  words: TranscriptWord[];
+  hook: string | null;
+  /** The caption style of the render, or null for none. */
+  captionStyle: string | null;
+}
+
+/** A short that is being played as a preview: the segments left after the episode's cuts, the shape of the picture and what is drawn over it. */
 export interface ClipPlayback {
-  range: Range;
+  key: string;
+  segments: Range[];
   aspect: Aspect;
+  overlay: ClipOverlayModel;
 }
 
 /**
@@ -70,6 +88,8 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
   const seekListeners = new Set<(ms: number) => void>();
   const clipListeners = new Set<(clip: ClipPlayback | null) => void>();
   let clip: ClipPlayback | null = null;
+  /** The segment of `clip` that plays now. */
+  let clipIndex = 0;
   let disposed = false;
 
   const tl = timeline({ durationMs, highlights: project.highlights.map((highlight) => highlight.atMs), onSeek: (ms) => seek(ms) });
@@ -87,11 +107,20 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
   }
 
   function refresh(): void {
-    const ms = audio.currentTime * 1000;
-    // a clip preview stops at its end, and a position outside it (a jump over a cut that ran past its end) ends it too
-    if (clip && ms >= clip.range.e) {
-      setClip(null);
-      audio.pause();
+    let ms = audio.currentTime * 1000;
+    // a clip preview jumps to its next segment at the end of one and stops at the end of the last
+    while (clip) {
+      const segment = clip.segments[clipIndex] as Range;
+      if (ms < segment.e) break;
+      const next = clip.segments[clipIndex + 1];
+      if (!next) {
+        setClip(null);
+        audio.pause();
+        break;
+      }
+      clipIndex += 1;
+      player.seek(next.s);
+      ms = next.s;
     }
     tl.setPlayhead(ms);
     position.textContent = t("pj.ed.position", { pos: formatClock(ms), edited: formatClock(toOutput(edit.edl, ms)) });
@@ -115,10 +144,14 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
     (previewSlot.hasChildNodes() ? previewSlot : el).scrollIntoView({ block: "nearest" });
   }
 
-  function playClip(range: Range, aspect: Aspect): void {
+  function playClip(request: ClipRequest, aspect: Aspect): void {
     setClip(null);
-    moveTo(range.s);
-    const mine: ClipPlayback = { range, aspect };
+    const segments = segmentsAfterEdl(request.segments, edit.edl);
+    const first = segments[0];
+    if (!first) return;
+    moveTo(first.s);
+    clipIndex = 0;
+    const mine: ClipPlayback = { key: request.key, segments, aspect, overlay: buildOverlayModel(request.words, segments, request.captionStyle, request.hook) };
     setClip(mine);
     showPreview();
     void audio.play().catch(() => {
