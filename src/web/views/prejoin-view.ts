@@ -91,6 +91,7 @@ export function prejoinView(sid: string, inviteToken: string | null, navigate: (
 
   const el = page(h("section", { class: "hero narrow" }, h("h1", {}, t("join.title")), h("p", { class: "lead" }, t("join.lead"))), card(null, form));
   el.querySelector(".card")?.classList.add("prejoin");
+  el.dataset.call = "true";
   return {
     el,
     dispose: () => {

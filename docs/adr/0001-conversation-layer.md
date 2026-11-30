@@ -151,6 +151,10 @@ Daniel's decision (D-8bdd65a592): the guest's path is the invite link, a name, o
 - **Auto take.** `settings.autoTake` (default **on**, env `AUTO_TAKE_DEFAULT=off`; a session saved without the setting is normalised to off) is carried out by the host's `Room`: when it is on, no take ever ran (`take.number === 0`) and a second person has a seat, it calls `startTake()` once (`autoTakeDue` in `take-controller.ts`). It counts seats, not call members, so it does not depend on LiveKit. The host switches it in the people panel (`setAutoTake`). A host who is not on the page starts nothing: the first take then waits for the host's click.
 - **Not touched:** the recorders, the call path and the clock handshake (D1 to D2 stand), the device setup layout (J4: a toolbar popover since the stage) and the call UI.
 
+### D16. The call family is Liquid Glass (a skin, no new contract)
+
+The stage, the pre-join screen and the lobby are drawn as one family: dark pictures fill the stage and every control is a glass layer above them. It is CSS only (`src/web/styles.css`) over the same DOM: no tile is ever moved, the test ids and the `aria-label` state stay, the recorders and the call path are untouched, and the CSP (`style-src 'self'`) is kept (no inline style, no `<style>`). The scope is `data-call="true"` on the shell, set by `room-view.ts` (stage, lobby, left, removed, loading) and `prejoin-view.ts`; it flips the colour and glass tokens, so light rules read the tokens and the light pages and the editor are unchanged. What is reproduced, what a browser cannot do, the measured contrast and the cost of the blur are in `docs/liquid-glass.md`. One rule is contractual for later work: **a surface that can sit on a playing video (name chips, notices, REC pill, take chip, status chips, presenter bar, pin) must not use `backdrop-filter`**: set `--glass-filter: none` and `--glass-tint: var(--glass-dark-tint-video)`, as the list in `styles.css` does. A blur over live video is re-rendered every frame and halved the frame rate on a software-rendered GPU. The toolbar, the drawer and the popovers blur.
+
 ## Architecture
 
 ```mermaid

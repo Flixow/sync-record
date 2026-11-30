@@ -166,7 +166,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     },
   }, "×");
   const echoNote = h("div", { class: "banner banner-info", role: "status", "data-testid": "echo-note" }, h("strong", {}, t("echo.note.title")), h("p", {}, t("echo.note.body")), echoDismiss);
-  const uploadLine = h("p", { class: "status-line", role: "status", "data-testid": "upload-mode" });
+  const uploadLine = h("p", { class: "status-line stage-chip glass", role: "status", "data-testid": "upload-mode" });
   const notes = h("div", { class: "stack notes" }, micLostEl, micAlertEl, micWarningEl, echoNote, uploadLine);
 
   setChildren(
@@ -189,7 +189,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   // ---- the stage -------------------------------------------------------------
   // The conversation fills the page; the toolbar is under it and the drawer beside it. The recording state is a chip at the top,
   // not a card: the REC badge says that this device records, the take chip says which take runs and for how long.
-  const recBadge = h("span", { class: "rec-badge stage-rec", "data-testid": "rec-badge" }, h("span", { class: "dot-live" }), t("rec.live"));
+  const recBadge = h("span", { class: "rec-badge stage-rec glass", "data-testid": "rec-badge" }, h("span", { class: "dot-live" }), t("rec.live"));
   recBadge.hidden = true;
   const stageTop = h("div", { class: "stage-top" }, h("div", { class: "stage-chips" }, recBadge, take.status), stage.status);
   const stageView = h("div", { class: "stage-view" }, callOffBanner, stage.el);
@@ -212,9 +212,9 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const toolbar = h(
     "div",
     { class: "toolbar", role: "toolbar", "aria-label": t("call.toolbar"), "data-testid": "toolbar" },
-    h("div", { class: "tb-group tb-left" }, take.startButton, take.stopButton),
+    h("div", { class: "tb-group tb-left glass" }, take.startButton, take.stopButton),
     controls.el,
-    h("div", { class: "tb-group tb-right", role: "group", "aria-label": t("panel.group") }, ...[...panelButtons.values()].map((item) => item.button)),
+    h("div", { class: "tb-group tb-right glass", role: "group", "aria-label": t("panel.group") }, ...[...panelButtons.values()].map((item) => item.button)),
   );
   const stageEl = h("section", { class: "stage", "data-testid": "stage", "aria-label": t("call.title") }, stageMain, panel.el, toolbar);
   stageEl.hidden = true;
@@ -518,6 +518,8 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     stageEl.hidden = !onStage;
     roomGrid.hidden = onStage;
     shell.dataset.stage = String(onStage);
+    // The stage and the lobby, removed and left screens are one family with the pre-join screen: the dark scene with glass above it.
+    shell.dataset.call = String(onStage || outside || screen === "loading");
     if (onStage) {
       place(panel.body("people"), [inviteCard, people.el]);
       place(panel.body("recording"), [take.details, recordingCard, localCard]);

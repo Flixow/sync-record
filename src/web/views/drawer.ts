@@ -31,7 +31,7 @@ export function drawer(): Drawer {
   for (const id of Object.keys(TITLES) as PanelId[]) {
     bodies.set(id, h("section", { class: "drawer-body", "data-testid": `drawer-${id}`, hidden: true, "aria-labelledby": "drawer-title" }));
   }
-  const el = h("aside", { class: "drawer", "data-testid": "drawer", hidden: true, "aria-label": t("panel.group") }, h("header", { class: "drawer-head" }, title, close), ...bodies.values());
+  const el = h("aside", { class: "drawer glass", "data-testid": "drawer", hidden: true, "aria-label": t("panel.group") }, h("header", { class: "drawer-head" }, title, close), ...bodies.values());
 
   /** What had the focus when a panel opened: it gets it back when the panel closes. */
   let returnFocus: HTMLElement | null = null;
