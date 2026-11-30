@@ -22,9 +22,11 @@ jobs:
         run: |
           ffmpeg -version | head -2
           nproc; free -m
-          (timeout 300 npx vitest run tests/unit/post-shorts-effects.test.ts -t crossfade > vitest.log 2>&1 &)
-          sleep 100
-          ps -eo pid,pcpu,rss,etime,args | grep -E "ffmpeg|vitest" | grep -v grep | cut -c1-3000
-          for p in $(pgrep -x ffmpeg); do echo "== $p"; cat /proc/$p/status | grep -E "State|Threads"; done
-          sleep 20
-          tail -20 vitest.log
+          (timeout 500 npx vitest run tests/unit/post-shorts-effects.test.ts > vitest.log 2>&1 &)
+          for i in 1 2 3 4 5 6 7 8 9 10 11; do
+            sleep 40
+            echo "-- t=$((i*40))"
+            ps -eo pid,etimes,args | grep -E "^ *[0-9]+ +[0-9]+ ffmpeg" | awk '$2>25' | cut -c1-2500
+            grep -E "✓|×|Tests" vitest.log | tail -3
+          done
+          tail -30 vitest.log
