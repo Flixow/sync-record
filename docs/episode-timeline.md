@@ -66,6 +66,10 @@ as revision 1 of `edl.json` with `autoTrim: { kind: "leadIn", ms }`, only when t
 finishes (`EditState.pull`, only when nothing is unsaved). The banner above the timeline says what was cut and offers **Restore** (one undo step) and
 **Change** (selects the cut and scrolls to its edge). The tail after the last participant left is not trimmed.
 
+## Late starts
+
+A participant whose first recording begins more than 5 s after the first recording of the session gets one sentence in the empty lead of their lanes (and in the track table): when they joined, how long after joining recording began, or that the reason is not recorded. A later part of the same recording (the microphone was opened again) is told in the track table with the length of the gap. The rule is `explainStarts` (`src/shared/start-notes.ts`, ADR 0004). The sentence takes no pointer events, hides when the lead is too narrow, and is read out once per participant.
+
 ## Context menu
 
 A right click (long press on a touch screen, `Ctrl`+click on macOS, the `Menu` key or `Shift+F10` on the focused lanes) opens `views/context-menu.ts`:

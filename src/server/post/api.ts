@@ -95,7 +95,8 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
     return true;
   }
   if (rest.length === 0 && method === "GET") {
-    const project = await post.store.require(sid);
+    const stored = await post.store.require(sid);
+    const project = { ...stored, startNotes: await post.store.startNotes(stored) };
     const free = await freeBytes(post.config.post.dir).catch(() => null);
     const mixStale = await mixIsStale(project, post.store.dir(sid)).catch(() => false);
     http.json(res, 200, {
