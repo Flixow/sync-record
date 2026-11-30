@@ -527,7 +527,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       if (deviceId !== undefined && !plugged.includes(deviceId)) throw Object.assign(new Error("no such device"), { name: "NotFoundError" });
       const stream = new FakeStream([new FakeTrack("audio", { deviceId: deviceId ?? plugged[0] ?? "mic1", echoCancellation: options.rawMicProcessed === true, noiseSuppression: false, autoGainControl: false })]);
       mics.push(stream);
-      await hooks.afterMicOpen?.();
+      if (hooks.afterMicOpen) await hooks.afterMicOpen();
       return asStream(stream);
     },
     openProcessedMic: async () => {
