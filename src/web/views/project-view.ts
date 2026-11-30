@@ -425,7 +425,10 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
    * them, the page itself not scrolling. The other steps are ordinary pages. Narrow or low windows keep the plain flow.
    */
   function syncEditor(): void {
-    tlDock.hidden = !(shownStep === "episode" && timelineReady);
+    const editing = shownStep === "episode" && timelineReady;
+    tlDock.hidden = !editing;
+    // the episode step with a timeline is the editor proper (the native context menu stays off there only)
+    workspace.classList.toggle("ws-nle", editing);
     // one shell for every step: the CSS keeps the header and the step bar where they are and only changes the columns below them
     el.classList.add("shell-editor");
     el.dataset.step = shownStep;
