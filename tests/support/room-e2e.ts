@@ -238,6 +238,14 @@ export async function openMoreMenu(page: Page): Promise<Locator> {
   return menu;
 }
 
+/** Opens the sound popover of the toolbar (microphone gain, listening volumes) and returns it. */
+export async function openSoundMenu(page: Page): Promise<Locator> {
+  const panel = page.getByTestId("call-audio");
+  if (!(await panel.isVisible())) await page.getByTestId("call-audio-menu").click();
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
 export const cameraTiles = (page: Page) => page.locator('[data-testid^="call-tile-camera-"]');
 
 /** Joins the conversation and waits until the leave button shows. */

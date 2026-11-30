@@ -29,6 +29,7 @@ const SHAPES = {
   spotlight: [rect(3, 4, 18, 11, 2), rect(4, 17.5, 4, 2.5, 0.8), rect(10, 17.5, 4, 2.5, 0.8), rect(16, 17.5, 4, 2.5, 0.8)],
   sidebar: [rect(3, 4, 12, 16, 2), rect(17, 4, 4, 7, 1), rect(17, 13, 4, 7, 1)],
   auto: [path("M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M18 6l-2.5 2.5M8.5 15.5L6 18")],
+  volume: [path("M4 9.5h3.5L12 6v12l-4.5-3.5H4z"), path("M15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11")],
   more: [circle(5, 12, 1.4), circle(12, 12, 1.4), circle(19, 12, 1.4)],
   chevronUp: [path("M6 15l6-6 6 6")],
   people: [circle(9, 8, 3), path("M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"), circle(17, 9, 2.5), path("M16 14.2c2.9.3 5 2.6 5 5.8")],

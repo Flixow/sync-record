@@ -3,6 +3,7 @@ import type { CallPrefs } from "../lib/call-prefs.js";
 import { h } from "../lib/dom.js";
 import type { Room } from "../lib/room.js";
 import { t } from "../i18n/index.js";
+import { callAudioPanel } from "./call-audio-panel.js";
 import { icon, type IconName } from "./icons.js";
 import { popover } from "./popover.js";
 import { selectOptions } from "./select-options.js";
@@ -87,6 +88,14 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
   } }, icon("pin"), h("span", {}, t("call.unpinAll")));
   const layoutMenu = popover(t("call.layout.title"), h("div", { class: "menu", role: "menu" }, ...modeItems.values(), unpinItem), layoutButton);
 
+  // Sound settings (microphone gain and listening volumes) live in a popover of their own, next to the layout menu.
+  const audio = callAudioPanel(() => room.call);
+  const audioButton = iconButton("call-audio-menu", "", () => audioMenu.toggle(audioButton));
+  audioButton.setAttribute("aria-haspopup", "true");
+  audioButton.setAttribute("aria-expanded", "false");
+  face(audioButton, "volume", t("call.audio.title"));
+  const audioMenu = popover(t("call.audio.title"), h("div", { class: "popover-wide" }, audio.el), audioButton);
+
   const infoCall = h("p", { class: "hint" });
   const infoShare = h("p", { class: "hint", "data-testid": "screen-share-state" });
   const infoShareHint = h("p", { class: "hint" }, t("rec.screen.hint"));
@@ -96,7 +105,7 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
   face(moreButton, "more", t("call.more"));
   const moreMenu = popover(t("call.more"), h("div", { class: "stack", "data-testid": "more-menu" }, infoCall, infoShare, infoShareHint, ...moreItems), moreButton);
 
-  const el = h("div", { class: "tb-group", role: "group", "aria-label": t("call.group") }, micMenu.el, camMenu.el, shareButton, layoutMenu.el, moreMenu.el, leaveButton);
+  const el = h("div", { class: "tb-group", role: "group", "aria-label": t("call.group") }, micMenu.el, camMenu.el, shareButton, audioMenu.el, layoutMenu.el, moreMenu.el, leaveButton);
   face(leaveButton, "leave", t("call.leave"));
 
   const onKey = (event: KeyboardEvent): void => {
@@ -114,7 +123,7 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
     const call = room.call;
     const inCall = call !== null && (call.state === "connected" || call.state === "reconnecting");
     const callOnly = room.mode === "callOnly";
-    for (const node of [micMenu.el, camMenu.el, layoutMenu.el, leaveButton]) node.hidden = !inCall;
+    for (const node of [micMenu.el, camMenu.el, audioMenu.el, layoutMenu.el, leaveButton]) node.hidden = !inCall;
     if (call) {
       face(muteButton, call.micMuted ? "micOff" : "mic", t(call.micMuted ? "call.unmute" : "call.mute"));
       muteButton.setAttribute("aria-pressed", String(call.micMuted));
@@ -149,6 +158,7 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
     infoShareHint.hidden = callOnly;
     infoCall.textContent = t(callOnly ? "call.hint.callOnly" : "call.hint");
 
+    audio.update(inCall);
     face(layoutButton, MODE_ICON[prefs.mode], `${t("call.layout.title")}: ${t(`call.layout.${prefs.mode}`)}`);
     for (const [mode, item] of modeItems) item.setAttribute("aria-checked", String(prefs.mode === mode));
     unpinItem.hidden = prefs.pinned === null;
