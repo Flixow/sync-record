@@ -8,15 +8,15 @@ Sources read: Apple Newsroom, "Apple introduces a delightful and elegant new sof
 
 | Apple property | How it is reproduced here |
 | --- | --- |
-| Translucent layer above content, a functional layer for controls and navigation (Newsroom, HIG) | Tiles fill the stage; the toolbar capsules, take button, popovers, drawer, notices, REC pill, take chip, presenter bar and name chips are glass above them. The toolbar and the drawer sit beside the pictures, not over them. |
+| Translucent layer above content, a functional layer for controls and navigation (Newsroom, HIG) | Tiles fill the stage; the toolbar capsules, take button, popovers, drawer, notices, REC pill, take chip, presenter bar and name chips are glass above them. The toolbar and the drawer (wide windows) sit beside the pictures, not over them; the other surfaces float over them and use the no-blur variant below. |
 | Blur and luminosity adjustment of the content behind (HIG "regular" variant) | `backdrop-filter: blur() saturate(1.8) brightness(0.72)` (`--glass-filter`), 11.7px, 6px on narrow screens. |
 | Colour informed by the surroundings, light and dark (Newsroom) | A dark glass token set (`--glass-dark-*`) beside the light one. The set is chosen by `data-call`, not by the content behind: the stage is always dark. |
 | Specular highlights, edge light (Newsroom) | A 1px masked gradient ring on `::after` plus an inner top highlight. It is static: the browser has no light source. |
 | Depth: inner and outer shadow | `--glass-shadow` (outer, two layers) and an inset highlight. |
 | Concentric shapes (Newsroom, Adopting) | Radius tokens: tile 24px, small tile 18px, popover 26px, drawer 30px; a chip inside a tile is the tile radius minus its inset, a menu item is the popover radius minus its padding. |
-| Tinted controls (Adopting, "judicious use of colour") | Mute and camera off use the danger tint, share and the open panel the brand tint, leave and Stop take the strong danger tint, Start take the brand tint. |
+| Tinted controls (Adopting, "judicious use of colour") | Mute and camera off use the danger tint, share and the open panel the brand tint, leave the strong danger tint, Start take the brand tint; Stop take and the other primary and danger buttons are tinted gradients. |
 | Sparing use (HIG) | Glass is only on the functional layer; the content layer (tiles) is not glass. |
-| Reduced transparency, increased contrast (HIG, Adopting) | `prefers-reduced-transparency`, `prefers-contrast: more` and `forced-colors` replace the blur with a solid surface for every glass class; `prefers-reduced-motion` stops the new transitions and the live pulse. |
+| Reduced transparency, increased contrast (HIG, Adopting) | `prefers-reduced-transparency`, `prefers-contrast: more` and `forced-colors` replace the blur with a solid surface for every glass class and notice; `prefers-reduced-motion` stops the new transitions and the live pulse. |
 
 ## What a browser cannot do (not reproduced)
 
@@ -24,7 +24,7 @@ Sources read: Apple Newsroom, "Apple introduces a delightful and elegant new sof
 - **Real-time light response.** Apple's highlights move with the device. Ours are fixed.
 - **Colour adapting to the content behind in real time.** The set is fixed to dark; only the blur and brightness follow the picture.
 - **Morphing** between a button and its menu or popover, and the shrinking tab bar. A popover opens as a separate sheet.
-- **Clear variant over media.** HIG suggests a clear material over photos and video with a 35% dark dimming layer when the content is bright. Here the floating chips and notices are 80% dark and not blurred (see Performance); the contrast target (4.5:1 over pure white) needs it.
+- **Clear variant over media.** HIG suggests a clear material over photos and video with a 35% dark dimming layer when the content is bright. Here every surface that floats over the pictures (name chips, notices, REC pill, take chip, status chips, presenter bar, pin) is 88% dark and not blurred (see Performance); the contrast target (4.5:1 over pure white) needs it.
 
 ## Contrast (measured)
 
@@ -46,9 +46,9 @@ Method: a Playwright spec (not kept) with both cameras a solid white tile, then 
 | Drawer button border | 12.42 | | | 7.1 |
 | Muted text in the drawer | 9.88 | 9.88 | | |
 
-All text is at least 4.72:1, all icons at least 6.2:1, field and button borders at least 6.7:1. The 1px glass rim of a surface (not a control border) is decorative; where it is the only mark of a surface it is above 5:1 except the popover rim over a white tile (2.8:1), where the 10:1 dark body already separates it from the picture. The toolbar and the drawer do not sit over pictures, so their numbers do not depend on the tile. Tuning that came out of the measurement: the tint over live video went from 52% to 80% (the first value gave 3.5:1 for the clap card and 4.1:1 for a name chip over white), and the button border from 40% to 56% white (2.8:1 before).
+All text is at least 4.72:1, all icons at least 6.2:1, field and button borders at least 6.7:1. The 1px glass rim of a surface (not a control border) is decorative; where it is the only mark of a surface it is above 5:1 except the popover rim over a white tile (2.8:1), where the 10:1 dark body already separates it from the picture. The toolbar and the drawer do not sit over pictures in a wide window, so their numbers do not depend on the tile. Tuning that came out of the measurement: the tint over live video went from 52% to 80% (the first value gave 3.5:1 for the clap card and 4.1:1 for a name chip over white), and the button border from 40% to 56% white (2.8:1 before). The table was measured at 80%; a review then found text of a name chip showing through a notice, so the tint was raised to 88% and the set of no-blur surfaces widened (REC pill, take chip, status chips, presenter bar, pin, the narrow drawer). Both changes only darken the glass behind text, so the ratios can only go up; they were not measured again.
 
-Focus: a white 2px outline plus a dark 2px gap ring on every focusable element in the family. Touch targets: toolbar buttons 44px, `.btn` 44px in the family, pin and close buttons 44px.
+Focus: a white 2px outline plus a dark 2px gap ring on every focusable element in the family. Touch targets: toolbar buttons 44px, `.btn` 44px in the family, the notice close button 44px, the pin 40px with a mouse and 44px on a touch screen (`pointer: coarse`).
 
 ## Performance
 
@@ -60,9 +60,9 @@ Setup: 4 participants with a camera each (960x540, 15 fps, procedural scene) and
 | Blur on everything | 7.7 / 12.2 / 23.7 and 5.7 / 13.6 / 21.9 | 67 to 69% | 94 to 99% | 4.8 to 7.2% |
 | Blur off on everything (CSS override) | 11.2 / 25.2 / 37.2 | 61 to 63% | 84 to 94% | 6.6 to 8.9% |
 | Blur off on notices only | 8.2 / 19 / 31.5 | 67 to 69% | 86 to 100% | 4.2 to 6.8% |
-| **Shipped (no blur on name chips and notices)** | 10.9 / 23 / 35.7 and 10.5 / 20.8 / 33 | 65 to 68% | 94 to 104% | 5.9% median |
+| **Measured build (no blur on name chips and notices)** | 10.9 / 23 / 35.7 and 10.5 / 20.8 / 33 | 65 to 68% | 94 to 104% | 5.9% median |
 
-The cost is the backdrop blur over playing video, in the GPU process; layout, style and script time did not change. With blur on the name chips and the notices the frame rate was about half of the baseline. The shipped build cuts the blur on exactly those surfaces (they stay glass-looking through the tint, sheen and rim) and is within run noise of the baseline (26.0 against 21.9 median fps; the paired windows are 11.8 against 10.9, 25.8 against 23.0, 35.7 against 35.7). What stays blurred is small or transient: the toolbar capsules, the REC pill and the take chip (over the stage background, not over video), the popovers and the presenter bar while open, the drawer (beside the pictures). The blur is 6px on narrow screens, no blur radius is animated, and the pin button blurs only while it is visible.
+The cost is the backdrop blur over playing video, in the GPU process; layout, style and script time did not change. With blur on the name chips and the notices the frame rate was about half of the baseline. The measured build cuts the blur on exactly those surfaces (they stay glass-looking through the tint, sheen and rim) and is within run noise of the baseline (26.0 against 21.9 median fps; the paired windows are 11.8 against 10.9, 25.8 against 23.0, 35.7 against 35.7). After the review the same cut was applied to the other surfaces that can float over a picture (REC pill, take chip, status chips, presenter bar, pin, the narrow drawer); that only removes blur, and the performance run was not repeated. What stays blurred does not sit on a playing picture in a wide window: the toolbar capsules (below the pictures), the drawer (beside them), and the popovers, which are open for a moment. In a narrow window the toolbar is below the pictures too. The blur is 6px on narrow screens and no blur radius is animated.
 
 Not measured: a real GPU, Safari, Firefox, a weak laptop. A GPU rasterises a small blur cheaply, so the software-GL numbers are expected to be the worse case; this is an inference.
 

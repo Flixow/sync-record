@@ -152,7 +152,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     },
   }, "×");
   const echoNote = h("div", { class: "banner banner-info", role: "status", "data-testid": "echo-note" }, h("strong", {}, t("echo.note.title")), h("p", {}, t("echo.note.body")), echoDismiss);
-  const uploadLine = h("p", { class: "status-line", role: "status", "data-testid": "upload-mode" });
+  const uploadLine = h("p", { class: "status-line stage-chip glass", role: "status", "data-testid": "upload-mode" });
   const notes = h("div", { class: "stack notes" }, micWarningEl, echoNote, uploadLine);
 
   setChildren(
@@ -464,7 +464,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     roomGrid.hidden = onStage;
     shell.dataset.stage = String(onStage);
     // The stage and the lobby, removed and left screens are one family with the pre-join screen: the dark scene with glass above it.
-    shell.dataset.call = String(onStage || outside);
+    shell.dataset.call = String(onStage || outside || screen === "loading");
     if (onStage) {
       place(panel.body("people"), [inviteCard, people.el]);
       place(panel.body("recording"), [take.details, recordingCard, localCard]);

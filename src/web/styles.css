@@ -64,7 +64,7 @@
      a surface takes the surface's radius minus the gap between them. */
   --glass-dark-tint: rgb(12 16 28 / 52%);
   --glass-dark-tint-strong: rgb(12 16 28 / 74%);
-  --glass-dark-tint-video: rgb(12 16 28 / 80%);
+  --glass-dark-tint-video: rgb(12 16 28 / 88%);
   --glass-dark-solid: #141926;
   --glass-dark-sheen: linear-gradient(155deg, rgb(255 255 255 / 20%) 0%, rgb(255 255 255 / 4%) 38%, rgb(255 255 255 / 9%) 100%);
   --glass-dark-ring: linear-gradient(140deg, rgb(255 255 255 / 85%) 0%, rgb(255 255 255 / 32%) 26%, rgb(255 255 255 / 26%) 70%, rgb(255 255 255 / 58%) 100%);
@@ -466,14 +466,15 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .stage-toasts > * { pointer-events: auto; width: min(560px, 100%); }
 .stage-toasts > :empty, .stage-toasts > div:not(:has(> :not([hidden]))) { display: none; }
 .stage-toasts .banner, .stage-toasts .clap { border-radius: 24px; padding: 0.75rem 1.1rem; }
-.stage-toasts .banner:has(.banner-close) { padding-right: 2.75rem; }
+.stage-toasts .banner:has(.banner-close) { padding-right: 3.25rem; }
+.stage-toasts .banner-close { top: 0; right: 0; min-width: 44px; min-height: 44px; }
 .stage-toasts .banner-info { --glass-accent: rgb(96 165 250 / 24%); }
 .stage-toasts .banner-ok { --glass-accent: rgb(16 185 129 / 22%); }
 .stage-toasts .banner-warn, .stage-toasts .clap { --glass-accent: rgb(245 158 11 / 24%); }
 .stage-toasts .banner-error { --glass-accent: rgb(239 68 68 / 30%); }
 /* What floats over live pictures keeps 4.5:1 over a pure white tile (measured, docs/liquid-glass.md) with a denser tint, and it does NOT blur
    the picture: a backdrop blur over a playing video is re-rendered on every frame, and on a software-rendered GPU it halved the frame rate. */
-.call-caption, .stage-toasts .banner, .stage-toasts .clap, .stage-view > .banner { --glass-tint: var(--glass-dark-tint-video); --glass-filter: none; }
+.call-caption, .call-tile-pin, .stage-rec, .take-chip, .stage-status, .stage-chip, .presenter-bar, .stage-toasts .banner, .stage-toasts .clap, .stage-view > .banner { --glass-tint: var(--glass-dark-tint-video); --glass-filter: none; }
 .stage-toasts .clap { font-size: 0.92rem; }
 .stage-toasts .lobby-alert { margin-bottom: 0; }
 .stage-chip { margin: 0; width: auto; padding: 0.3rem 0.9rem; border-radius: 999px; font-size: 0.85rem; }
@@ -521,8 +522,7 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .call-caption .tag { background: var(--chip-bg); color: var(--text); }
 .call-caption .call-tag-muted { background: var(--danger-soft); color: var(--danger); }
 .call-tile-pin { position: absolute; z-index: 3; top: 0.5rem; right: 0.5rem; width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border-radius: 999px; cursor: pointer; opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
-/* A control that is not shown draws no blur: the filter runs only while the pin is visible. */
-.call-tile-pin::before { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+/* The pin floats over a picture: no blur (see the rule above the name chips). */
 /* Level meter of a tile (the host's view): a bar in the top left corner. Always in the box, filled by a scale, so a reading never moves anything. */
 .call-meter { position: absolute; top: 0.5rem; left: 0.5rem; width: 8px; height: 40px; border-radius: 99px; background: rgb(0 0 0 / 60%); box-shadow: 0 0 0 1.5px rgb(255 255 255 / 85%); overflow: hidden; pointer-events: none; }
 .call-meter-fill { position: absolute; inset: 0; background: var(--success); transform: scaleY(0); transform-origin: bottom; will-change: transform; }
@@ -532,7 +532,7 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .call-caption .call-tag-warn { background: var(--warn-soft); color: var(--warn); }
 .call-tile[data-source-level="clipping"] .call-caption .call-tag-warn { background: var(--danger-soft); color: var(--danger); }
 .call-tile:hover .call-tile-pin, .call-tile:focus-within .call-tile-pin, .call-tile[data-pinned="true"] .call-tile-pin { opacity: 1; }
-.call-tile:hover .call-tile-pin::before, .call-tile:focus-within .call-tile-pin::before, .call-tile[data-pinned="true"] .call-tile-pin::before { -webkit-backdrop-filter: var(--glass-filter) !important; backdrop-filter: var(--glass-filter) !important; }
+
 .call-tile-pin[aria-pressed="true"] { --glass-accent: rgb(37 99 235 / 62%); }
 .call-tile-pin .icon { width: 18px; height: 18px; }
 @media (pointer: coarse) { .call-tile-pin { opacity: 1; width: 44px; height: 44px; } }
@@ -562,10 +562,11 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 
 .popover-wrap { position: relative; display: inline-flex; }
 /* A popover opens above its button as a glass sheet of its own; its content scrolls in `.popover-scroll` so the edge highlight stays put. */
-.popover { position: absolute; z-index: 20; bottom: calc(100% + 0.9rem); left: 50%; transform: translateX(-50%); width: max-content; min-width: 240px; max-width: min(340px, 88vw); padding: 0.75rem; border-radius: var(--r-popover); }
-.popover-scroll { max-height: calc(min(60vh, 480px) - 1.5rem); overflow-y: auto; overscroll-behavior: contain; }
+.popover { position: absolute; z-index: 20; bottom: calc(100% + 0.9rem); left: 50%; transform: translateX(-50%); width: max-content; min-width: 240px; max-width: min(340px, 88vw); padding: 0.5rem; border-radius: var(--r-popover); }
+.popover-scroll { display: flex; flex-direction: column; gap: inherit; padding: 0.25rem; max-height: calc(min(60vh, 480px) - 1rem); overflow-y: auto; overscroll-behavior: contain; }
+.popover-scroll > * { flex-shrink: 0; }
 .popover.popover-wide { min-width: min(440px, 92vw); max-width: min(480px, 92vw); }
-.popover.popover-tall > .popover-scroll { max-height: calc(min(78vh, 720px) - 1.5rem); }
+.popover.popover-tall > .popover-scroll { max-height: calc(min(78vh, 720px) - 1rem); }
 .popover .step h3 { margin: 0.75rem 0 0.4rem; font-size: 0.95rem; }
 .popover .preview { width: 100%; border-radius: calc(var(--r-popover) - 0.75rem); }
 .tb-btn[data-attention="true"]::after { content: ""; position: absolute; top: 4px; right: 4px; width: 10px; height: 10px; border-radius: 50%; background: #f59e0b; border: 2px solid var(--glass-dark-solid); }
@@ -589,9 +590,10 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .drawer .card-secondary .step:first-of-type { margin-top: 0.5rem; }
 @media (max-width: 48rem) {
   .stage { grid-template-columns: minmax(0, 1fr); }
-  .drawer { grid-column: 1; grid-row: 1; z-index: 8; width: auto; margin: 0.5rem; }
+  .drawer { grid-column: 1; grid-row: 1; z-index: 8; width: auto; margin: 0.5rem; --glass-tint: var(--glass-dark-tint-video); --glass-filter: none; }
+  .shell[data-stage="true"] .page.room { padding-inline: 0.25rem; }
   .toolbar { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; padding: 0.25rem 0.35rem 0.5rem; }
-  .tb-group { flex-wrap: wrap; justify-content: center; gap: 0; padding: 0.2rem; border-radius: 28px; order: 1; }
+  .tb-group { flex-wrap: wrap; justify-content: center; gap: 0; padding: 0.2rem; border-radius: 28px; order: 1; z-index: 9; }
   .tb-leave { width: 52px; }
   .tb-group:not(.tb-left):not(.tb-right) { order: 0; }
   .tb-right { order: 2; }
