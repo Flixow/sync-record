@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RosterEntry } from "../../src/shared/protocol.js";
 import { createHarness, idleTake, recordingTake, settle, until, type Harness } from "./room-harness.js";
 
@@ -20,6 +20,22 @@ describe("joining through the pre-join screen", () => {
     expect(h.room.headphonesAuto).toBe(false);
     expect(h.room.missingToStart).toEqual([]);
     expect(h.livekit.publications.map((item) => item.source)).toContain("microphone");
+  });
+
+  it("opens the devices of somebody who just allowed them on the pre-join screen, whatever the browser's permission query says", async () => {
+    h = createHarness({ guest: true, entry: guestEntry });
+    vi.stubGlobal("navigator", { ...navigator, permissions: { query: async () => ({ state: "prompt" }) } });
+    await h.room.init();
+    expect(h.room.permission).toBe("granted");
+    expect(h.room.missingToStart).toEqual([]);
+  });
+
+  it("leaves the devices closed on a page that was opened without the pre-join screen until the browser allows them", async () => {
+    h = createHarness({ guest: true });
+    vi.stubGlobal("navigator", { ...navigator, permissions: { query: async () => ({ state: "prompt" }) } });
+    await h.room.init();
+    expect(h.room.permission).toBe("unknown");
+    expect(h.room.missingToStart).toHaveLength(1);
   });
 
   it("does not join a conversation the person has not entered: a reload keeps the click", async () => {

@@ -17,6 +17,7 @@ import {
   participantByName,
   pidOf,
   prepareRecorder,
+  resumeRecordingAfterReload,
   expectHearing,
   removeE2EData,
   startTake,
@@ -210,7 +211,7 @@ async function runResilience(hostSeat: HostSeat, proxy: CuttableProxy): Promise<
   // ---- ... and reloads the page in the middle of the take: the microphone is allowed already, so nothing is asked and the recording resumes (a third segment) ----
   await bartek.reload();
   await expect(bartek.getByTestId("session-id")).toBeVisible();
-  await expect(bartek.getByTestId("rec-badge")).toBeVisible({ timeout: 60_000 });
+  await resumeRecordingAfterReload(bartek);
   await bartek.waitForTimeout(6000);
   await expect(host.getByTestId("rec-badge")).toBeVisible(); // the host's recording was never touched
 

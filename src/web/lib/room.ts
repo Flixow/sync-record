@@ -496,6 +496,9 @@ export class Room implements DeviceSource {
     this.devicesStarted = true;
     this.offDeviceChange = this.env.onDeviceChange(() => void this.refreshDevices());
     await this.refreshDevices();
+    // Somebody who just allowed the devices on the pre-join screen is not asked to do it again: the browser either remembers the answer
+    // (and says nothing) or asks once more. Anybody else gets the devices only when the browser already allows them.
+    if (this.entered) return this.requestPermissions();
     try {
       const status = await navigator.permissions.query({ name: "microphone" as PermissionName });
       if (status.state === "granted") await this.requestPermissions();

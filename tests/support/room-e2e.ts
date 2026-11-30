@@ -228,6 +228,29 @@ export async function openPanel(page: Page, panel: Panel): Promise<Locator> {
   return body;
 }
 
+/**
+ * A page that was reloaded in the middle of a take records the rest of it by itself once its microphone is open. A browser that
+ * remembers the permission opens it at once; one that does not shows the allow button of the setup panel, which this presses.
+ */
+export async function resumeRecordingAfterReload(page: Page, timeout = 60_000): Promise<void> {
+  const badge = page.getByTestId("rec-badge");
+  const setupButton = page.getByTestId("panel-setup");
+  const allow = page.getByTestId("allow-media");
+  await expect
+    .poll(
+      async () => {
+        if (await badge.isVisible()) return true;
+        if (await setupButton.isVisible()) {
+          if (!(await page.getByTestId("drawer-setup").isVisible())) await setupButton.click();
+          if (await allow.isVisible()) await allow.click({ timeout: 2000 }).catch(() => undefined);
+        }
+        return false;
+      },
+      { timeout, intervals: [500], message: "the reloaded page records again" },
+    )
+    .toBe(true);
+}
+
 /** Opens the "more" menu of the toolbar (the host's "End session" is in it) and returns it. */
 export async function openMoreMenu(page: Page): Promise<Locator> {
   const menu = page.getByTestId("more-menu");

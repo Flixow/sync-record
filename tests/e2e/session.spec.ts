@@ -4,7 +4,7 @@ import path from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { E2E_DATA_DIR } from "../../playwright.config.js";
 import { prepareEpisode } from "../support/project-page.js";
-import { RoomHarness, launchE2EBrowser, openPanel, startTakeTimed, stopTakeAndEndSession } from "../support/room-e2e.js";
+import { RoomHarness, launchE2EBrowser, openPanel, resumeRecordingAfterReload, startTakeTimed, stopTakeAndEndSession } from "../support/room-e2e.js";
 
 interface ManifestTrack {
   kind: string;
@@ -170,7 +170,7 @@ test("two participants record, one tab is killed and resumes, the collector outp
   dialogs(host);
   await host.goto(`/join/${sessionId}`);
   // The microphone is allowed already, so the host records the rest of the running take by itself (a second segment) ...
-  await expect(host.getByTestId("rec-badge")).toBeVisible({ timeout: 60_000 });
+  await resumeRecordingAfterReload(host);
   // ... while the unfinished recordings of the crashed page are found in OPFS and upload (the first row of each kind is the old one;
   // the "recovered" banner may already be gone: it hides itself once the uploads are complete)
   await openPanel(host, "recording");
