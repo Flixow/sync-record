@@ -222,3 +222,28 @@ export async function joinAs(server: TestServer, host: Created, name: string, he
 }
 
 export const route = (sid: string, rest = ""): string => `/api/sessions/${sid}${rest}`;
+
+/** What a finished "Suggest shorts" run found; the run is the server's (POST starts it, GET follows it), so a test starts it and waits as the page does. */
+export interface ShortsOutcome {
+  suggestions: { s: number; e: number; title: string; reasons: string[] }[];
+  source: string;
+  llmUsed: boolean;
+  llmAvailable: boolean;
+  llmAsked: boolean;
+  llmFailure: string | null;
+}
+
+/** Starts a run of Suggest shorts on `route` (`/api/sessions/:sid/project/clips/suggest`), follows it until it ends and returns what it found. */
+export async function suggestShorts(server: TestServer, route: string, token: string, json: unknown): Promise<ShortsOutcome> {
+  const started = await api(server, "POST", route, { token, json });
+  if (started.status !== 202) throw new Error(`the run did not start: ${started.status}`);
+  for (let i = 0; i < 400; i++) {
+    const run = ((await api(server, "GET", route, { token })).body as { run: { status: string; error: string | null; detail: string | null; result: ShortsOutcome | null } | null }).run;
+    if (run && run.status !== "running") {
+      if (run.status !== "done" || !run.result) throw new Error(`the run failed: ${run.error ?? ""} ${run.detail ?? ""}`);
+      return run.result;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error("the run did not end");
+}

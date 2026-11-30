@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { issueToken } from "../../src/server/tokens.js";
 import { validateChapters } from "../../src/shared/chapters.js";
-import { api, hasFfmpeg, SECRET, startServer, type TestServer } from "./helpers.js";
+import { api, hasFfmpeg, SECRET, startServer, suggestShorts, type TestServer } from "./helpers.js";
 import { probeJson } from "../support/measure.js";
 import { makeSyntheticSession } from "../support/synthetic.js";
 import { script, SPEAKERS, type Line } from "../support/talk.js";
@@ -47,9 +47,7 @@ describe.runIf(hasFfmpeg())("clips, chapters, drafts and thumbnails", () => {
   });
 
   it("suggests clips on sentence boundaries, with reasons, and works with the model off", async () => {
-    const response = await api(server, "POST", url("/clips/suggest"), { token, json: { limit: 5, llm: true } });
-    expect(response.status).toBe(200);
-    const body = response.body as { suggestions: { s: number; e: number; reasons: string[] }[]; llmUsed: boolean; llmAvailable: boolean };
+    const body = await suggestShorts(server, url("/clips/suggest"), token, { limit: 5, llm: true });
     expect(body.llmUsed).toBe(false);
     expect(body.llmAvailable).toBe(false);
     expect(body.suggestions.length).toBeGreaterThan(0);

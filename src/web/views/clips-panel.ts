@@ -6,9 +6,10 @@ import type { JobRecord } from "../../shared/project.js";
 import type { TranscriptFile } from "../../shared/transcript.js";
 import { ApiError } from "../lib/api.js";
 import { h, setChildren } from "../lib/dom.js";
-import type { ClipsFile, ClipSuggestions, ProjectApi, ProjectState } from "../lib/project-api.js";
+import type { ClipsFile, ProjectApi, ProjectState } from "../lib/project-api.js";
+import type { ShortsRun } from "../../shared/shorts-run.js";
 import { formatClock } from "../lib/time.js";
-import { getLang, t } from "../i18n/index.js";
+import { getLang, t, type MessageKey } from "../i18n/index.js";
 import { captionStyleSelect } from "./caption-style-select.js";
 import { failureBanner, progressBar, stageLabel } from "./job-status.js";
 import { banner } from "./layout.js";
@@ -23,6 +24,20 @@ const DEFAULT_CAPTIONS = "clean";
 /** The longest excerpt on a card, in characters: one moment, or one excerpt of a compilation. */
 const EXCERPT_CHARS = 360;
 const SEGMENT_EXCERPT_CHARS = 220;
+/** How often the page asks the server for the progress of a run of "Suggest shorts". */
+const RUN_POLL_MS = 1200;
+
+/** The reason class of a model that gave no usable answer, as a sentence. */
+function llmReason(failure: string): string {
+  const http = /^http_(\d+)$/.exec(failure);
+  if (http?.[1] === "401" || http?.[1] === "403") return t("pj.cl.llm.reason.auth");
+  if (http?.[1]) return t("pj.cl.llm.reason.http", { code: http[1] });
+  if (failure === "timeout") return t("pj.cl.llm.reason.timeout");
+  if (failure === "network") return t("pj.cl.llm.reason.network");
+  if (failure === "not_json" || failure === "bad_shape") return t("pj.cl.llm.reason.bad");
+  if (failure === "no_valid_shorts") return t("pj.cl.llm.reason.nothing");
+  return t("pj.cl.llm.reason.other", { code: failure });
+}
 
 export interface ClipsPanelHooks {
   /** Runs a call that changes the project: shows its error and refreshes the page's state. */
@@ -62,10 +77,15 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
   let saved: ClipsFile = { schemaVersion: 1, rev: 0, updatedAtMs: 0, clips: [] };
   let suggestions: ClipSuggestion[] = [];
   let cards: HTMLElement[] = [];
-  let note: HTMLElement | null = null;
-  let source: ClipSuggestions["source"] = "rule";
-  let searching = false;
-  let suggested = false;
+  /** The newest run of "Suggest shorts" the server told us about: it is the server's, so it survives a refresh of the page. */
+  let run: ShortsRun | null = null;
+  /** The run whose proposals are in `suggestions` (they are edited on the page: moved points, discarded cards). */
+  let shownRunId: string | null = null;
+  /** The click is on its way to the server, before the run exists. */
+  let starting = false;
+  /** Why the click or the last look at the server's run failed (no run to blame). */
+  let requestError: string | null = null;
+  let pollTimer: number | undefined;
   let playable = false;
   /** The preview that plays on the page's player now. */
   let playing: ClipPlayback | null = null;
@@ -232,29 +252,62 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     }
   }
 
+  const searching = (): boolean => starting || run?.status === "running";
+
+  /** Takes a run the server reported: proposals of a finished run replace the cards; a running one is followed until it ends. */
+  async function takeRun(next: ShortsRun | null): Promise<void> {
+    window.clearTimeout(pollTimer);
+    run = next;
+    if (next?.status === "done" && next.result && next.id !== shownRunId) {
+      shownRunId = next.id;
+      suggestions = next.result.suggestions.map((clip) => ({ ...clip }));
+      try {
+        transcript = await api.transcript();
+      } catch {
+        // the cards still show without the excerpt text
+      }
+    }
+    if (disposed) return;
+    suggestButton.disabled = searching() || state?.project.transcript.status !== "done";
+    renderSuggestions();
+    if (next?.status === "running") pollTimer = window.setTimeout(() => void follow(), RUN_POLL_MS);
+  }
+
+  /** Asks the server how the run is doing. A failed look is shown, with the retry; the page keeps asking while the run is active. */
+  async function follow(): Promise<void> {
+    try {
+      const { run: latest } = await api.shortsRun();
+      requestError = null;
+      await takeRun(latest);
+    } catch (error) {
+      if (disposed) return;
+      requestError = t("pj.cl.run.failed.request", { message: error instanceof ApiError ? error.code : error instanceof Error ? error.message : "?" });
+      renderSuggestions();
+      // a short outage must not end the watching: the run goes on server-side
+      if (run?.status === "running") pollTimer = window.setTimeout(() => void follow(), RUN_POLL_MS * 3);
+    }
+  }
+
   function suggest(): void {
-    searching = true;
+    // a second click while a run is active starts nothing: the server hands the active run back, and the button is disabled anyway
+    if (searching()) return;
+    starting = true;
+    requestError = null;
     suggestButton.disabled = true;
     renderSuggestions();
-    void hooks.run(async () => {
+    void (async () => {
       try {
-        const [result, file] = await Promise.all([api.suggestClips(DEFAULT_CLIP_LIMIT, llmToggle.checked), api.transcript()]);
-        transcript = file;
-        suggestions = result.suggestions;
-        source = result.source;
-        suggested = true;
-        const llm = result.llmUsed ? "used" : result.llmAvailable ? "failed" : "unavailable";
-        note = llmToggle.checked ? banner(llm === "used" ? "info" : "warn", t(`pj.cl.llm.${llm}`), "pj-cl-llm-note") : null;
-        note?.setAttribute("data-state", llm);
-        if (result.llmFailure !== null) note?.setAttribute("data-failure", result.llmFailure);
-      } finally {
-        searching = false;
-        if (!disposed) {
-          suggestButton.disabled = state?.project.transcript.status !== "done";
-          renderSuggestions();
-        }
+        const { run: started } = await api.suggestClips(DEFAULT_CLIP_LIMIT, llmToggle.checked);
+        starting = false;
+        await takeRun(started);
+      } catch (error) {
+        starting = false;
+        if (disposed) return;
+        requestError = t("pj.cl.run.failed.request", { message: error instanceof ApiError ? error.code : error instanceof Error ? error.message : "?" });
+        suggestButton.disabled = state?.project.transcript.status !== "done";
+        renderSuggestions();
       }
-    });
+    })();
   }
 
   /** Moves the in or out point of one excerpt of a proposal by words and redraws only its card, keeping the keyboard focus on the button. */
@@ -340,16 +393,52 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     return el;
   }
 
+  /** What the model did in the finished run: used, or why it was not (the rules answered instead). */
+  function modelNote(result: NonNullable<ShortsRun["result"]>): HTMLElement | null {
+    if (!result.llmAsked) return null;
+    const state = result.llmUsed ? "used" : "failed";
+    const el = banner(result.llmUsed ? "info" : "warn", result.llmUsed ? t("pj.cl.llm.used") : `${t("pj.cl.llm.failed")} ${result.llmFailure ? t("pj.cl.llm.reason", { reason: llmReason(result.llmFailure) }) : ""}`.trim(), "pj-cl-llm-note");
+    el.setAttribute("data-state", state);
+    if (result.llmFailure !== null) el.setAttribute("data-failure", result.llmFailure);
+    return el;
+  }
+
+  /** A clear reason class for a run or a click that failed, with the way to try again. */
+  function failureBlock(): HTMLElement | null {
+    const reason = run?.status === "failed" && !starting ? run.error : null;
+    if (reason === null && requestError === null) return null;
+    const el = banner("error", reason !== null ? t(`pj.cl.run.failed.${reason}` as MessageKey) : (requestError ?? ""), "pj-cl-run-error");
+    el.setAttribute("data-reason", reason ?? "request");
+    if (reason === "server_error" && run?.detail) el.append(h("details", {}, h("summary", {}, t("pj.job.details")), h("pre", { class: "job-raw" }, run.detail)));
+    el.append(h("div", { class: "row" }, h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-cl-retry", disabled: searching(), onclick: () => suggest() }, t("pj.cl.run.retry"))));
+    return el;
+  }
+
+  function progressBlock(): HTMLElement | null {
+    if (!searching()) return null;
+    const stage = starting ? "queued" : (run?.stage ?? "queued");
+    const key = (["transcript", "model", "rules", "queued"].includes(stage) ? `pj.cl.run.${stage}` : "pj.cl.run.queued") as MessageKey;
+    return h(
+      "div",
+      { class: "stack", role: "status", "aria-live": "polite", "data-testid": "pj-cl-searching", "data-stage": stage },
+      h("p", { class: "ws-now" }, t("pj.cl.suggesting")),
+      h("p", { class: "hint", "data-testid": "pj-cl-searching-stage" }, t(key)),
+    );
+  }
+
   function renderSuggestions(): void {
     cards = [];
+    const done = run?.status === "done" && run.result !== null && !searching();
+    const result = done ? run?.result : null;
     setChildren(
       suggestionsHost,
-      searching ? h("p", { class: "hint", "data-testid": "pj-cl-searching" }, t("pj.cl.suggesting")) : null,
-      note,
-      suggested && !searching ? h("h4", {}, t("pj.cl.found", { count: suggestions.length })) : null,
-      suggested && !searching && suggestions.length > 0 ? h("p", { class: "hint", "data-testid": "pj-cl-source", "data-source": source }, t(`pj.cl.source.${source}`)) : null,
-      suggested && !searching && suggestions.length === 0 ? h("p", { class: "hint", "data-testid": "pj-cl-none" }, t("pj.cl.none")) : null,
-      ...(searching ? [] : suggestions.map((_, index) => buildCard(index))),
+      progressBlock(),
+      failureBlock(),
+      result ? modelNote(result) : null,
+      result ? h("h4", {}, t("pj.cl.found", { count: suggestions.length })) : null,
+      result && suggestions.length > 0 ? h("p", { class: "hint", "data-testid": "pj-cl-source", "data-source": result.source }, t(`pj.cl.source.${result.source}`)) : null,
+      result && suggestions.length === 0 ? h("p", { class: "hint", "data-testid": "pj-cl-none" }, t("pj.cl.none")) : null,
+      ...(result ? suggestions.map((_, index) => buildCard(index)) : []),
     );
     syncCardRenders();
   }
@@ -532,7 +621,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     state = next;
     llmHint.textContent = t(next.settings.llmRemote ? "pj.cl.llm.hint.remote" : "pj.cl.llm.hint");
     const transcriptReady = next.project.transcript.status === "done";
-    suggestButton.disabled = searching || !transcriptReady;
+    suggestButton.disabled = searching() || !transcriptReady;
     needTranscript.hidden = transcriptReady;
     if (!transcriptReady) {
       paintTranscript(next);
@@ -552,6 +641,8 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
         saved = await api.clips();
         if (!disposed) renderSaved();
       });
+      // a run the server started (before a refresh of the page, or in another window) shows its progress or its proposals again
+      void follow();
     }
     if (!next.settings.llm) llmToggle.checked = false;
     if (canPlay !== playable) {
@@ -585,6 +676,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     update,
     dispose() {
       disposed = true;
+      window.clearTimeout(pollTimer);
       stopWatching?.();
       el.replaceChildren();
     },

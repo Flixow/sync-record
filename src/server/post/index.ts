@@ -11,6 +11,7 @@ import { thumbnailPreviewsHandler } from "./thumbnail-previews.js";
 import { renderHandler } from "./render.js";
 import { cutPreviewHandler } from "./render-audio.js";
 import { shortPreviewHandler } from "./short-preview.js";
+import { ShortsRuns } from "./shorts-suggest.js";
 import { transcribeHandler } from "./transcribe.js";
 
 /** Everything post-production owns: the project store and the job queue with its handlers. */
@@ -18,6 +19,8 @@ export class PostProduction {
   readonly store: ProjectStore;
   readonly jobs: JobRunner;
   readonly asr: AsrEngine;
+  /** The "Suggest shorts" runs: server-side, one per project, stored next to it. */
+  readonly shorts = new ShortsRuns(() => this);
   /** Resolves when persisted jobs are loaded and the ones a crash interrupted are recovered. */
   readonly ready: Promise<void>;
 
@@ -45,6 +48,7 @@ export class PostProduction {
   async idle(): Promise<void> {
     await this.ready;
     await this.jobs.idle();
+    await this.shorts.idle();
   }
 
   async close(): Promise<void> {

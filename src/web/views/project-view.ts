@@ -428,8 +428,11 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
   function syncEditor(): void {
     const editing = shownStep === "episode" && timelineReady;
     tlDock.hidden = !editing;
+    // the episode step with a timeline is the editor proper (the native context menu stays off there only)
     workspace.classList.toggle("ws-nle", editing);
-    el.classList.toggle("shell-nle", editing);
+    // one shell for every step: the CSS keeps the header and the step bar where they are and only changes the columns below them
+    el.classList.add("shell-editor");
+    el.dataset.step = shownStep;
   }
 
   /** The live transcript asks for what exists at most this often (the file is rewritten every two seconds). */
