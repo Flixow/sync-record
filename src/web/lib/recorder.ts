@@ -51,6 +51,7 @@ export class TrackRecorder {
   private stallTimer: number | null = null;
   /** Client clock instant of the last chunk that carried data, before the stop was asked for. */
   private lastDataMs = 0;
+  private hiddenAtMs = 0;
   private stopAsked = false;
   recording!: LocalRecording;
 
@@ -164,7 +165,10 @@ export class TrackRecorder {
   /** A device can stop delivering without the track ending or muting (the browser fired `ended` 12 s late in a real session): no chunk for `STALL_MS` ends the recording. */
   private watchStall(): void {
     this.stallTimer = window.setInterval(() => {
-      if (this.recorder?.state === "recording" && clientNowMs() - this.lastDataMs > STALL_MS) void this.stop("stalled");
+      // A hidden tab has its timers (and so the chunks of the recorder) throttled, down to one wake-up a minute: no chunk there says nothing about the
+      // device. The silence counts from the last chunk or from the last time the tab was hidden, whichever is later.
+      if (document.visibilityState !== "visible") this.hiddenAtMs = clientNowMs();
+      if (this.recorder?.state === "recording" && clientNowMs() - Math.max(this.lastDataMs, this.hiddenAtMs) > STALL_MS) void this.stop("stalled");
     }, TIMESLICE_MS);
   }
 
