@@ -137,19 +137,40 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await page.getByTestId("pj-ex-captions").uncheck();
   });
 
-  await test.step("suggestions come with reasons, an excerpt and a range, and the model is only asked when ticked", async () => {
+  await test.step("proposals are there without a click, with reasons, an excerpt and a range; the model is off and says why", async () => {
     await openStep(page, "shorts");
-    await expect(page.getByTestId("pj-cl-llm")).not.toBeChecked();
-    await page.getByTestId("pj-cl-suggest").click();
+    // the transcript was rewritten after the job made its proposals: the server noticed and the page is shown the new ones
     await expect(card).toBeVisible();
+    await expect(page.getByTestId("pj-cl-suggest")).toHaveText("Propose again");
     await expect(page.getByTestId("pj-cl-llm-note")).toHaveCount(0);
     await expect(card.locator("li[data-reason]").first()).toBeVisible();
     await expect(card.getByTestId("pj-cl-text")).toContainText("The new model reads the whole file");
     await expect(card.getByTestId("pj-cl-range")).toContainText("Ala");
-    // a server without a model says so up front: the toggle is off and cannot be ticked, the rule-based list stays
-    await expect(page.getByTestId("pj-cl-llm-off")).toBeVisible();
-    await expect(page.getByTestId("pj-cl-llm")).toBeDisabled();
+    // a server without a model says so before anyone clicks: the priced control is off, with the reason, and the rules' list stays
+    await expect(page.getByTestId("pj-cl-model-none")).toBeVisible();
+    await expect(page.getByTestId("pj-cl-model-ask")).toBeDisabled();
     await expect(page.getByTestId("pj-cl-source")).toHaveAttribute("data-source", "rule");
+    const count = await page.getByTestId("pj-cl-card").count();
+    expect(count).toBeGreaterThanOrEqual(1);
+    expect(count).toBeLessThanOrEqual(3);
+    // a discard persists across a reload
+    const gone = await card.getAttribute("data-id");
+    await card.getByTestId("pj-cl-discard").click();
+    await expect(page.getByTestId("pj-cl-card")).toHaveCount(count - 1);
+    await page.reload();
+    await openStep(page, "shorts");
+    await expect(page.getByTestId("pj-cl-source").or(page.getByTestId("pj-cl-none"))).toBeVisible();
+    await expect(page.locator(`[data-testid="pj-cl-card"][data-id="${gone}"]`)).toHaveCount(0);
+    // propose again brings the best of the rest (never the discarded one)
+    await page.getByTestId("pj-cl-suggest").click();
+    await expect(page.getByTestId("pj-cl-searching")).toBeHidden({ timeout: 30_000 });
+    await expect(page.locator(`[data-testid="pj-cl-card"][data-id="${gone}"]`)).toHaveCount(0);
+    // the fixture has one proposal and the next steps need it: dropping the stored file makes the server compute the list again
+    await rm(path.join(projectDir, "shorts-proposals.json"));
+    await page.reload();
+    await openStep(page, "shorts");
+    await expect(card).toBeVisible();
+    await expect(page.locator(`[data-testid="pj-cl-card"][data-id="${gone}"]`)).toHaveCount(1);
   });
 
   await test.step("the in and out points move one word at a time", async () => {
@@ -205,10 +226,27 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
       llmFailure: null,
       suggestions: [{ id: "clip-c2-recorded", s: Math.min(parts[0]?.s ?? 0, parts[1]?.s ?? 0), e: Math.max(parts[0]?.e ?? 0, parts[1]?.e ?? 0), score: 9, reasons: ["agent", "compilation"], title: "The cache story, backwards", hook: "Nobody expected it.", why: "Opens on the payoff.", speakers: [PID], source: "agent", segments: parts }],
     };
-    // the page follows a server-side run: both the click (POST) and the look (GET) get the finished recorded run
-    const recordedRun = { run: { id: "recorded-run", status: "done", stage: null, params: { limit: 4, llm: true, count: 4 }, startedAtMs: 1, endedAtMs: 2, error: null, detail: null, result: { ...recorded, llmAsked: true } } };
-    await page.route("**/project/clips/suggest", (route) => route.fulfill({ status: route.request().method() === "POST" ? 202 : 200, json: recordedRun }));
-    await page.getByTestId("pj-cl-suggest").click();
+    // the page follows a server-side run: both the click (POST) and the look (GET) get the finished recorded run, and the proposals it stored are read from the server
+    const recordedRun = { run: { id: "recorded-run", status: "done", stage: null, params: { llm: true, count: 4 }, startedAtMs: 1, endedAtMs: 2, error: null, detail: null, result: { ...recorded, llmAsked: true } } };
+    const offer = { available: true, local: false, model: "claude-opus-5-5", estimate: { inputTokens: 21_000, typicalOutputTokens: 2500, maxOutputTokens: 16_096, usdTypical: 0.1675, usdMax: 0.5072 } };
+    let modelRequests = 0;
+    await page.route("**/project/clips/suggest", (route) => {
+      if (route.request().method() === "POST") modelRequests += 1;
+      // no run exists before the click, as on a project nobody asked the model about
+      return route.fulfill({ status: route.request().method() === "POST" ? 202 : 200, json: modelRequests > 0 ? recordedRun : { run: null } });
+    });
+    await page.route("**/project/clips/proposals", (route) => route.fulfill({ json: { status: "ready", proposals: modelRequests > 0 ? recorded.suggestions : [], source: modelRequests > 0 ? "agent" : "rule", runId: modelRequests > 0 ? "recorded-run" : null, createdAtMs: modelRequests > 0 ? 9 : 5, model: offer } }));
+    await page.reload();
+    await openStep(page, "shorts");
+    // the priced control shows what the request would cost before anyone clicks, and nothing was asked yet
+    await expect(page.getByTestId("pj-cl-model-cost")).toContainText("about 0.17 USD");
+    await expect(page.getByTestId("pj-cl-model-cost")).toContainText("at most 0.51 USD");
+    await expect(page.getByTestId("pj-cl-model-cost")).toContainText("estimate");
+    await expect(page.getByTestId("pj-cl-model-remote")).toBeVisible();
+    expect(modelRequests).toBe(0);
+    await page.getByTestId("pj-cl-model-ask").click();
+    await expect(page.getByTestId("pj-cl-llm-note")).toHaveAttribute("data-state", "used");
+    expect(modelRequests).toBe(1);
     const compilation = page.getByTestId("pj-cl-card").first();
     await expect(compilation).toHaveAttribute("data-segments", "2");
     await expect(compilation.getByTestId("pj-cl-hook")).toContainText("Nobody expected it.");
@@ -262,6 +300,7 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     expect(renderBody.params.range).toBeUndefined();
     await page.unroute("**/project/jobs");
     await page.unroute("**/project/clips/suggest");
+    await page.unroute("**/project/clips/proposals");
     await saved.getByTestId("pj-cl-delete").click();
     await expect(saved).toHaveCount(0);
     await expect(page.getByTestId("pj-cl-row")).toHaveCount(0);
@@ -439,7 +478,7 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
 
   await test.step("the screen follows the language", async () => {
     await page.getByTestId("lang-pl").click();
-    await expect(page.getByTestId("pj-cl-suggest")).toHaveText("Zaproponuj shorty");
+    await expect(page.getByTestId("pj-cl-suggest")).toHaveText("Zaproponuj ponownie");
     await expect(page.getByTestId("pj-pub-draft")).toHaveText("Przygotuj tytuł i opis");
     await expect(page.getByTestId("pj-ex-clean-note")).toContainText("domyślnie wyłączone");
   });

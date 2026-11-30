@@ -10,7 +10,7 @@ import { buildShortsPrompt, validateShorts, type ShortsCompression, type ShortsI
 import { DEFAULT_SHORTS_TIMEOUT_MS, type LlmClient } from "./llm.js";
 
 /** Room for the model's thinking (Opus thinks before it answers) and for up to four shorts of up to six segments each. */
-const MAX_ANSWER_TOKENS = 12_000;
+export const MAX_ANSWER_TOKENS = 12_000;
 
 export interface AgentClipsInput extends ShortsInput {
   /** Timeout of the call. 120000 */
