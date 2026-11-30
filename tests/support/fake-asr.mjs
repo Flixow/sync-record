@@ -1,7 +1,6 @@
-import { statSync, writeFileSync } from "node:fs";
+import { statSync } from "node:fs";
 import process from "node:process";
-
-const request = JSON.parse(process.argv[2]);
+import { createInterface } from "node:readline";
 
 /**
  * Two words by default. Asked for Polish (`lang: "pl"`) it answers with a long talk, so that a spec can scroll the transcript:
@@ -21,14 +20,24 @@ function talk(file) {
   return words;
 }
 
-const files = (request.files ?? []).map((file) => ({
-  lang: request.lang ?? "en",
-  words:
-    request.lang === "pl"
-      ? talk(file)
-      : [
-          { w: "Hello,", s: 0.2, e: 0.5 },
-          { w: "world.", s: 0.6, e: 1.0 },
-        ],
-}));
-writeFileSync(request.out, JSON.stringify({ files }));
+const answer = (request) =>
+  (request.files ?? []).map((file) => {
+    if (request.op === "detect") return { lang: "en", prob: 1, sec: 1 };
+    return {
+      lang: request.lang ?? "en",
+      words:
+        request.lang === "pl"
+          ? talk(file)
+          : [
+              { w: "Hello,", s: 0.2, e: 0.5 },
+              { w: "world.", s: 0.6, e: 1.0 },
+            ],
+    };
+  });
+
+// the worker protocol of src/server/post/asr.ts: one JSON request per line in, one JSON reply per line out
+process.stdout.write(`${JSON.stringify({ ready: true })}\n`);
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const request = JSON.parse(line);
+  process.stdout.write(`${JSON.stringify({ id: request.id, files: answer(request) })}\n`);
+});

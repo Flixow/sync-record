@@ -6,7 +6,7 @@ import { buildCues, toSrt, toTxt, toVtt, validateSrt, validateVtt, type Transcri
 import type { PostProduction } from "./index.js";
 import { mixIsStale } from "./conform.js";
 import { freeBytes } from "./jobs.js";
-import { TRANSCRIPT_FILE } from "./transcribe.js";
+import { TRANSCRIPT_FILE, TRANSCRIPT_PARTIAL_FILE } from "./transcribe.js";
 import { layoutSources, resolveScenes } from "./layout-plan.js";
 import { microphoneLevels } from "./mic-levels.js";
 import { parseScenes, readScenes, saveScenes } from "./scenes-store.js";
@@ -103,7 +103,7 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
       mixStale,
       jobs: post.jobs.list(sid).slice(0, 30),
       disk: { freeBytes: free, minFreeBytes: post.config.post.minFreeBytes },
-      settings: { loudnessLufs: post.config.post.loudnessLufs, truePeakDb: post.config.post.truePeakDb, retention: post.config.post.retention, llm: post.config.post.llm !== null, llmRemote: post.config.post.llm !== null && llmTransport(post.config.post.llm.url ?? "")?.local !== true },
+      settings: { loudnessLufs: post.config.post.loudnessLufs, truePeakDb: post.config.post.truePeakDb, retention: post.config.post.retention, autoPrepare: post.config.post.autoPrepare, llm: post.config.post.llm !== null, llmRemote: post.config.post.llm !== null && llmTransport(post.config.post.llm.url ?? "")?.local !== true },
     });
     return true;
   }
@@ -183,6 +183,11 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
       return true;
     }
     const format = rest[1];
+    if (format === "partial") {
+      // what a running transcript job has so far (404 when none runs): never a source for exports, the words may still change
+      await serveProjectFile(req, res, post.store.dir(sid), TRANSCRIPT_PARTIAL_FILE);
+      return true;
+    }
     if (format !== "srt" && format !== "vtt" && format !== "txt") throw new HttpError(404, "not_found");
     const transcript = await readFile(file, "utf8").then((text) => JSON.parse(text) as TranscriptFile, () => null);
     if (!transcript) throw new HttpError(404, "transcript_not_found");

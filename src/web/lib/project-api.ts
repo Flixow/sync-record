@@ -7,7 +7,7 @@ import type { PublishDraft, ThumbnailKind } from "../../shared/publish.js";
 import type { Span } from "../../shared/scene-plan.js";
 import type { Scene, SceneOverride, ScenePlan } from "../../shared/scenes.js";
 import type { Silence } from "../../shared/silence.js";
-import type { TranscriptFile } from "../../shared/transcript.js";
+import type { PartialTranscript, TranscriptFile } from "../../shared/transcript.js";
 import { ApiError } from "./api.js";
 
 export interface ProjectState {
@@ -16,7 +16,7 @@ export interface ProjectState {
   mixStale: boolean;
   jobs: JobRecord[];
   disk: { freeBytes: number | null; minFreeBytes: number };
-  settings: { loudnessLufs: number; truePeakDb: number; retention: string; llm: boolean; llmRemote: boolean };
+  settings: { loudnessLufs: number; truePeakDb: number; retention: string; llm: boolean; llmRemote: boolean; autoPrepare: boolean };
 }
 
 /** The saved edit decision list of a project; `rev` counts its saves. */
@@ -187,6 +187,8 @@ export class ProjectApi implements EdlBackend, ScenesBackend {
   startJob = (kind: string, params: Record<string, unknown> = {}) => call<JobRecord>(this.token, "POST", this.path("/jobs"), { kind, params });
   cancelJob = (id: string) => call<JobRecord>(this.token, "POST", this.path(`/jobs/${id}/cancel`));
   transcript = () => call<TranscriptFile>(this.token, "GET", this.path("/transcript"));
+  /** What a running transcript job has so far; rejects with a 404 `ApiError` when none runs. */
+  transcriptPartial = () => call<PartialTranscript>(this.token, "GET", this.path("/transcript/partial"));
   edl = () => call<EdlFile>(this.token, "GET", this.path("/edl"));
   saveEdl = (baseRev: number, removed: Range[], keepalive = false) => call<EdlFile>(this.token, "PUT", this.path("/edl"), { baseRev, removed }, keepalive);
   silences = (query: SilenceQuery) => call<SilenceReport>(this.token, "GET", this.path(`/silences?minSilenceMs=${Math.round(query.minSilenceMs)}&keepMs=${Math.round(query.keepMs)}`));
