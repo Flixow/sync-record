@@ -41,7 +41,7 @@ const ANTHROPIC_VERSION = "2023-06-01";
  * Opus 5.5 always thinks before it answers (it cannot be turned off) and the thinking counts toward `max_tokens`, so the
  * answer limit of a prompt is raised by this much for provider "anthropic": a ceiling, billed only for what is used.
  */
-const ANTHROPIC_THINKING_HEADROOM_TOKENS = 4096;
+export const ANTHROPIC_THINKING_HEADROOM_TOKENS = 4096;
 
 export interface LlmSettings {
   /** Base URL of the server, for example http://127.0.0.1:8080; null turns the model off (provider "anthropic": null means the Anthropic API). */
@@ -54,6 +54,9 @@ export interface LlmSettings {
   provider: LlmProviderName;
   /** Sent as `Authorization: Bearer` (provider "anthropic": as `x-api-key`); null sends no credential. Never logged, never returned to the browser. */
   apiKey: string | null;
+  /** What the host pays per million input and output tokens (USD), for the estimate shown before a priced click; both or neither. */
+  priceInUsdPerMTok?: number;
+  priceOutUsdPerMTok?: number;
 }
 
 export interface LlmPrompt {

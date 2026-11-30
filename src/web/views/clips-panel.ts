@@ -1,4 +1,4 @@
-import { adjustClip, clipLengthMs, clipSegments, DEFAULT_CLIP_LIMIT, REASON_TEXT, segmentText, wordStep, type ClipProject, type ClipSuggestion } from "../../shared/clips.js";
+import { adjustClip, clipLengthMs, clipSegments, REASON_TEXT, segmentText, wordStep, type ClipProject, type ClipSuggestion } from "../../shared/clips.js";
 import type { Range } from "../../shared/edl.js";
 import { trimTo } from "../../shared/lexicon.js";
 import { presetById } from "../../shared/presets.js";
@@ -7,6 +7,7 @@ import type { TranscriptFile } from "../../shared/transcript.js";
 import { ApiError } from "../lib/api.js";
 import { h, setChildren } from "../lib/dom.js";
 import type { ClipsFile, ProjectApi, ProjectState } from "../lib/project-api.js";
+import type { ProposalsView } from "../../shared/shorts-proposals.js";
 import type { ShortsRun } from "../../shared/shorts-run.js";
 import { formatClock } from "../lib/time.js";
 import { getLang, t, type MessageKey } from "../i18n/index.js";
@@ -58,6 +59,8 @@ export interface ClipsPanel {
   el: HTMLElement;
   /** The page's latest state: the render jobs, the transcript status and whether the media are there. */
   update(state: ProjectState): void;
+  /** Looks at the server's proposals again (the Shorts step was opened): a list made for an older transcript or episode edit has been replaced by then. */
+  refresh(): void;
   dispose(): void;
 }
 
@@ -66,10 +69,17 @@ const clipJob = (jobs: JobRecord[], id: string): JobRecord | undefined => jobs.f
 /** The newest rough cut of a clip. */
 const cutJob = (jobs: JobRecord[], id: string): JobRecord | undefined => jobs.filter((job) => job.kind === "short-preview" && job.params.clip === id).sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
 
+/** A price in USD for the page's language: two decimals, "<0.01" for less than a cent. */
+function usd(amount: number): string {
+  return amount < 0.005 ? t("pj.cl.model.cheap") : new Intl.NumberFormat(getLang(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount);
+}
+
 /**
- * Shorts: the model's proposals (single moments and compilations of excerpts from the whole episode, each an ordered list of
- * segments), a rough cut made by ffmpeg to watch before deciding, approving a proposal and rendering an approved short with
- * captions. In and out points of every excerpt move word by word. The proposals stay on screen across the page's refreshes.
+ * Shorts: the proposals (the rules' two or three single moments, which the server makes when the transcript is written and keeps;
+ * on a priced click also the model's, with compilations of excerpts from the whole episode), a rough cut made by ffmpeg to
+ * watch before deciding, approving a proposal and rendering an approved short with captions. In and out points of every excerpt
+ * move word by word. The proposals are the server's: they stay on screen across refreshes, a discard persists, and a list made
+ * for an older transcript or episode edit is replaced before it is shown.
  */
 export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel {
   let state: ProjectState | null = null;
@@ -79,8 +89,14 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
   let cards: HTMLElement[] = [];
   /** The newest run of "Suggest shorts" the server told us about: it is the server's, so it survives a refresh of the page. */
   let run: ShortsRun | null = null;
-  /** The run whose proposals are in `suggestions` (they are edited on the page: moved points, discarded cards). */
-  let shownRunId: string | null = null;
+  /** What the server keeps as the proposals (null: not asked yet). */
+  let view: ProposalsView | null = null;
+  /** Identity of the stored list that is in `suggestions` (they are edited on the page: moved points, discarded cards); a new list replaces them. */
+  let shownList: string | null = null;
+  /** The newest run whose end was already taken into account. */
+  let handledRunId: string | null = null;
+  /** Orders the looks at the server's proposals: an answer that is not the newest is dropped. */
+  let proposalsSeq = 0;
   /** The click is on its way to the server, before the run exists. */
   let starting = false;
   /** Why the click or the last look at the server's run failed (no run to blame). */
@@ -91,15 +107,16 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
   let playing: ClipPlayback | null = null;
   let stopWatching: (() => void) | null = null;
   let initialised = false;
+  let lastTranscriptStamp: string | null = null;
   let disposed = false;
   /** The captions style chosen for each approved short; it is a choice of the next render, not part of the short. */
   const captionChoice = new Map<string, string>();
 
-  const llmToggle = h("input", { type: "checkbox", "data-testid": "pj-cl-llm" });
-  const llmHint = h("span", { class: "hint ex-hint", "data-testid": "pj-cl-llm-hint" }, t("pj.cl.llm.hint"));
-  const llmOff = banner("info", t("pj.cl.llm.off"), "pj-cl-llm-off");
-  llmOff.hidden = true;
-  const suggestButton = h("button", { type: "button", class: "btn btn-primary", "data-testid": "pj-cl-suggest", onclick: () => suggest() }, t("pj.cl.suggest"));
+  const suggestButton = h("button", { type: "button", class: "btn btn-primary", "data-testid": "pj-cl-suggest", onclick: () => suggest(false) }, t("pj.cl.suggest"));
+  // the one place the paid model is reached from: it names its price before the click, and a click is one request
+  const modelButton = h("button", { type: "button", class: "btn", "data-testid": "pj-cl-model-ask", onclick: () => suggest(true) }, t("pj.cl.model.ask"));
+  const modelInfo = h("div", { class: "stack", "data-testid": "pj-cl-model-info" });
+  const modelHost = h("div", { class: "stack clip-model", "data-testid": "pj-cl-model" }, h("div", { class: "row" }, modelButton), modelInfo);
   const transcribeButton = h("button", { type: "button", class: "btn btn-primary", "data-testid": "pj-cl-transcribe", onclick: () => hooks.transcribe() }, t("pj.cl.transcribe"));
   const transcribeStatus = h("div", { class: "stack", "data-testid": "pj-cl-tr-status" });
   const langHost = h("div", {}, hooks.languageField("pj-cl-tr-lang"));
@@ -253,22 +270,71 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
   }
 
   const searching = (): boolean => starting || run?.status === "running";
+  const transcriptDone = (): boolean => state?.project.transcript.status === "done";
+  const message = (error: unknown): string => t("pj.cl.run.failed.request", { message: error instanceof ApiError ? error.code : error instanceof Error ? error.message : "?" });
 
-  /** Takes a run the server reported: proposals of a finished run replace the cards; a running one is followed until it ends. */
+  /** What the priced model control says before a click: the estimate of this run, whether the transcript leaves the server, or why the control is off. */
+  function paintModel(): void {
+    const offer = view?.model;
+    const ready = view?.status === "ready" && offer !== undefined;
+    modelHost.hidden = !transcriptDone() || !ready;
+    if (!ready) return;
+    const estimate = offer.estimate;
+    modelButton.disabled = searching() || !offer.available || estimate === null;
+    const lines: (HTMLElement | null)[] = [];
+    if (!offer.available) lines.push(h("p", { class: "hint", "data-testid": "pj-cl-model-none" }, t("pj.cl.model.none")));
+    else if (estimate !== null) {
+      const tokens = estimate.inputTokens.toLocaleString(getLang());
+      const model = offer.model ?? "";
+      // a price the host set or the code knows is shown whatever the address; without one, a model on this machine has no per-call price
+      const cost = estimate.usdTypical !== null && estimate.usdMax !== null ? t("pj.cl.model.cost", { typical: usd(estimate.usdTypical), max: usd(estimate.usdMax), model }) : offer.local ? t("pj.cl.model.cost.local", { model, tokens }) : t("pj.cl.model.cost.tokens", { model, tokens });
+      lines.push(h("p", { class: "hint", "data-testid": "pj-cl-model-cost", "data-usd-typical": String(estimate.usdTypical ?? ""), "data-usd-max": String(estimate.usdMax ?? "") }, cost));
+      if (!offer.local) lines.push(h("p", { class: "hint", "data-testid": "pj-cl-model-remote" }, t("pj.cl.model.remote")));
+    }
+    setChildren(modelInfo, ...lines);
+  }
+
+  /** Asks the server for the stored proposals (it recomputes first when they are stale). A list that is new to the page replaces the cards; the same list leaves them as they are, edits included. */
+  async function loadProposals(): Promise<void> {
+    if (!transcriptDone() || disposed) return;
+    const seq = ++proposalsSeq;
+    try {
+      const next = await api.proposals();
+      if (disposed || seq !== proposalsSeq) return;
+      requestError = null;
+      view = next;
+      const list = `${next.source}|${next.runId ?? ""}|${next.createdAtMs}`;
+      if (next.status === "ready" && list !== shownList) {
+        shownList = list;
+        suggestions = next.proposals.map((clip) => ({ ...clip }));
+        try {
+          const words = await api.transcript();
+          if (disposed || seq !== proposalsSeq) return;
+          transcript = words;
+        } catch {
+          // the cards still show without the excerpt text
+        }
+      }
+    } catch (error) {
+      if (disposed || seq !== proposalsSeq) return;
+      requestError = message(error);
+    }
+    suggestButton.disabled = searching() || !transcriptDone();
+    paintModel();
+    renderSuggestions();
+  }
+
+  /** Takes a run the server reported: one that ended brings the stored proposals in; a running one is followed until it ends. */
   async function takeRun(next: ShortsRun | null): Promise<void> {
     window.clearTimeout(pollTimer);
     run = next;
-    if (next?.status === "done" && next.result && next.id !== shownRunId) {
-      shownRunId = next.id;
-      suggestions = next.result.suggestions.map((clip) => ({ ...clip }));
-      try {
-        transcript = await api.transcript();
-      } catch {
-        // the cards still show without the excerpt text
-      }
+    if (next && next.status !== "running" && next.id !== handledRunId) {
+      handledRunId = next.id;
+      if (next.status === "done") await loadProposals();
     }
     if (disposed) return;
-    suggestButton.disabled = searching() || state?.project.transcript.status !== "done";
+    suggestButton.disabled = searching() || !transcriptDone();
+    paintModel();
     renderSuggestions();
     if (next?.status === "running") pollTimer = window.setTimeout(() => void follow(), RUN_POLL_MS);
   }
@@ -278,33 +344,38 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     try {
       const { run: latest } = await api.shortsRun();
       requestError = null;
+      // a run that ended before this page opened was handled by the stored proposals the page asked for itself
+      if (handledRunId === null && latest && latest.status !== "running") handledRunId = latest.id;
       await takeRun(latest);
     } catch (error) {
       if (disposed) return;
-      requestError = t("pj.cl.run.failed.request", { message: error instanceof ApiError ? error.code : error instanceof Error ? error.message : "?" });
+      requestError = message(error);
       renderSuggestions();
       // a short outage must not end the watching: the run goes on server-side
       if (run?.status === "running") pollTimer = window.setTimeout(() => void follow(), RUN_POLL_MS * 3);
     }
   }
 
-  function suggest(): void {
-    // a second click while a run is active starts nothing: the server hands the active run back, and the button is disabled anyway
+  /** "Propose again" (the rules, free) or, from the priced control, one request to the model. */
+  function suggest(model: boolean): void {
+    // a second click while a run is active starts nothing: the server hands the active run back, and the buttons are disabled anyway
     if (searching()) return;
     starting = true;
     requestError = null;
     suggestButton.disabled = true;
+    paintModel();
     renderSuggestions();
     void (async () => {
       try {
-        const { run: started } = await api.suggestClips(DEFAULT_CLIP_LIMIT, llmToggle.checked);
+        const { run: started } = await api.suggestClips(model);
         starting = false;
         await takeRun(started);
       } catch (error) {
         starting = false;
         if (disposed) return;
-        requestError = t("pj.cl.run.failed.request", { message: error instanceof ApiError ? error.code : error instanceof Error ? error.message : "?" });
-        suggestButton.disabled = state?.project.transcript.status !== "done";
+        requestError = message(error);
+        suggestButton.disabled = !transcriptDone();
+        paintModel();
         renderSuggestions();
       }
     })();
@@ -410,7 +481,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     const el = banner("error", reason !== null ? t(`pj.cl.run.failed.${reason}` as MessageKey) : (requestError ?? ""), "pj-cl-run-error");
     el.setAttribute("data-reason", reason ?? "request");
     if (reason === "server_error" && run?.detail) el.append(h("details", {}, h("summary", {}, t("pj.job.details")), h("pre", { class: "job-raw" }, run.detail)));
-    el.append(h("div", { class: "row" }, h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-cl-retry", disabled: searching(), onclick: () => suggest() }, t("pj.cl.run.retry"))));
+    el.append(h("div", { class: "row" }, h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-cl-retry", disabled: searching(), onclick: () => suggest(false) }, t("pj.cl.run.retry"))));
     return el;
   }
 
@@ -428,17 +499,18 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
 
   function renderSuggestions(): void {
     cards = [];
-    const done = run?.status === "done" && run.result !== null && !searching();
-    const result = done ? run?.result : null;
+    const ready = view?.status === "ready" && transcriptDone();
+    // the note of the model's run belongs to the list that run made; a newer list (the rules' again, a new transcript) has none
+    const result = run?.status === "done" && run.result && view?.runId === run.id ? run.result : null;
     setChildren(
       suggestionsHost,
       progressBlock(),
       failureBlock(),
       result ? modelNote(result) : null,
-      result ? h("h4", {}, t("pj.cl.found", { count: suggestions.length })) : null,
-      result && suggestions.length > 0 ? h("p", { class: "hint", "data-testid": "pj-cl-source", "data-source": result.source }, t(`pj.cl.source.${result.source}`)) : null,
-      result && suggestions.length === 0 ? h("p", { class: "hint", "data-testid": "pj-cl-none" }, t("pj.cl.none")) : null,
-      ...(result ? suggestions.map((_, index) => buildCard(index)) : []),
+      ready ? h("h4", {}, t("pj.cl.found", { count: suggestions.length })) : null,
+      ready && suggestions.length > 0 && view ? h("p", { class: "hint", "data-testid": "pj-cl-source", "data-source": view.source }, t(`pj.cl.source.${view.source}`)) : null,
+      ready && suggestions.length === 0 ? h("p", { class: "hint", "data-testid": "pj-cl-none" }, t("pj.cl.none")) : null,
+      ...(ready ? suggestions.map((_, index) => buildCard(index)) : []),
     );
     syncCardRenders();
   }
@@ -452,10 +524,15 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     syncCardRenders();
   }
 
-  /** Takes a proposal off the list; nothing is saved or deleted anywhere. */
+  /** Takes a proposal off the list for good: the server remembers it, so a reload does not bring it back. Nothing else is saved or deleted. */
   function discard(id: string): void {
     suggestions = suggestions.filter((item) => item.id !== id);
     renderSuggestions();
+    void api.discardProposal(id).catch((error: unknown) => {
+      if (disposed) return;
+      requestError = message(error);
+      renderSuggestions();
+    });
   }
 
   /** Saves the clip list on the revision the page knows; a list that changed in another window is loaded instead. */
@@ -619,9 +696,13 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
 
   function update(next: ProjectState): void {
     state = next;
-    llmHint.textContent = t(next.settings.llmRemote ? "pj.cl.llm.hint.remote" : "pj.cl.llm.hint");
     const transcriptReady = next.project.transcript.status === "done";
+    // the proposals are looked at again when the transcript is new (the job just finished, or it was made again)
+    const transcriptStamp = `${next.project.transcript.status}|${next.project.transcript.atMs ?? ""}`;
+    const transcriptChanged = transcriptStamp !== lastTranscriptStamp;
+    lastTranscriptStamp = transcriptStamp;
     suggestButton.disabled = searching() || !transcriptReady;
+    paintModel();
     needTranscript.hidden = transcriptReady;
     if (!transcriptReady) {
       paintTranscript(next);
@@ -630,13 +711,9 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
       const current = langHost.querySelector("select");
       if (current && !langHost.contains(document.activeElement) && current.value !== fresh.querySelector("select")?.value) setChildren(langHost, fresh);
     }
-    // a server without a model says so before anyone clicks: the proposals then come from the built-in rules (single moments only)
-    llmOff.hidden = next.settings.llm;
-    llmToggle.disabled = !next.settings.llm;
     const canPlay = next.project.mixProxy !== null;
     if (!initialised) {
       initialised = true;
-      llmToggle.checked = next.settings.llm;
       void hooks.run(async () => {
         saved = await api.clips();
         if (!disposed) renderSaved();
@@ -644,7 +721,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
       // a run the server started (before a refresh of the page, or in another window) shows its progress or its proposals again
       void follow();
     }
-    if (!next.settings.llm) llmToggle.checked = false;
+    if (transcriptReady && transcriptChanged) void loadProposals();
     if (canPlay !== playable) {
       playable = canPlay;
       renderSuggestions();
@@ -656,6 +733,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     renderSaved();
   }
 
+  modelHost.hidden = true;
   renderSuggestions();
 
   const el = h(
@@ -664,8 +742,8 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     explain,
     h("p", { class: "hint" }, t("pj.cl.lead")),
     needTranscript,
-    llmOff,
-    h("div", { class: "row" }, suggestButton, h("label", { class: "check" }, llmToggle, h("span", {}, t("pj.cl.llm"), llmHint))),
+    h("div", { class: "row" }, suggestButton),
+    modelHost,
     suggestionsHost,
     conflictHost,
     savedHost,
@@ -674,6 +752,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
   return {
     el,
     update,
+    refresh: () => void loadProposals(),
     dispose() {
       disposed = true;
       window.clearTimeout(pollTimer);

@@ -237,11 +237,11 @@ describe.runIf(hasFfmpeg())("project API through a fake gateway", () => {
     expect(after.plan.overrides).toEqual(before.plan.overrides);
   });
 
-  it("uses the model for the scene plan, the clips and the publish draft when the request does not say, and makes no request with llm: false", async () => {
+  it("uses the model for the scene plan and the publish draft when the request does not say, for the clips only with llm: true, and makes no request with llm: false", async () => {
     gateway.calls.length = 0;
     const scene = (await api(server, "POST", url("/scenes/suggest"), { token, json: {} })).body as { source: string };
     const draft = (await api(server, "POST", url("/publish/draft"), { token, json: { language: "en" } })).body as { llmUsed: boolean };
-    await suggestShorts(server, url("/clips/suggest"), token, { limit: 3 });
+    await suggestShorts(server, url("/clips/suggest"), token, { limit: 3, llm: true });
     expect(scene.source).toBe("llm");
     expect(draft.llmUsed).toBe(true);
     // the scene plan, the chapter titles, the draft and the clips: at least one request each

@@ -239,11 +239,12 @@ describe.runIf(hasFfmpeg())("Suggest clips with the shorts agent", () => {
     expect(mock.calls).toHaveLength(0);
   });
 
-  it("uses the model when the request does not mention it", async () => {
+  it("makes no request when the request does not mention the model: it is reached only by llm: true", async () => {
     mock.calls.length = 0;
     const body = await suggest(server, { limit: 5 });
-    expect(body).toMatchObject({ source: "agent", llmUsed: true });
-    expect(mock.calls).toHaveLength(1);
+    expect(body).toMatchObject({ source: "rule", llmUsed: false, llmAsked: false });
+    expect((await suggest(server, { llm: "true" })).llmAsked).toBe(false);
+    expect(mock.calls).toHaveLength(0);
   });
 
   it("makes no request when no model or no key is configured, and says the model is not available", async () => {

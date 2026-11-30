@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { chaptersForYoutube, formatChapters, topKeywords, validateChapters, wordsThroughEdl, type Chapter } from "../../shared/chapters.js";
-import { adjustRange, DEFAULT_CLIP_LIMIT, type ClipProject } from "../../shared/clips.js";
+import { adjustRange, type ClipProject } from "../../shared/clips.js";
 import { presetById } from "../../shared/presets.js";
 import type { ProjectFile } from "../../shared/project.js";
 import { parseSegments, segmentsBounds } from "../../shared/segments.js";
@@ -135,12 +135,24 @@ export async function handlePublishRoutes(post: PostProduction, sid: string, res
     if (method === "POST") {
       await post.store.require(sid);
       const body = await http.readJson(req);
-      const limit = body.limit === undefined ? DEFAULT_CLIP_LIMIT : Math.min(50, v.nonNegativeInt(body.limit, "limit"));
       const count = body.count === undefined ? SHORTS_DEFAULT_COUNT : v.nonNegativeInt(body.count, "count");
+      // the model is asked only when the request says so (`llm: true`, from the priced control); anything else is "propose again" by the rules
       // the run goes on without this request: the answer is the run as it starts (or the one that is already active), and the page follows it with GET
-      http.json(res, 202, { run: await post.shorts.start(sid, { limit, llm: body.llm !== false, count }) });
+      http.json(res, 202, { run: await post.shorts.start(sid, { llm: body.llm === true, count }) });
       return true;
     }
+  }
+  if (rest[0] === "clips" && rest[1] === "proposals" && rest.length === 2 && method === "GET") {
+    await post.store.require(sid);
+    http.json(res, 200, await post.proposals.view(sid));
+    return true;
+  }
+  if (rest[0] === "clips" && rest[1] === "proposals" && rest[2] === "discard" && rest.length === 3 && method === "POST") {
+    await post.store.require(sid);
+    const body = await http.readJson(req);
+    if (!(await post.proposals.discard(sid, v.str(body.id, "id", 200)))) throw new HttpError(404, "proposal_not_found");
+    http.json(res, 200, await post.proposals.view(sid));
+    return true;
   }
   if (rest[0] === "clips" && rest[1] === "adjust" && rest.length === 2 && method === "POST") {
     await post.store.require(sid);
