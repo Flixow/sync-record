@@ -20,6 +20,8 @@ export interface StudioFrameStats {
   /** Time of drawing the person over the seat picture and handing the frame on, ms. */
   drawMsAvg: number;
   drawMsMax: number;
+  /** Of `drawMsAvg`, the part that reads the canvas into frames and hands them on, ms. */
+  emitMsAvg: number;
 }
 
 export type ToWorker =

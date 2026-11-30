@@ -79,7 +79,7 @@ export function studioPanel(room: Room): StudioPanel {
     state.dataset.level = info.fallback?.level ?? "full";
     state.dataset.running = String(info.running);
     const stats = info.stats;
-    if (stats) Object.assign(state.dataset, { segMs: stats.segMsAvg.toFixed(1), segMsMax: stats.segMsMax.toFixed(1), drawMs: stats.drawMsAvg.toFixed(1), busy: stats.workerBusy.toFixed(2), framesIn: String(stats.framesIn), framesOut: String(stats.framesOut), gapDropped: String(stats.gapDropped), wallMs: String(Math.round(stats.wallMs)) });
+    if (stats) Object.assign(state.dataset, { segMs: stats.segMsAvg.toFixed(1), segMsMax: stats.segMsMax.toFixed(1), drawMs: stats.drawMsAvg.toFixed(1), emitMs: stats.emitMsAvg.toFixed(1), busy: stats.workerBusy.toFixed(2), framesIn: String(stats.framesIn), framesOut: String(stats.framesOut), gapDropped: String(stats.gapDropped), wallMs: String(Math.round(stats.wallMs)) });
     state.hidden = line === "";
     retry.hidden = info.fallback === null;
   }

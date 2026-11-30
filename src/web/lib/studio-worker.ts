@@ -33,7 +33,7 @@ const outputs = new Map<"call" | "recording", Output>();
 
 const outCanvas = new OffscreenCanvas(OUT_W, OUT_H);
 const outCtx = outCanvas.getContext("2d") as OffscreenCanvasRenderingContext2D;
-const personCanvas = new OffscreenCanvas(OUT_W, OUT_H);
+const personCanvas = new OffscreenCanvas(640, 480);
 const personCtx = personCanvas.getContext("2d") as OffscreenCanvasRenderingContext2D;
 const segCanvas = new OffscreenCanvas(SEG_W, SEG_H);
 const segCtx = segCanvas.getContext("2d", { willReadFrequently: false }) as OffscreenCanvasRenderingContext2D;
@@ -59,6 +59,7 @@ let segSum = 0;
 let segMax = 0;
 let drawSum = 0;
 let drawMax = 0;
+let emitSum = 0;
 let lastFrameTs = -1;
 let intervalEma = 33.3;
 
@@ -76,11 +77,12 @@ function report(): void {
     segMsMax: segMax,
     drawMsAvg: framesIn > 0 ? drawSum / framesIn : 0,
     drawMsMax: drawMax,
+    emitMsAvg: framesIn > 0 ? emitSum / framesIn : 0,
   };
   scope.postMessage({ type: "stats", stats });
   windowStart = now;
   framesIn = framesOut = gapDropped = 0;
-  busyMs = segSum = segMax = drawSum = drawMax = 0;
+  busyMs = segSum = segMax = drawSum = drawMax = emitSum = 0;
 }
 
 // ---- model ---------------------------------------------------------------------------------------------------------
@@ -127,10 +129,18 @@ function segment(frame: VideoFrame, timestampMs: number): boolean {
   return ok;
 }
 
-/** Draws the camera picture over the seat picture into `outCanvas`: the person where the mask says person. */
+/**
+ * Draws the camera picture over the seat picture into `outCanvas`: the person where the mask says person. The person is cut out at
+ * the size of the camera picture and scaled once onto the studio frame, so the work per frame is one small masking pass and two
+ * blits, not three passes at 1280 x 720 (that cost about twice the model on a software-rendered GPU).
+ */
 function compose(frame: VideoFrame): void {
   const sw = frame.displayWidth;
   const sh = frame.displayHeight;
+  if (personCanvas.width !== sw || personCanvas.height !== sh) {
+    personCanvas.width = sw;
+    personCanvas.height = sh;
+  }
   // "cover": the camera picture fills the studio frame, cropped at the sides or at the top and bottom when its shape differs.
   const scale = Math.max(OUT_W / sw, OUT_H / sh);
   const dw = sw * scale;
@@ -139,12 +149,10 @@ function compose(frame: VideoFrame): void {
   const dy = (OUT_H - dh) / 2;
 
   personCtx.globalCompositeOperation = "source-over";
-  personCtx.clearRect(0, 0, OUT_W, OUT_H);
-  personCtx.drawImage(frame, dx, dy, dw, dh);
+  personCtx.clearRect(0, 0, sw, sh);
+  personCtx.drawImage(frame, 0, 0, sw, sh);
   personCtx.globalCompositeOperation = "destination-in";
-  personCtx.filter = "blur(2px)";
-  personCtx.drawImage(maskCanvas, dx, dy, dw, dh);
-  personCtx.filter = "none";
+  personCtx.drawImage(maskCanvas, 0, 0, sw, sh); // the mask is soft at its edge by the smoothing and the bilinear scale
   personCtx.globalCompositeOperation = "source-over";
 
   if (background) outCtx.drawImage(background, 0, 0, OUT_W, OUT_H);
@@ -152,23 +160,26 @@ function compose(frame: VideoFrame): void {
     outCtx.fillStyle = "#1c1f26";
     outCtx.fillRect(0, 0, OUT_W, OUT_H);
   }
-  outCtx.drawImage(personCanvas, 0, 0);
+  outCtx.drawImage(personCanvas, dx, dy, dw, dh);
 }
 
 function emit(timestamp: number): void {
+  // One frame is read from the canvas once and shared: every output gets a reference to it.
+  let shared: VideoFrame | null = null;
   for (const [id, output] of outputs) {
     output.count += 1;
     if (output.count % output.every !== 0) continue;
     const writer = output.writer;
     // A sink that is not keeping up must not make this worker wait: that frame is dropped, the next one goes.
     if (writer.desiredSize !== null && writer.desiredSize <= 0) continue;
-    const out = new VideoFrame(outCanvas, { timestamp });
-    writer.write(out).catch(() => {
+    shared ??= new VideoFrame(outCanvas, { timestamp });
+    writer.write(shared.clone()).catch(() => {
       outputs.delete(id);
       scope.postMessage({ type: "outputClosed", id });
     });
     if (id === "call") framesOut += 1;
   }
+  shared?.close();
 }
 
 function handle(frame: VideoFrame): void {
@@ -192,8 +203,10 @@ function handle(frame: VideoFrame): void {
   if (masked) {
     const drawStart = performance.now();
     compose(frame);
+    const composed = performance.now();
     emit(frame.timestamp);
     const drawMs = performance.now() - drawStart;
+    emitSum += performance.now() - composed;
     drawSum += drawMs;
     drawMax = Math.max(drawMax, drawMs);
   }

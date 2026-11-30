@@ -117,15 +117,16 @@ for (const people of [2, 4]) {
       const before = await Promise.all(cdps.map(pageCpu));
       const processesBefore = await processCpu(browserCdp);
       const started = Date.now();
-      const samples: { segMs: number[]; drawMs: number[]; busy: number[]; gapDropped: number[]; levels: string[] } = { segMs: [], drawMs: [], busy: [], gapDropped: [], levels: [] };
+      const samples: { segMs: number[]; drawMs: number[]; emitMs: number[]; busy: number[]; gapDropped: number[]; levels: string[] } = { segMs: [], drawMs: [], emitMs: [], busy: [], gapDropped: [], levels: [] };
       for (let elapsed = 0; elapsed < WINDOW_S; elapsed += 3) {
         await host.waitForTimeout(3000);
         if (!studio) continue;
         for (const page of pages) {
-          samples.segMs.push(await stat(page, "segMs"));
-          samples.drawMs.push(await stat(page, "drawMs"));
+          samples.segMs.push(await stat(page, "seg-ms"));
+          samples.drawMs.push(await stat(page, "draw-ms"));
+          samples.emitMs.push(await stat(page, "emit-ms"));
           samples.busy.push(await stat(page, "busy"));
-          samples.gapDropped.push(await stat(page, "gapDropped"));
+          samples.gapDropped.push(await stat(page, "gap-dropped"));
           samples.levels.push((await page.getByTestId("studio-state").getAttribute("data-level")) ?? "");
         }
       }
@@ -149,11 +150,10 @@ for (const people of [2, 4]) {
         studio,
         windowSec: wallSec,
         mainThreadBusyPct: before.map((reading, index) => Math.round(((after[index]!.taskSec - reading.taskSec) / ((after[index]!.atMs - reading.atMs) / 1000)) * 1000) / 10),
-        gpuProcessCpuPct: Math.round(((processesAfter.gpu ?? 0) - (processesBefore.gpu ?? 0)) / wallSec * 1000) / 10,
-        rendererProcessesCpuPct: Math.round(((processesAfter.renderer ?? 0) - (processesBefore.renderer ?? 0)) / wallSec * 1000) / 10,
-        browserProcessCpuPct: Math.round(((processesAfter.browser ?? 0) - (processesBefore.browser ?? 0)) / wallSec * 1000) / 10,
+        processCpuPct: Object.fromEntries(Object.keys(processesAfter).map((type) => [type, Math.round((((processesAfter[type] ?? 0) - (processesBefore[type] ?? 0)) / wallSec) * 1000) / 10])),
         segMsAvg: mean(samples.segMs),
         drawMsAvg: mean(samples.drawMs),
+        emitMsAvg: mean(samples.emitMs),
         workerBusyAvg: mean(samples.busy),
         gapDroppedLast: samples.gapDropped.slice(-people),
         levels: [...new Set(samples.levels)],
