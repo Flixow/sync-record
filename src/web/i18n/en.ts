@@ -118,6 +118,12 @@ export const en = {
   "call.muted.byHost": "The host muted your microphone. You can unmute yourself.",
   "call.stillRecorded.camera": "Hidden from the conversation, still recorded.",
   "call.stillRecorded.mic": "Muted in the conversation, still recorded.",
+  "call.audio.title": "Sound",
+  "call.audio.mic": "Your microphone",
+  "call.audio.mic.hint": "Changes only what the others hear from you. Your recording is not changed.",
+  "call.audio.mic.unavailable": "This browser could not start the volume control for your microphone. Raise the input level in your system sound settings instead.",
+  "call.audio.master": "Everyone you hear",
+  "call.audio.volume.hint": "Changes the volume on your side only. Above 100% a quiet voice gets louder.",
 
   "share.on": "You are sharing your screen to everyone. It will be recorded during takes.",
   "share.off": "Not sharing. Share your screen with everyone in the conversation; it is recorded only during takes.",
