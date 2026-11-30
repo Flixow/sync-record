@@ -99,6 +99,7 @@ test("the wait before the guest is cut by itself, cuts can be made anywhere on t
     await expect(removed).toHaveAttribute("data-start", "0");
     await expect(removed).toHaveAttribute("data-end", String(LEAD_IN_MS));
     await expect.poll(keptMs).toBeCloseTo(DURATION_SEC * 1000 - LEAD_IN_MS, -2);
+    await page.getByTestId("pj-tl").screenshot({ path: process.env.TIMELINE_TRIM_SHOT ?? path.join(E2E_DATA_DIR, "timeline-trim.png") });
   });
 
   await test.step("Restore puts the wait back in one step, and one undo cuts it again; the trim survives a reload", async () => {
