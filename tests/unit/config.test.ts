@@ -108,15 +108,15 @@ describe("loadConfig: the anthropic provider", () => {
 describe("loadConfig: conversation layer", () => {
   it("defaults to a lobby, rate limits on, no proxy trust, a 24 h invite, a 72 h participant token and the post hold on", () => {
     const config = loadConfig(base);
-    expect(config).toMatchObject({ lobbyDefault: true, rateLimit: true, trustProxy: false, inviteTtlMs: 168 * 3_600_000, tokenTtlMs: 72 * 3_600_000 });
+    expect(config).toMatchObject({ lobbyDefault: true, autoTakeDefault: true, rateLimit: true, trustProxy: false, inviteTtlMs: 168 * 3_600_000, tokenTtlMs: 72 * 3_600_000 });
     expect(config.post.holdDuringTake).toBe(true);
   });
 
   it("reads the on/off switches and the invite lifetime, and refuses anything else", () => {
-    const config = loadConfig({ ...base, LOBBY_DEFAULT: "off", RATE_LIMIT: "off", TRUST_PROXY: "on", POST_HOLD_DURING_TAKE: "off", INVITE_TTL_HOURS: "6" });
-    expect(config).toMatchObject({ lobbyDefault: false, rateLimit: false, trustProxy: true, inviteTtlMs: 6 * 3_600_000 });
+    const config = loadConfig({ ...base, LOBBY_DEFAULT: "off", AUTO_TAKE_DEFAULT: "off", RATE_LIMIT: "off", TRUST_PROXY: "on", POST_HOLD_DURING_TAKE: "off", INVITE_TTL_HOURS: "6" });
+    expect(config).toMatchObject({ lobbyDefault: false, autoTakeDefault: false, rateLimit: false, trustProxy: true, inviteTtlMs: 6 * 3_600_000 });
     expect(config.post.holdDuringTake).toBe(false);
-    for (const key of ["LOBBY_DEFAULT", "RATE_LIMIT", "TRUST_PROXY", "POST_HOLD_DURING_TAKE"]) {
+    for (const key of ["LOBBY_DEFAULT", "AUTO_TAKE_DEFAULT", "RATE_LIMIT", "TRUST_PROXY", "POST_HOLD_DURING_TAKE"]) {
       expect(() => loadConfig({ ...base, [key]: "yes" })).toThrow(new RegExp(`${key} must be 'on' or 'off'`));
     }
     expect(() => loadConfig({ ...base, INVITE_TTL_HOURS: "0" })).toThrow(/INVITE_TTL_HOURS/);

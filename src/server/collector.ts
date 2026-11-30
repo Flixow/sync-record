@@ -8,6 +8,7 @@ import {
   type ClockResponse,
   type DeclareTrackRequest,
   type FinalizeRequest,
+  type JoinInfoResponse,
   type JoinResponse,
   type Manifest,
   type MarkerEvent,
@@ -166,7 +167,7 @@ export class Collector {
       endedAtMs: null,
       participants: [],
       tracks: [],
-      settings: { lobby: this.config.lobbyDefault, locked: false },
+      settings: { lobby: this.config.lobbyDefault, locked: false, autoTake: this.config.autoTakeDefault },
       takes: [],
     };
     const runtime = this.adopt(record);
@@ -198,6 +199,13 @@ export class Collector {
     await this.persist(runtime);
     this.broadcastRoster(runtime);
     return { sessionId: sid, participantId: participant.id, participantToken: this.participantToken(sid, participant), status: participant.status };
+  }
+
+  /** What a person with the invite link is told before joining. The session must exist and be running, like for a join. */
+  async joinInfo(sid: string): Promise<JoinInfoResponse> {
+    const runtime = await this.load(sid);
+    if (runtime.record.endedAtMs !== null) throw new HttpError(409, "session_ended");
+    return { lobby: runtime.record.settings.lobby };
   }
 
   /** A known participant who left (or whose seat was released as abandoned) takes a seat again. Not subject to the lobby or the lock: they were admitted before. */
@@ -269,6 +277,7 @@ export class Collector {
     const settings = runtime.record.settings;
     if (patch.lobby !== undefined) settings.lobby = patch.lobby;
     if (patch.locked !== undefined) settings.locked = patch.locked;
+    if (patch.autoTake !== undefined) settings.autoTake = patch.autoTake;
     await this.persist(runtime);
     this.broadcast(runtime, { type: "settings", settings: { ...settings } });
     return { ...settings };

@@ -76,7 +76,8 @@ export function normalizeSession(raw: SessionRecord): SessionRecord {
   return {
     ...record,
     participants,
-    settings: record.settings ?? { lobby: false, locked: false },
+    // A session that was recorded before auto take existed never starts a take by itself.
+    settings: { lobby: false, locked: false, autoTake: false, ...record.settings },
     takes: record.takes ?? [],
   };
 }

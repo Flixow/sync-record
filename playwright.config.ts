@@ -58,6 +58,9 @@ export default defineConfig({
         // The lobby is on by default (ADR 0001, D4); the specs that are not about admission join straight in. A spec that tests the
         // lobby switches it on for its own session (PATCH /api/sessions/:sid/settings as the host).
         LOBBY_DEFAULT: "off",
+        // The host's client starts the first take by itself when a second person has a seat (the default). The specs start their takes
+        // with the host's click and time it, so it is off here; join.spec.ts switches it on for its own session in the people panel.
+        AUTO_TAKE_DEFAULT: "off",
         // Every participant of every spec comes from 127.0.0.1: the per-address limits (10 joins a minute, 10 new sessions an hour) would
         // refuse the later specs of a full run, not abusers. The limits themselves are covered by the collector's unit tests.
         RATE_LIMIT: "off",

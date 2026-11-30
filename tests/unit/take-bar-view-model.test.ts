@@ -136,7 +136,7 @@ describe("what a guest is told", () => {
     expect(model.runningNumber).toBe(2);
   });
   it("sees the banner with what is missing when a take runs and they do not record", () => {
-    expect(takeBarModel(facts({ take: running(1), missingToStart: ["consent", "headphones"] })).own).toEqual({ kind: "banner", missing: ["consent", "headphones"] });
+    expect(takeBarModel(facts({ take: running(1), missingToStart: ["mic"] })).own).toEqual({ kind: "banner", missing: ["mic"] });
   });
   it("sees the banner with only Start left when nothing is missing", () => {
     expect(takeBarModel(facts({ take: running(1) })).own).toEqual({ kind: "banner", missing: [] });

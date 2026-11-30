@@ -63,8 +63,8 @@ test("without headphones the call gets its own processed microphone while the re
   const hostSeat = await rooms.createSession("Hanna", "en", { init: [keepMicCaptures] });
   const { sessionId, page: host } = hostSeat;
   const { page: bartek } = await rooms.joinAsGuest(hostSeat.invite, "Bartek", "en", { init: [keepMicCaptures] });
-  await prepareRecorder(host, "confirm"); // headphones on: nothing leaks from the speakers into the recorded microphone
-  await prepareRecorder(bartek, "skip"); // no headphones
+  await prepareRecorder(host, true); // headphones on: nothing leaks from the speakers into the recorded microphone
+  await prepareRecorder(bartek); // no headphones
   await joinCall(host);
   await joinCall(bartek);
   await expectCallTiles([host, bartek], 2);

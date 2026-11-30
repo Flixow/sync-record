@@ -4,7 +4,7 @@ import path from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { E2E_DATA_DIR } from "../../playwright.config.js";
 import { prepareEpisode } from "../support/project-page.js";
-import { RoomHarness, joinRunningTake, launchE2EBrowser, startTakeTimed, stopTakeAndEndSession } from "../support/room-e2e.js";
+import { RoomHarness, launchE2EBrowser, startTakeTimed, stopTakeAndEndSession } from "../support/room-e2e.js";
 
 interface ManifestTrack {
   kind: string;
@@ -67,13 +67,9 @@ async function setUp(page: Page): Promise<void> {
   // The button disappears by itself when the browser had already granted access.
   await allow.click({ timeout: 2000 }).catch(() => undefined);
   await expect(mic).toBeVisible();
-  await expect(page.getByTestId("prepare-status")).toHaveAttribute("data-ready", "false");
-  await expect(page.getByTestId("prepare-status")).toContainText(/consent/i);
-  // Headphones: one click skips the step.
-  await page.getByTestId("hp-skip").click();
-  await expect(page.getByTestId("hp-skipped")).toBeVisible();
-  await page.getByTestId("consent").check();
+  // The microphone is all a device needs: no consent step, no headphones question.
   await expect(page.getByTestId("prepare-status")).toHaveAttribute("data-ready", "true");
+  for (const gone of ["consent", "hp-confirm", "hp-skip"]) await expect(page.getByTestId(gone)).toHaveCount(0);
 }
 
 const newParticipantContext = (): Promise<BrowserContext> => rooms.newContext();
@@ -173,9 +169,8 @@ test("two participants record, one tab is killed and resumes, the collector outp
   // the local copy is still there after the upload
   await expect(host.getByTestId("delete-audio")).toBeVisible();
 
-  // ---- the take is still running for everybody else: the host sets up again and records the rest of it (a late start) ----
-  await setUp(host);
-  await joinRunningTake(host, "host, after the crash");
+  // ---- the take is still running for everybody else: the microphone is allowed already, so the host records the rest of it by itself ----
+  await expect(host.getByTestId("rec-badge")).toBeVisible({ timeout: 60_000 });
   await host.waitForTimeout(3000);
 
   // ---- the host stops their own recording and ends the session while the guest is still recording ----
@@ -187,7 +182,7 @@ test("two participants record, one tab is killed and resumes, the collector outp
   expect(manifest.schemaVersion).toBe(1);
   expect(manifest.sessionId).toBe(sessionId);
   expect(manifest.participants.map((p) => p.displayName)).toEqual(["Hanna", "Bartek"]);
-  expect(manifest.participants.every((p) => p.consent?.version)).toBe(true);
+  expect(manifest.participants.every((p) => p.consent?.version === "2026-12-link-notice")).toBe(true); // the recording basis is the link notice
 
   const hostEntry = manifest.participants[0];
   const guestEntry = manifest.participants[1];

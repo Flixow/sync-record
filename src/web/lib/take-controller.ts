@@ -3,7 +3,7 @@
 // the replay of the current take after the event stream reconnects can never start the same take twice, and can never restart
 // a take the participant stopped by hand.
 
-import type { ParticipantStatus, TakeView } from "../../shared/protocol.js";
+import type { ParticipantStatus, SessionSettings, TakeView } from "../../shared/protocol.js";
 import type { CaptureMode } from "./support.js";
 
 /** What the controller needs to know about this participant at the moment a take is applied. */
@@ -12,7 +12,7 @@ export interface TakeFacts {
   status: ParticipantStatus;
   /** The session has ended: no take concerns anybody any more. */
   ended: boolean;
-  /** Mic allowed, consent given, headphones answered: the participant may start recording without another click. */
+  /** The microphone is open: the participant may start recording without another click. */
   ready: boolean;
   /** A recorder of this participant runs, or one is being started right now. */
   recording: boolean;
@@ -88,4 +88,12 @@ export function takeNotice(take: TakeView, facts: Omit<TakeFacts, "runTake">, mi
 /** True when two views describe the same take in the same state (a duplicate event or a replay). */
 export function sameTake(a: TakeView, b: TakeView): boolean {
   return a.number === b.number && a.state === b.state && a.startedAtServerMs === b.startedAtServerMs && a.endedAtServerMs === b.endedAtServerMs;
+}
+
+/**
+ * Whether the host's client should start the first take now: the host asked for it (`autoTake`), no take ever ran in this session
+ * (a host who stopped a take does not get another one by itself), and a second person has a seat.
+ */
+export function autoTakeDue(facts: { settings: SessionSettings; take: TakeView; seatsUsed: number }): boolean {
+  return facts.settings.autoTake && facts.take.number === 0 && facts.take.state === "idle" && facts.seatsUsed >= 2;
 }

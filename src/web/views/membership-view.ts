@@ -9,7 +9,7 @@ import { t } from "../i18n/index.js";
  * not let in, removed, left, or the session is over. One card, one wording per state (see `membership-model.ts`); the controls are
  * created once.
  */
-export function membershipCard(room: Room): { el: HTMLElement; update: () => void } {
+export function membershipCard(room: Room): { el: HTMLElement; update: () => void; deviceSlot: HTMLElement } {
   const title = h("h2", { "data-testid": "membership-title" });
   const body = h("p", { "data-testid": "membership-body" });
   const progress = h("p", { class: "hint", role: "status", "data-testid": "membership-upload" });
@@ -28,7 +28,9 @@ export function membershipCard(room: Room): { el: HTMLElement; update: () => voi
     },
     t("lobbyLeft.again"),
   );
-  const stack = h("div", { class: "stack" }, body, progress, leaveLobby, rejoin, askAgain);
+  // The camera and microphone check stays open while somebody waits to be let in; the room view puts the device panel here.
+  const deviceSlot = h("div", { "data-testid": "lobby-devices" });
+  const stack = h("div", { class: "stack" }, body, deviceSlot, progress, leaveLobby, rejoin, askAgain);
   const el = h("section", { class: "card membership", role: "region", "aria-labelledby": "membership-heading" }, title, stack);
   title.id = "membership-heading";
 
@@ -46,6 +48,7 @@ export function membershipCard(room: Room): { el: HTMLElement; update: () => voi
     el.dataset.kind = model.kind;
     title.textContent = t(model.title);
     body.textContent = t(model.body);
+    deviceSlot.hidden = model.kind !== "lobby";
     leaveLobby.hidden = !model.leaveLobby;
     rejoin.hidden = !model.rejoin;
     askAgain.hidden = !model.askAgain;
@@ -53,7 +56,7 @@ export function membershipCard(room: Room): { el: HTMLElement; update: () => voi
     if (model.upload) progress.textContent = mine === null ? (model.kind === "removed" ? t("removed.nothing") : "") : mine.done ? t("removed.done") : t("removed.uploading", { percent: mine.percent });
   }
 
-  return { el, update };
+  return { el, update, deviceSlot };
 }
 
 /** The short notice on a device that is not recorded (ADR D7): one line, no setup, no take. */

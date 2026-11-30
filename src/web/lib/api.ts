@@ -7,6 +7,7 @@ import type {
   CreateSessionResponse,
   DeclareTrackRequest,
   FinalizeRequest,
+  JoinInfoResponse,
   JoinResponse,
   Manifest,
   MarkerEvent,
@@ -85,6 +86,7 @@ export const publicApi = {
   createSession: (request: CreateSessionRequest) => call<CreateSessionResponse>("POST", "/api/sessions", { json: request }),
   join: (sid: string, inviteToken: string, name: string) =>
     call<JoinResponse>("POST", `/api/sessions/${sid}/join`, { token: inviteToken, json: { name } }),
+  joinInfo: (sid: string, inviteToken: string) => call<JoinInfoResponse>("GET", `/api/sessions/${sid}/join-info`, { token: inviteToken }),
   claim: (sid: string, claimToken: string) => call<ClaimResponse>("POST", `/api/sessions/${sid}/claim`, { token: claimToken, json: {} }),
 };
 

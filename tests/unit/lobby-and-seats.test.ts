@@ -144,7 +144,7 @@ describe("lock", () => {
     server = await startServer({ LOBBY_DEFAULT: "on" });
     const host = await createSession(server);
     const locked = await api(server, "PATCH", route(host.sessionId, "/settings"), { token: host.participantToken, json: { locked: true } });
-    expect(locked).toMatchObject({ status: 200, body: { settings: { lobby: true, locked: true } } });
+    expect(locked).toMatchObject({ status: 200, body: { settings: { lobby: true, locked: true, autoTake: true } } });
     expect(await joinAs(server, host, "Bob")).toMatchObject({ status: 409, body: { error: "session_locked" } });
     await api(server, "PATCH", route(host.sessionId, "/settings"), { token: host.participantToken, json: { locked: false, lobby: false } });
     expect(await joinAs(server, host, "Bob")).toMatchObject({ status: 201, body: { status: "active" } });
@@ -166,7 +166,34 @@ describe("lock", () => {
     server = await startServer();
     const host = await createSession(server);
     expect(await api(server, "PATCH", route(host.sessionId, "/settings"), { token: host.participantToken, json: { lobby: "yes" } })).toMatchObject({ status: 400, body: { error: "invalid_field", field: "lobby" } });
-    expect(await api(server, "PATCH", route(host.sessionId, "/settings"), { token: host.participantToken, json: { lobby: true } })).toMatchObject({ body: { settings: { lobby: true, locked: false } } });
+    expect(await api(server, "PATCH", route(host.sessionId, "/settings"), { token: host.participantToken, json: { lobby: true } })).toMatchObject({ body: { settings: { lobby: true, locked: false, autoTake: true } } });
+  });
+
+  it("starts a session with auto take on, lets the host switch it, and keeps it for a session saved before it existed off", async () => {
+    server = await startServer();
+    const host = await createSession(server);
+    const view = async () => (await api(server, "GET", route(host.sessionId), { token: host.participantToken })).body;
+    expect(await view()).toMatchObject({ settings: { autoTake: true } });
+    expect(await api(server, "PATCH", route(host.sessionId, "/settings"), { token: host.participantToken, json: { autoTake: false } })).toMatchObject({ body: { settings: { autoTake: false } } });
+    expect(await view()).toMatchObject({ settings: { autoTake: false } });
+    expect(await api(server, "PATCH", route(host.sessionId, "/settings"), { token: host.participantToken, json: { autoTake: 1 } })).toMatchObject({ status: 400, body: { error: "invalid_field", field: "autoTake" } });
+    await server.close();
+
+    server = await startServer({ AUTO_TAKE_DEFAULT: "off" });
+    const manual = await createSession(server);
+    expect((await api(server, "GET", route(manual.sessionId), { token: manual.participantToken })).body).toMatchObject({ settings: { autoTake: false } });
+  });
+
+  it("tells somebody with the invite link whether they will wait in a lobby, and nobody else", async () => {
+    server = await startServer({ LOBBY_DEFAULT: "on" });
+    const host = await createSession(server);
+    expect(await api(server, "GET", route(host.sessionId, "/join-info"), { token: host.inviteToken })).toMatchObject({ status: 200, body: { lobby: true } });
+    await api(server, "PATCH", route(host.sessionId, "/settings"), { token: host.participantToken, json: { lobby: false } });
+    expect(await api(server, "GET", route(host.sessionId, "/join-info"), { token: host.inviteToken })).toMatchObject({ status: 200, body: { lobby: false } });
+    expect((await api(server, "GET", route(host.sessionId, "/join-info"), { token: host.participantToken })).status).toBe(403); // a participant token is not an invite
+    expect((await api(server, "GET", route(host.sessionId, "/join-info"))).status).toBe(401);
+    await api(server, "POST", route(host.sessionId, "/end"), { token: host.participantToken, json: { force: true } });
+    expect(await api(server, "GET", route(host.sessionId, "/join-info"), { token: host.inviteToken })).toMatchObject({ status: 409, body: { error: "session_ended" } });
   });
 
   it("broadcasts `settings` to the people in the session", async () => {
@@ -175,7 +202,7 @@ describe("lock", () => {
     const bob = await seatGuest(host, "Bob");
     const feed = await openEvents(server, host.sessionId, bob.participantToken);
     await api(server, "PATCH", route(host.sessionId, "/settings"), { token: host.participantToken, json: { locked: true } });
-    expect(await feed.next((event) => event.type === "settings" && event.settings.locked)).toMatchObject({ settings: { lobby: false, locked: true } });
+    expect(await feed.next((event) => event.type === "settings" && event.settings.locked)).toMatchObject({ settings: { lobby: false, locked: true, autoTake: true } });
     feed.close();
   });
 });
@@ -455,7 +482,7 @@ describe("old session files", () => {
     const view = await api(server, "GET", route(sid), { token });
     expect(view.body).toMatchObject({
       you: { participantId: "p1-old", host: true, status: "active" },
-      settings: { lobby: false, locked: false },
+      settings: { lobby: false, locked: false, autoTake: false },
       take: { number: 0, state: "idle", takeId: null },
       seatsUsed: 1,
     });

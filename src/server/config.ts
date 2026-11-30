@@ -25,6 +25,8 @@ export interface Config {
   inviteTtlMs: number;
   /** New sessions start with the lobby on (joins wait for the host) when true. The host can switch it per session. */
   lobbyDefault: boolean;
+  /** New sessions start with auto take on: the host's client starts the first take when a second person is in the call. */
+  autoTakeDefault: boolean;
   /** Rate limits on join, call-token and create-session (in memory, per collector process). */
   rateLimit: boolean;
   /** Believe the left-most X-Forwarded-For entry as the client address. Only behind a reverse proxy that sets it. */
@@ -252,6 +254,7 @@ export function loadConfig(env: Env = process.env): Config {
     tokenTtlMs: integer(env, "TOKEN_TTL_HOURS", 72, 1, 24 * 365) * 3_600_000,
     inviteTtlMs: integer(env, "INVITE_TTL_HOURS", 168, 1, 24 * 365) * 3_600_000,
     lobbyDefault: onOff(env, "LOBBY_DEFAULT", true),
+    autoTakeDefault: onOff(env, "AUTO_TAKE_DEFAULT", true),
     rateLimit: onOff(env, "RATE_LIMIT", true),
     trustProxy: onOff(env, "TRUST_PROXY", false),
     maxUploadBytes: integer(env, "MAX_UPLOAD_BYTES", 16 * 1024 * 1024, 1024, 256 * 1024 * 1024),

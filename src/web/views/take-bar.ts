@@ -10,8 +10,6 @@ import { card } from "./layout.js";
 /** Where the focus goes for each step of the setup that can still be missing, first one that exists on the page. */
 const SETUP_CONTROLS: Record<SetupStep, readonly string[]> = {
   mic: ["allow-media", "mic-select"],
-  consent: ["consent"],
-  headphones: ["hp-confirm", "hp-test"],
 };
 
 /** Takes the participant to the first thing that is still missing in "Prepare your recording" (it sits further down the page). */

@@ -33,8 +33,10 @@ directory or any S3-compatible bucket you choose.
 - Shared clock: a handshake against the collector measures each browser's clock offset; the start time of every track
   and a short sync beep (plus a "clap now" prompt) are stored in the manifest.
 - Disk space check before and during recording (`navigator.storage.estimate`), with no hard session limit.
-- Setup screen with device check, headphone confirmation (with a one-click skip), a speaker-bleed test, explicit
-  recording consent and a live roster that shows who is recording what.
+- A guest joins with a link, a name and one click: a pre-join screen shows their camera and microphone level (before and
+  during the lobby), then they are in the call and record by themselves. No consent boxes, no headphones question (an
+  optional headphones toggle and a speaker-bleed test stay in the setup card), and a live roster that shows who is
+  recording what.
 - English and Polish interface.
 - Post-production on the collector, all local: transcript (faster-whisper, model chosen by available memory), cutting
   by transcript, silence removal, active-speaker and screen-share layouts (16:9, 9:16, 1:1), captions, loudness-normalised
@@ -128,6 +130,7 @@ Everything is read from the environment (see `.env.example`). Nothing is hardcod
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | empty | Optional in-page conversation on a LiveKit server you run (or LiveKit Cloud). All three or none; off when none is set. `LIVEKIT_URL` is the public `wss://` signalling URL without a path (`ws://` only for localhost); the secret must be at least 32 characters. See [Conversation](#conversation-optional). |
 | `LIVEKIT_TOKEN_TTL_SECONDS` | `120` | Lifetime of a call token, 60 to 3600. A token is needed only to connect or reconnect (the page asks for a new one); a person the host removed can reuse a cached token for at most this long, and the collector keeps removing them from the room for that time. |
 | `INVITE_TTL_HOURS` | `168` | Lifetime of the invite link the host shares (1 to 8760); the default is 7 days. The host's invite card shows "Works until <date, time>". The invite works for many people until it expires; the lobby and the lock control who gets in. Participant tokens use `TOKEN_TTL_HOURS`. |
+| `AUTO_TAKE_DEFAULT` | `on` | `on` or `off`. Whether a new session starts with auto take: the host's page starts the first take by itself when the second person has a seat. The host switches it per session (people panel); sessions saved before the setting existed keep it off. |
 | `LOBBY_DEFAULT` | `on` | `on` or `off`. Whether a new session starts with a lobby, where a person who joins waits until the host admits them. The host switches it per session. |
 | `RATE_LIMIT` | `on` | `on` or `off`. In-memory limits per collector process: 10 joins a minute per address and 30 per 10 minutes per session, 30 call tokens a minute per participant, 10 new sessions an hour per address. A refusal is `429 rate_limited` with `Retry-After`. |
 | `TRUST_PROXY` | `off` | `on` or `off`. `on` takes the client address from the left-most `X-Forwarded-For` entry. Only behind a reverse proxy that replaces that header with the real client address (Caddy does by default; nginx needs `proxy_set_header X-Forwarded-For $remote_addr`); anywhere else the header is forgeable and the limits would be too. Off: the address of the TCP connection. |
@@ -153,7 +156,7 @@ example after a crash) the later recordings are `audio-2.webm`, `camera-2.webm` 
 segment with its own start time. Raw uploaded parts stay under `session/<id>/raw/` so a failed remux can be retried
 (`POST /api/sessions/<id>/end` is repeatable).
 
-`manifest.json` lists the participants (name, consent version and time, browser) and for each track: the file, the
+`manifest.json` lists the participants (name, recording-basis version and time, browser) and for each track: the file, the
 codec settings, the start time on the client clock and on the server clock, the clock offset with its uncertainty and
 all samples taken during the recording, the sync markers, why the track ended (`stopped`, `trackEnded`, `sessionEnded`,
 `crash`, `forced`) and the duration measured after remux. Server time is `clientTimeMs + offsetMs`; the client clock is
@@ -467,16 +470,16 @@ warning. Everybody is still recorded; they just cannot see or hear each other in
   [`deploy/livekit/`](deploy/livekit) and described in [docs/livekit-server.md](docs/livekit-server.md); nothing in it is applied
   by itself. A host that already splits 443 with an nginx `stream` (ssl_preread) is detected (`EXISTING_STREAM_SPLIT`, default `auto`)
   and planned with one root step, no DNS, ACME or nginx change.
-- **Headphones and echo.** The recorded microphone is always raw. Without confirmed headphones the call sends a separate
+- **Headphones and echo.** The recorded microphone is always raw. Without the headphones toggle ticked the call sends a separate
   capture of the same device with echo cancellation, noise suppression and auto gain on, so the remote voices do not
   re-enter the call. Only when the browser applied that processing to the recorded track too (it can share it between two
   captures of one device) is the call joined muted and the participant told to use headphones; unmuting is one click. A
   call-only device always uses the processed capture and joins unmuted.
 - **Take bar.** There is no "Start recording" button outside a running take. The host sees **Start take** and **Stop
   take**, who is ready, recording or call only, and how many takes are done. In setup a guest sees "You are ready: your
-  recording starts by itself when the host starts a take"; once consent, microphone and headphones are done, the recording
-  of every guest starts by itself for each take. A guest who joined a running take, or stopped their own recording
-  mid-take, sees a banner with what is still missing and a **Start recording** button (a late start). The recording
+  recording starts by itself when the host starts a take"; once the microphone is open, the recording
+  of every guest starts by itself for each take, also for a guest who comes in while a take runs. A guest who stopped their own recording
+  mid-take, or whose microphone is not open, sees a banner with what is still missing and a **Start recording** button (a late start). The recording
   card's own stop button is **Stop my recording only** (secondary): it stops only that person's tracks and the take goes
   on. After a stop each person sees "Take N saved" with their upload progress; the host sees who is still sending before
   ending the session. A take left running for 2 hours shows the host a warning, because post-production jobs wait while
@@ -552,14 +555,14 @@ The conversation is a second consumer of the same devices, never a second captur
 
 Consequences you can rely on:
 
-- Start, stop, the headphones and consent steps, markers, the clock handshake, crash recovery and the manifest are not
+- Start, stop, the microphone and headphones steps, markers, the clock handshake, crash recovery and the manifest are not
   touched. The master recordings are the per-participant local files, exactly as before.
 - The screen you record is the screen you show in the conversation (one picker, one capture); stopping the share ends
   both. Your own screen is not drawn back to you.
 - The conversation continues between takes. Ending the session (by the host) leaves everyone's call.
 - Camera in the conversation follows "Record my camera": without a recorded camera there is nothing to send.
 - Echo: the recorded microphone is raw on purpose (no echo cancellation), because it is the master recording. Use
-  headphones, as the setup already asks. Without them the call sends a separate capture of the same device with echo
+  headphones. Without the headphones toggle ticked the call sends a separate capture of the same device with echo
   cancellation, noise suppression and auto gain on, so the other side does not hear themselves; the recording is not
   touched. If the browser shares the processing between the two captures, the call is joined muted and the participant is
   told to use headphones.
@@ -628,14 +631,16 @@ The sample with the smallest round trip gives the offset. A track's start time i
 event, converted with the offset. A short beep plays when recording starts, and the host can trigger a beep for everyone
 at a scheduled server time. With headphones the beep does not reach the microphone, so the UI also asks for one clap.
 
-**Consent and visibility.** Nothing is recorded until a participant ticks the consent box and the host starts a take (or the
-participant clicks "Start recording" in the take banner of a running take). The consent text says what is recorded and where it goes. Every participant sees the roster with who is
-recording which tracks. The collector stores the consent version and time per participant in the manifest.
+**Recording basis and visibility.** Nothing is recorded until the host starts a take (the host's page does it by itself when the
+second person joins, unless the host switched auto take off) or the participant clicks "Start recording" in the take banner of a
+running take. The app shows no consent box and no recording notice: the invite link is what informs a guest, and joining through it
+is the basis. Every participant sees the roster with who is recording which tracks. The collector stores the version of that basis
+(`consentVersion`, currently `2026-12-link-notice`) and the time per participant in the manifest.
 
-**Headphones.** Browsers have no headphone API. The setup screen pre-fills the "I am wearing headphones" checkbox from
-device names (AirPods, Headphones, Headset and similar, re-checked when devices change) and says plainly that this is a
-guess. A separate test plays a quiet tone and listens on the microphone to detect speaker bleed. Neither blocks you:
-you can confirm, or skip with one click.
+**Headphones.** Browsers have no headphone API. The pre-join screen and the setup card have an optional "I am wearing headphones"
+toggle, pre-set from device names (AirPods, Headphones, Headset and similar, re-checked when devices change) with a plain note that
+this is a guess; your own choice always wins. A separate test plays a quiet tone and listens on the microphone to detect speaker
+bleed. Nothing here blocks joining or recording.
 
 ## Development
 
@@ -659,7 +664,8 @@ npm run test:e2e
 `npm run test:e2e` starts, for the duration of the run and on loopback only:
 
 - the built collector on port 18750 (`E2E_PORT`) with a throw-away data directory, a stand-in speech engine, the
-  conversation switched on and the lobby off (`LOBBY_DEFAULT=off`; a spec about admission switches it on for its own session);
+  conversation switched on, the lobby off and auto take off (`LOBBY_DEFAULT=off`, `AUTO_TAKE_DEFAULT=off`; a spec about admission or
+  auto take switches it on for its own session);
 - a real `livekit-server` with throw-away keys on port 17880 (`LIVEKIT_E2E_PORT`; the next three ports are the supervisor's control port
   and the media ports, so one base port isolates a run: two runs on one machine need different `E2E_PORT` and `LIVEKIT_E2E_PORT`). The
   binary is `LIVEKIT_E2E_BIN` when you set it, else the official release that `scripts/fetch-livekit-server.sh` downloads

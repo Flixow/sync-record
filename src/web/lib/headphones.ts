@@ -1,6 +1,8 @@
 // Headphone and speaker-bleed heuristics. The browser has no headphone API, so
 // everything here is a hint the user confirms; never treat it as certain.
 
+import type { HeadphonesAnswer } from "./call-capture.js";
+
 export interface DeviceLabel {
   kind: MediaDeviceKind;
   label: string;
@@ -31,6 +33,22 @@ export function guessHeadphones(devices: DeviceLabel[]): { guess: HeadphoneGuess
     return { guess: "unlikely", matched: null };
   }
   return { guess: "undetermined", matched: null };
+}
+
+/** The headphones answer and whether it still comes from the guess (and so may follow it) or from the person. */
+export interface HeadphonesState {
+  headphones: HeadphonesAnswer;
+  auto: boolean;
+}
+
+/**
+ * Applies a new device-name guess to the answer: a guess of "likely" pre-sets an answer nobody gave yet, and takes back its own
+ * answer when the device that made it is gone. An answer the person gave is never touched.
+ */
+export function followGuess(state: HeadphonesState, guess: HeadphoneGuess): HeadphonesState {
+  if (state.headphones === "unset" && guess === "likely") return { headphones: "yes", auto: true };
+  if (state.auto && state.headphones === "yes" && guess !== "likely") return { headphones: "unset", auto: false };
+  return state;
 }
 
 export type BleedVerdict = "bleed" | "quiet";

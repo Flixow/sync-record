@@ -24,8 +24,8 @@ import {
 import { startCuttableProxy, type CuttableProxy } from "../support/tcp-proxy.js";
 
 // Host-controlled takes (ADR 0001, D5) against the real livekit-server: the host presses one button, everybody who is ready records
-// by themselves, somebody who is not ready joins the running take late, a stop returns everybody to the conversation with the call
-// untouched. Participants never press Start themselves in the first test; the second one is about what must NOT start a recording.
+// by themselves, somebody who joins the session during the take records it from the moment they are in, a stop returns everybody to the conversation with the call
+// untouched. Participants never press Start themselves in the first test; the second one is about what must NOT restart one.
 
 let browser: Browser;
 let rooms: RoomHarness;
@@ -57,48 +57,40 @@ function tracksInTake(manifest: Manifest, participant: ManifestParticipant, take
   return participant.tracks.filter((track) => track.kind === kind && track.startServerMsEstimated >= found.startedAtServerMs - slackMs && track.startServerMsEstimated <= end + slackMs);
 }
 
-test("the host starts two takes: the ready guest records by itself, the guest who is not ready joins late, a stop leaves the conversation running", async () => {
+test("the host starts two takes: the ready guest records by itself, the guest who joins the session late records the running take by herself, a stop leaves the conversation running", async () => {
   const hostSeat = await rooms.createSession("Hanna");
   const { sessionId, page: host } = hostSeat;
   const { page: bartek } = await rooms.joinAsGuest(hostSeat.invite, "Bartek");
-  const { page: celina } = await rooms.joinAsGuest(hostSeat.invite, "Celina");
   const bartekId = pidOf(2, "Bartek");
   const celinaId = pidOf(3, "Celina");
-  const everyone = [host, bartek, celina];
+  const everyone = [host, bartek];
 
-  // ---- Hanna and Bartek are ready; Celina only joins the conversation (which asks for the microphone itself) and has given no consent ----
+  // ---- Hanna and Bartek are in the conversation and ready; Celina is not in the session yet ----
   await prepareRecorder(host);
   await prepareRecorder(bartek);
   for (const page of everyone) await joinCall(page);
-  await expectCallTiles(everyone, 3);
+  await expectCallTiles(everyone, 2);
   await expect(host.getByTestId(`ready-${bartekId}`)).toHaveAttribute("data-readiness", "ready");
-  await expect(host.getByTestId(`ready-${celinaId}`)).toHaveAttribute("data-readiness", "notReady");
-  await expect(host.getByTestId("take-hint")).toBeVisible(); // "some people have not finished preparing"
   for (const page of everyone) await expect(page.getByTestId("rec-badge")).toBeHidden(); // nothing records before the host's click
   await expect(bartek.getByTestId("start-take")).toBeHidden(); // only the host has the button
 
-  // ---- take 1: one click of the host. Bartek records by himself, Celina is told what she still needs and starts late ----
+  // ---- take 1: one click of the host. Bartek records by himself, Celina arrives while it runs and records from the moment she is in ----
   const clicked1 = await startTake(host);
   await expectRecording([host, bartek]);
   noteTakeStart("take 1, host", clicked1);
   noteTakeStart("take 1, ready guest", clicked1);
-  await expect(celina.getByTestId("take-banner")).toBeVisible();
-  await expect(celina.getByTestId("take-banner-missing")).toContainText("your consent");
-  await expect(celina.getByTestId("take-banner-missing")).toContainText("headphones");
-  await expect(celina.getByTestId("take-banner-start")).toBeDisabled();
-  await expect(celina.getByTestId("rec-badge")).toBeHidden();
   await expect(host.getByTestId(`ready-${bartekId}`)).toHaveAttribute("data-readiness", "recording");
-  await expect(host.getByTestId(`ready-${celinaId}`)).toHaveAttribute("data-readiness", "notReady");
-  await celina.waitForTimeout(3000); // she is not recording after a while either: nothing starts her recording
+  await host.waitForTimeout(3000);
 
-  await celina.getByTestId("hp-skip").click();
-  await celina.getByTestId("consent").check();
-  await expect(celina.getByTestId("take-banner-start")).toBeEnabled();
+  // Celina follows the invite link: name, one click, and she is in the conversation and recording the running take, with nothing else to do.
   const celinaClick = Date.now();
-  await celina.getByTestId("take-banner-start").click();
+  const { page: celina } = await rooms.joinAsGuest(hostSeat.invite, "Celina");
+  everyone.push(celina);
   await expect(celina.getByTestId("rec-badge")).toBeVisible({ timeout: 60_000 });
   noteTakeStart("take 1, late guest", celinaClick);
   await expect(celina.getByTestId("take-banner")).toBeHidden();
+  await joinCall(celina);
+  await expectCallTiles(everyone, 3);
   await expect(host.getByTestId(`ready-${celinaId}`)).toHaveAttribute("data-readiness", "recording");
   await host.waitForTimeout(6000);
 
@@ -153,18 +145,18 @@ test("the host starts two takes: the ready guest records by itself, the guest wh
       }
     }
   }
-  // the ready people started within seconds of the click; Celina's take 1 started when she pressed Start, well after it
+  // the ready people started within seconds of the click; Celina's take 1 started when she came in, well after it
   const hannaTake1 = tracksInTake(manifest, participantByName(manifest, "Hanna"), 1, "audio")[0];
   const bartekTake1 = tracksInTake(manifest, participantByName(manifest, "Bartek"), 1, "audio")[0];
   const celinaTake1 = tracksInTake(manifest, participantByName(manifest, "Celina"), 1, "audio")[0];
   const takeOneStart = take1?.startedAtServerMs ?? 0;
   expect((bartekTake1?.startServerMsEstimated ?? 0) - takeOneStart, "Bartek started by himself, promptly").toBeLessThan(30_000);
   expect((hannaTake1?.startServerMsEstimated ?? 0) - takeOneStart, "the host started promptly").toBeLessThan(30_000);
-  expect((celinaTake1?.startServerMsEstimated ?? 0) - takeOneStart, "Celina joined the running take late").toBeGreaterThan(3000);
+  expect((celinaTake1?.startServerMsEstimated ?? 0) - takeOneStart, "Celina came into the running take late").toBeGreaterThan(3000);
   expect(rooms.uncaughtErrors).toEqual([]);
 });
 
-test("a guest's reload, event stream reconnect and own Stop never start a recording; only the guest does", async () => {
+test("a guest's own Stop and an event stream reconnect never restart a recording; a reload in the middle of a take resumes it by itself", async () => {
   const hostSeat = await rooms.createSession("Hanna");
   // Bartek reaches the collector through a proxy that the test can cut (his event stream is the point of the test)
   const proxy = await startCuttableProxy(Number(new URL(test.info().project.use.baseURL ?? "").port));
@@ -213,13 +205,11 @@ async function runResilience(hostSeat: HostSeat, proxy: CuttableProxy): Promise<
   // (minDurationSec below). 3 s of recording left a file of 1.999 s once on the runner; 5 s leaves a margin of a chunk or two.
   await bartek.waitForTimeout(5000);
 
-  // ---- ... and reloads the page in the middle of the take: the page comes back to a running take it is not recording and does not start anything ----
+  // ---- ... and reloads the page in the middle of the take: the microphone is allowed already, so nothing is asked and the recording resumes (a third segment) ----
   await bartek.reload();
   await expect(bartek.getByTestId("session-id")).toBeVisible();
-  await expect(bartek.getByTestId("take-banner")).toBeVisible({ timeout: 30_000 });
-  await expect(bartek.getByTestId("take-banner-start")).toBeDisabled(); // setup has to be done again (consent, headphones): nothing starts by itself
+  await expect(bartek.getByTestId("rec-badge")).toBeVisible({ timeout: 60_000 });
   await bartek.waitForTimeout(6000);
-  await expect(bartek.getByTestId("rec-badge")).toBeHidden();
   await expect(host.getByTestId("rec-badge")).toBeVisible(); // the host's recording was never touched
 
   await stopTake(host);
@@ -228,12 +218,12 @@ async function runResilience(hostSeat: HostSeat, proxy: CuttableProxy): Promise<
   await endSession(host, [bartek]);
 
   const manifest = await expectRecordedTracks(sessionId, {
-    tracks: { Hanna: ["audio", "camera"], Bartek: ["audio", "audio", "camera", "camera"] },
+    tracks: { Hanna: ["audio", "camera"], Bartek: ["audio", "audio", "audio", "camera", "camera", "camera"] },
     minDurationSec: 2,
   });
   const bartekTracks = participantByName(manifest, "Bartek").tracks;
-  expect(bartekTracks.filter((track) => track.kind === "audio").map((track) => track.endReason).sort(), "Bartek's own Stop, then the page that was reloaded").toEqual(["crash", "stopped"]);
-  expect(bartekTracks.filter((track) => track.kind === "audio").map((track) => track.segment).sort()).toEqual([1, 2]);
+  expect(bartekTracks.filter((track) => track.kind === "audio").map((track) => track.endReason).sort(), "Bartek's own Stop, the page that was reloaded, the take's end").toEqual(["crash", "stopped", "takeStopped"]);
+  expect(bartekTracks.filter((track) => track.kind === "audio").map((track) => track.segment).sort()).toEqual([1, 2, 3]);
   expect(manifest.takes?.map((take) => take.number)).toEqual([1]);
   expect(rooms.uncaughtErrors).toEqual([]);
 }

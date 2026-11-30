@@ -14,8 +14,7 @@ export function readinessDot(readiness: Readiness): "dot-rec" | "dot-on" | "dot-
 }
 
 /**
- * `ready`: finished the setup, will record by itself. `notReady`: has not finished it (microphone, consent or headphones: the
- * collector does not know which). `recording`: records now. `lost`: was recording and the connection dropped (the recording
+ * `ready`: finished the setup, will record by itself. `notReady`: has not finished it (the microphone is not open yet). `recording`: records now. `lost`: was recording and the connection dropped (the recording
  * itself goes on locally). `offline`: not connected. `callOnly`: this device only takes part in the conversation.
  */
 export type Readiness = "ready" | "notReady" | "recording" | "lost" | "offline" | "callOnly";
