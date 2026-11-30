@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import { removeRange, EMPTY_EDL, keptDuration, toOutput, type Edl } from "../../src/shared/edl.js";
 import {
   addOverride,
+  addSplit,
   applyOverrides,
   clearOverrides,
   commitPlan,
   DEFAULT_SCENE_PARAMS,
   effectiveMinDwellMs,
+  mergeScenes,
   newPlan,
   newPlanHistory,
   planScenes,
@@ -18,6 +20,7 @@ import {
   sceneAt,
   setParams,
   shareIntervals,
+  splitScenes,
   undoPlan,
   type ActivityTrack,
   type Rhythm,
@@ -760,5 +763,44 @@ describe("remapScenes", () => {
         expect(sameScene(sceneAt(out, toOutput(edl, ms)) as Scene, sceneAt(base, ms) as Scene), `seed ${seed} at ${ms}`).toBe(true);
       }
     }
+  });
+});
+
+describe("hard splits", () => {
+  const scene = (s: number, e: number, sources: string[] = ["a"]): Scene => ({ s, e, layout: "solo", sources });
+
+  it("keeps a boundary between two scenes that show the same thing, which a plain merge would join", () => {
+    const auto = [scene(0, 10_000)];
+    expect(applyOverrides(auto, [], [4000]).map((s) => [s.s, s.e])).toEqual([[0, 4000], [4000, 10_000]]);
+    expect(applyOverrides(auto, [], [])).toHaveLength(1);
+    expect(applyOverrides(auto, [{ s: 6000, e: 7000, layout: "solo" }], [4000]).map((s) => [s.s, s.e])).toEqual([[0, 4000], [4000, 10_000]]);
+  });
+
+  it("ignores splits at or outside the ends of the span", () => {
+    expect(applyOverrides([scene(0, 10_000)], [], [0, 10_000, 20_000])).toHaveLength(1);
+  });
+
+  it("does not merge across a split but merges everywhere else", () => {
+    const merged = mergeScenes([scene(0, 1000), scene(1000, 2000), scene(2000, 3000)], [2000]);
+    expect(merged.map((s) => [s.s, s.e])).toEqual([[0, 2000], [2000, 3000]]);
+  });
+
+  it("adds sorted unique splits and divides the scene that holds the point", () => {
+    let plan = newPlan();
+    plan = addSplit(addSplit(addSplit(plan, 5000), 2000.4), 5000);
+    expect(plan.splits).toEqual([2000, 5000]);
+    expect(addSplit(plan, 0)).toBe(plan);
+    const scenes = splitScenes([scene(0, 4000), scene(4000, 9000, ["b"])], 6000);
+    expect(scenes?.map((s) => [s.s, s.e, s.sources[0]])).toEqual([[0, 4000, "a"], [4000, 6000, "b"], [6000, 9000, "b"]]);
+    expect(splitScenes([scene(0, 4000)], 4000)).toBeNull();
+  });
+
+  it("keeps splits through overrides and parameters, and drops them only with a reset", () => {
+    let plan = addSplit(newPlan(), 3000);
+    plan = addOverride(plan, { s: 0, e: 1000, layout: "grid" });
+    plan = setParams(plan, { layout: "side-by-side" });
+    expect(plan.splits).toEqual([3000]);
+    expect(removeOverrideAt(plan, 0).splits).toEqual([3000]);
+    expect(clearOverrides(plan).splits).toEqual([]);
   });
 });

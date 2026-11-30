@@ -8,9 +8,11 @@ import { writeJson } from "./projects.js";
 
 export const SCENES_FILE = "scenes.json";
 const MAX_OVERRIDES = 5000;
+const MAX_SPLITS = 5000;
 
 export interface ScenesFile {
-  schemaVersion: 1;
+  /** 2 added the hard splits of the plan; a file written as 1 is read with none. */
+  schemaVersion: 2;
   rev: number;
   updatedAtMs: number;
   plan: ScenePlan;
@@ -19,11 +21,12 @@ export interface ScenesFile {
   background: Background;
 }
 
-export const emptyScenes = (): ScenesFile => ({ schemaVersion: 1, rev: 0, updatedAtMs: 0, plan: newPlan(), aspect: "16:9", background: DEFAULT_BACKGROUND });
+export const emptyScenes = (): ScenesFile => ({ schemaVersion: 2, rev: 0, updatedAtMs: 0, plan: newPlan(), aspect: "16:9", background: DEFAULT_BACKGROUND });
 
 export async function readScenes(dir: string): Promise<ScenesFile> {
   try {
-    return JSON.parse(await readFile(path.join(dir, SCENES_FILE), "utf8")) as ScenesFile;
+    const file = JSON.parse(await readFile(path.join(dir, SCENES_FILE), "utf8")) as Omit<ScenesFile, "schemaVersion" | "plan"> & { plan: Omit<ScenePlan, "splits"> & { splits?: number[] } };
+    return { ...file, schemaVersion: 2, plan: { ...file.plan, splits: file.plan.splits ?? [] } };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyScenes();
     throw error;
@@ -69,6 +72,10 @@ export function parseScenes(body: Record<string, unknown>): { plan: ScenePlan; a
     const sources = o.sources === undefined ? undefined : (Array.isArray(o.sources) && o.sources.length <= 8 ? o.sources.map((id) => v.id(id, "overrides")) : (() => { throw bad("overrides"); })());
     return { s, e, ...(o.layout === undefined ? {} : { layout: oneOf(o.layout, LAYOUT_IDS, "overrides") }), ...(sources === undefined ? {} : { sources }), ...(o.fit === undefined ? {} : { fit: oneOf(o.fit, FITS, "overrides") }) };
   });
+  const rawSplits = plan.splits ?? [];
+  if (!Array.isArray(rawSplits) || rawSplits.length > MAX_SPLITS) throw bad("splits");
+  const splits = [...new Set(rawSplits.map((at) => Math.round(v.num(at, "splits"))))].sort((a, b) => a - b);
+  if (splits.some((at) => at <= 0)) throw bad("splits");
   const aspect = oneOf(body.aspect ?? "16:9", ASPECTS, "aspect");
   const bg = body.background === undefined ? DEFAULT_BACKGROUND : v.asObject(body.background);
   let background: Background;
@@ -78,7 +85,7 @@ export function parseScenes(body: Record<string, unknown>): { plan: ScenePlan; a
     if (typeof color !== "string" || !/^#[0-9a-fA-F]{6}$/.test(color)) throw bad("background");
     background = { kind: "color", color: color.toLowerCase() };
   }
-  return { plan: { params: parsedParams, overrides }, aspect, background };
+  return { plan: { params: parsedParams, overrides, splits }, aspect, background };
 }
 
 const writes = new Map<string, Promise<unknown>>();
@@ -88,7 +95,7 @@ export function saveScenes(dir: string, baseRev: number, next: { plan: ScenePlan
   const work = previous.then(async () => {
     const current = await readScenes(dir);
     if (current.rev !== baseRev) throw new HttpError(409, "scenes_conflict", { rev: current.rev });
-    const file: ScenesFile = { schemaVersion: 1, rev: current.rev + 1, updatedAtMs: Date.now(), ...next };
+    const file: ScenesFile = { schemaVersion: 2, rev: current.rev + 1, updatedAtMs: Date.now(), ...next };
     await writeJson(path.join(dir, SCENES_FILE), file);
     return file;
   });

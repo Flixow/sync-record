@@ -150,3 +150,19 @@ describe("parseScenes: the screen switch", () => {
     expect(() => parseScenes(body({ screen: true }))).toThrow();
   });
 });
+
+describe("parseScenes: hard splits", () => {
+  const withSplits = (splits: unknown) => ({ plan: { params: { minDwellMs: 2500, hysteresisDb: 4, hangoverMs: 600, rhythm: "balanced", layout: "solo", fallback: "keep" }, overrides: [], ...(splits === undefined ? {} : { splits }) }, aspect: "16:9" });
+
+  it("reads them sorted and unique, and defaults to none for a client that does not send them", () => {
+    expect(parseScenes(withSplits([9000, 2000.2, 9000])).plan.splits).toEqual([2000, 9000]);
+    expect(parseScenes(withSplits(undefined)).plan.splits).toEqual([]);
+  });
+
+  it("refuses a split that is not a positive number", () => {
+    expect(() => parseScenes(withSplits([0]))).toThrow();
+    expect(() => parseScenes(withSplits([-5]))).toThrow();
+    expect(() => parseScenes(withSplits(["x"]))).toThrow();
+    expect(() => parseScenes(withSplits("2000"))).toThrow();
+  });
+});

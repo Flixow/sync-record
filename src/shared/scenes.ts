@@ -245,12 +245,13 @@ export function sameScene(a: Scene, b: Scene): boolean {
   return a.layout === b.layout && a.fit === b.fit && sameSources(a.sources, b.sources);
 }
 
-/** Joins neighbours that show the same thing. */
-export function mergeScenes(scenes: Scene[]): Scene[] {
+/** Joins neighbours that show the same thing, except across a hard split (a boundary the user made, which stays even when both sides look alike). */
+export function mergeScenes(scenes: Scene[], splits: readonly number[] = []): Scene[] {
+  const hard = new Set(splits);
   const out: Scene[] = [];
   for (const scene of scenes) {
     const last = out[out.length - 1];
-    if (last && sameScene(last, scene)) last.e = scene.e;
+    if (last && sameScene(last, scene) && !hard.has(scene.s)) last.e = scene.e;
     else out.push({ ...scene, sources: [...scene.sources] });
   }
   return out;
@@ -425,19 +426,22 @@ export interface SceneOverride {
 
 /**
  * The automatic scenes with the overrides on top. Overrides apply in order, so a later one wins where they overlap. Scenes
- * are split at the edges of an override (clipped to the span of `auto`); the result is sorted, gap-free over the same
- * span, and neighbours that show the same thing are merged (also across an override edge that changes nothing).
+ * are split at the edges of an override (clipped to the span of `auto`) and at every hard split; the result is sorted,
+ * gap-free over the same span, and neighbours that show the same thing are merged (also across an override edge that
+ * changes nothing), but not across a hard split.
  */
-export function applyOverrides(auto: Scene[], overrides: SceneOverride[]): Scene[] {
+export function applyOverrides(auto: Scene[], overrides: SceneOverride[], splits: readonly number[] = []): Scene[] {
   const first = auto[0];
   const last = auto[auto.length - 1];
   if (!first || !last) return [];
   const edits = overrides
     .map((override) => ({ ...override, s: Math.max(first.s, Math.round(override.s)), e: Math.min(last.e, Math.round(override.e)) }))
     .filter((override) => override.e > override.s);
-  if (edits.length === 0) return mergeScenes(auto);
+  const cuts = splits.map(Math.round).filter((at) => at > first.s && at < last.e);
+  if (edits.length === 0 && cuts.length === 0) return mergeScenes(auto);
   const points = new Set<number>([first.s, last.e]);
   for (const scene of auto) points.add(scene.s);
+  for (const at of cuts) points.add(at);
   for (const edit of edits) {
     points.add(edit.s);
     points.add(edit.e);
@@ -457,16 +461,18 @@ export function applyOverrides(auto: Scene[], overrides: SceneOverride[]): Scene
     }
     out.push(scene);
   }
-  return mergeScenes(out);
+  return mergeScenes(out, cuts);
 }
 
 export interface ScenePlan {
   params: SceneParams;
   /** In the order they were made: later ones win. */
   overrides: SceneOverride[];
+  /** Hard split points on the project timeline (ms, sorted, unique): scenes meet there even when both sides show the same thing. */
+  splits: number[];
 }
 
-export const newPlan = (params: SceneParams = DEFAULT_SCENE_PARAMS): ScenePlan => ({ params, overrides: [] });
+export const newPlan = (params: SceneParams = DEFAULT_SCENE_PARAMS): ScenePlan => ({ params, overrides: [], splits: [] });
 
 const sameOverride = (a: SceneOverride, b: SceneOverride): boolean =>
   a.s === b.s && a.e === b.e && a.layout === b.layout && a.fit === b.fit && (a.sources === undefined ? b.sources === undefined : b.sources !== undefined && sameSources(a.sources, b.sources));
@@ -482,29 +488,57 @@ export function addOverride(plan: ScenePlan, override: SceneOverride): ScenePlan
   if (override.layout !== undefined) next.layout = override.layout;
   if (override.sources !== undefined) next.sources = [...override.sources];
   if (override.fit !== undefined) next.fit = override.fit;
-  return { params: plan.params, overrides: [...plan.overrides.filter((earlier) => !shadowed(earlier, next)), next] };
+  return { params: plan.params, overrides: [...plan.overrides.filter((earlier) => !shadowed(earlier, next)), next], splits: plan.splits };
+}
+
+/** Adds a hard split at `ms` (rounded); a point that is already a split changes nothing. */
+export function addSplit(plan: ScenePlan, ms: number): ScenePlan {
+  const at = Math.round(ms);
+  if (!Number.isFinite(at) || at <= 0 || plan.splits.includes(at)) return plan;
+  return { ...plan, splits: [...plan.splits, at].sort((a, b) => a - b) };
+}
+
+/** Divides the scene that contains `ms` into two that show the same thing; null when `ms` is outside the scenes or already a boundary. */
+export function splitScenes(scenes: Scene[], ms: number): Scene[] | null {
+  const at = Math.round(ms);
+  const index = scenes.findIndex((scene) => scene.s < at && at < scene.e);
+  const scene = scenes[index];
+  if (!scene) return null;
+  const copy = (part: Scene): Scene => ({ ...part, sources: [...part.sources] });
+  return [...scenes.slice(0, index), { ...copy(scene), e: at }, { ...copy(scene), s: at }, ...scenes.slice(index + 1)];
+}
+
+/** Drops the manual changes that touch the range [s, e) and the hard splits inside it (not those at its edges), so the range is automatic again. */
+export function resetRange(plan: ScenePlan, s: number, e: number): ScenePlan {
+  const overrides = plan.overrides.filter((override) => !(override.s < e && override.e > s));
+  const splits = plan.splits.filter((at) => !(at > s && at < e));
+  return overrides.length === plan.overrides.length && splits.length === plan.splits.length ? plan : { params: plan.params, overrides, splits };
 }
 
 export function removeOverrideAt(plan: ScenePlan, index: number): ScenePlan {
   if (!Number.isInteger(index) || index < 0 || index >= plan.overrides.length) return plan;
-  return { params: plan.params, overrides: plan.overrides.filter((_, at) => at !== index) };
+  return { params: plan.params, overrides: plan.overrides.filter((_, at) => at !== index), splits: plan.splits };
 }
 
 export function clearOverrides(plan: ScenePlan): ScenePlan {
-  return plan.overrides.length === 0 ? plan : { params: plan.params, overrides: [] };
+  return plan.overrides.length === 0 && plan.splits.length === 0 ? plan : { params: plan.params, overrides: [], splits: [] };
 }
 
 /** Changes some parameters of the automatic plan (the overrides stay). */
 export function setParams(plan: ScenePlan, patch: Partial<SceneParams>): ScenePlan {
   const params = { ...plan.params, ...patch };
-  return sameParams(plan.params, params) ? plan : { params, overrides: plan.overrides };
+  return sameParams(plan.params, params) ? plan : { params, overrides: plan.overrides, splits: plan.splits };
 }
 
 const sameParams = (a: SceneParams, b: SceneParams): boolean =>
   a.minDwellMs === b.minDwellMs && a.hysteresisDb === b.hysteresisDb && a.hangoverMs === b.hangoverMs && a.rhythm === b.rhythm && a.layout === b.layout && a.fit === b.fit && a.fallback === b.fallback && a.screen === b.screen;
 
 export const samePlan = (a: ScenePlan, b: ScenePlan): boolean =>
-  sameParams(a.params, b.params) && a.overrides.length === b.overrides.length && a.overrides.every((override, index) => sameOverride(override, b.overrides[index] as SceneOverride));
+  sameParams(a.params, b.params) &&
+  a.overrides.length === b.overrides.length &&
+  a.overrides.every((override, index) => sameOverride(override, b.overrides[index] as SceneOverride)) &&
+  a.splits.length === b.splits.length &&
+  a.splits.every((at, index) => at === b.splits[index]);
 
 // ---- history ------------------------------------------------------------------------------------------------------------
 

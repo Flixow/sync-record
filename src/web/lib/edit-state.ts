@@ -12,6 +12,7 @@ export class EditState {
   private history: History;
   private saved: Edl;
   private revision: number;
+  private trimmed: EdlFile["autoTrim"];
   private readonly listeners = new Set<() => void>();
   private readonly autosave: Autosave;
 
@@ -24,6 +25,7 @@ export class EditState {
     this.history = newHistory({ removed: initial.removed });
     this.saved = this.history.present;
     this.revision = initial.rev;
+    this.trimmed = initial.autoTrim;
     this.autosave = new Autosave(
       {
         isSaved: () => sameEdl(this.history.present, this.saved),
@@ -31,6 +33,7 @@ export class EditState {
           const sent = this.history.present;
           const file = await this.backend.saveEdl(this.revision, sent.removed);
           this.revision = file.rev;
+          this.trimmed = file.autoTrim;
           this.saved = sent;
         },
         // the server's edit wins; the local history, built on a stale one, is dropped
@@ -39,6 +42,7 @@ export class EditState {
           this.history = newHistory({ removed: file.removed });
           this.saved = this.history.present;
           this.revision = file.rev;
+          this.trimmed = file.autoTrim;
         },
       },
       () => this.emit(),
@@ -52,6 +56,11 @@ export class EditState {
   /** Revision of the saved file this state was last in step with. */
   get rev(): number {
     return this.revision;
+  }
+
+  /** The cut the server made by itself when the recordings were prepared (the wait before the second participant), if it did. It may have been restored since: look at `edl`. */
+  get autoTrim(): EdlFile["autoTrim"] {
+    return this.trimmed;
   }
 
   get status(): SaveStatus {
@@ -87,6 +96,22 @@ export class EditState {
 
   redo(): void {
     this.move(redo(this.history));
+  }
+
+  /**
+   * Takes over a newer saved version when this copy has no unsaved change: the server writes the automatic trim when the
+   * recordings are prepared, which can be after the page opened the cut list. An edit in progress is left alone (its save would
+   * meet the conflict check instead).
+   */
+  async pull(): Promise<void> {
+    if (this.autosave.busy || !sameEdl(this.history.present, this.saved)) return;
+    const file = await this.backend.edl();
+    if (file.rev <= this.revision || this.autosave.busy || !sameEdl(this.history.present, this.saved)) return;
+    this.history = newHistory({ removed: file.removed });
+    this.saved = this.history.present;
+    this.revision = file.rev;
+    this.trimmed = file.autoTrim;
+    this.emit();
   }
 
   /** Saves now when there is something unsaved; resolves when nothing is left to save (or the save failed). */

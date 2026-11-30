@@ -41,6 +41,53 @@ export). The timeline has Undo, Redo and "All automatic" for the whole plan next
 What it does not do: change audio. Every microphone is always in the mix; the Sound lane is information. Choosing a source "for audio" would
 be a second plan next to the scene plan and is not part of this change.
 
+## Cuts on the timeline
+
+The timeline edits the same cut list as the transcript (`Stage.edit`, `shared/edl.ts`): one history, one autosave with the revision check, the player
+skips the cut stretches, the export and the clips apply them. A cut needs no words, so it works on a stretch that has only a screen share and in a
+recording without a transcript. D4: deleting a scene removes its *time* from the episode (ripple); "Automatic again" removes the manual *choice* and
+leaves the time where it is.
+
+- **Cut**: with a selection, `Delete` / `Backspace` on the lanes or the toolbar button **Cut selection**. A scene is a selection after one click on the picture lane, so `Delete` cuts the scene.
+- **Keep only selection** cuts everything else. **Restore** puts back whatever of the selection was cut.
+- **I / O** mark the start and the end of a stretch at the playhead; with both set (the end after the start) the stretch is selected.
+- A cut stretch is a block over all lanes: a click selects it, `Enter` / `Space` restores it, and dragging one of its two edges (T3) moves that edge. With a
+  transcript the edge snaps to a word edge within 8 px (a cut starts after a word ends and ends before the next word starts); dragging into a neighbour joins them.
+  One drag is one undo step. The cut keeps at least 200 ms.
+- `Ctrl/Cmd+Z` on the lanes undoes whatever was done last: a scene change (the scene plan has its own history) or a cut.
+
+### Automatic trim of the lead-in
+
+The wait before the second participant arrives is data, not silence: every source has its start on the project timeline (`offsetMs`), so
+`shared/trim.ts` (`leadIn`) takes the earliest microphone or camera of each participant (a screen share alone does not count) and cuts
+`[0, second participant's start - 3 s)` when that is at least 10 s. Nothing is cut for a single participant. The conform job writes it
+as revision 1 of `edl.json` with `autoTrim: { kind: "leadIn", ms }`, only when the file is at revision 0, so a user's edit (or a later
+**Prepare again**) is never overwritten; the record of the trim is carried through every later save. The page reads the file again when the preparation
+finishes (`EditState.pull`, only when nothing is unsaved). The banner above the timeline says what was cut and offers **Restore** (one undo step) and
+**Change** (selects the cut and scrolls to its edge). The tail after the last participant left is not trimmed.
+
+## Context menu
+
+A right click (long press on a touch screen, `Ctrl`+click on macOS, the `Menu` key or `Shift+F10` on the focused lanes) opens `views/context-menu.ts`:
+`role="menu"` with `menuitem` rows, submenus, arrow keys, `Home` / `End`, type-ahead, `Esc` and focus return, kept inside the viewport and closed by an outside press, a scroll or a resize.
+The rules of the keyboard and of the placement are in `lib/menu-model.ts`. The entries depend on what is under the pointer:
+
+| Target | Entries |
+| --- | --- |
+| Picture lane (the scene is selected first when it is not in the selection) | Show source ▸, Layout ▸, Properties… (focuses the inspector), Split here, Reset to automatic, Cut from the episode, Keep only selection, zoom |
+| Audio, camera or screen lane | Show this person here, Cut selection, Keep only selection, zoom |
+| Ruler or empty area | Split here, Cut selection, Keep only selection, zoom |
+| Cut stretch | Restore, Restore and select |
+
+"Add marker" is not in the menu: there is no store for markers of the editor yet (the highlights come from the recording).
+
+## Splits
+
+A scene is the result of a plan, and neighbours that show the same thing are merged, so a split that changes nothing would vanish. `ScenePlan.splits` keeps hard split
+points (`addSplit`, `SceneState.split`, `Ctrl/Cmd+B` at the playhead or "Split here"): `applyOverrides` and `mergeScenes` do not merge across them. They are part of the plan history (one undo step),
+`resetRange` drops the ones inside a range, `clearOverrides` drops all. `scenes.json` is `schemaVersion: 2`; a version 1 file is read with no splits. The render merges equal neighbours after the cuts
+(`remapScenes`), so a split changes the timeline and the preview of scenes, not the picture of the export.
+
 ## Structure
 
 - `src/shared/episode-timeline.ts`: pure model (lanes of a project, loudest-participant runs, zoom and range maths, override for a range) with unit tests.
