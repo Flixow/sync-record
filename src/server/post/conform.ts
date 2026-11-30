@@ -305,8 +305,11 @@ export function conformHandler(deps: ConformDeps) {
 
 const MIX_SIGNATURE_FILE = path.join("proxies", "mix.sources");
 
-/** First line of the mix signature: names how the preview mix is made, so a mix made another way is stale (v2: static gain to the target loudness). */
-const MIX_RECIPE = `loudness v2 ${PREVIEW_TARGET_LUFS}`;
+/**
+ * First line of the mix signature: names how the preview mix is made, so a mix made another way is stale (loudness v2: static gain to the target
+ * loudness; balance 2: the reference level that picks the boosts counts the frames that carry signal only, `shared/mic-balance`).
+ */
+const MIX_RECIPE = `loudness v2 ${PREVIEW_TARGET_LUFS} balance 2`;
 
 /** What the mixed audio proxy is made from: the recipe, the conformed tracks and the boost of each. A mix made from anything else is stale. */
 function mixSignature(project: ProjectFile, boosts: Map<string, number>): string {

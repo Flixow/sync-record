@@ -1,4 +1,5 @@
 import { MAX_PARTICIPANTS } from "../../shared/protocol.js";
+import { MAX_ATTEMPTS } from "../lib/mic-recovery.js";
 import type { TrackKind } from "../../shared/protocol.js";
 import { clientNowMs } from "../lib/clock.js";
 import { CallPrefs } from "../lib/call-prefs.js";
@@ -140,6 +141,19 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const micAction = h("span");
   const micDismiss = h("button", { type: "button", class: "banner-close", "aria-label": t("common.dismiss"), "data-testid": "mic-warning-dismiss", onclick: () => room.dismissMicWarning() }, "×");
   const micWarningEl = h("div", { class: "banner banner-warn", role: "status", "aria-label": t("mic.warn.group"), "data-testid": "mic-warning" }, micText, " ", micAction, micDismiss);
+  // The recorded microphone was lost during a take: what happened, and the one action that brings it back (pick a microphone).
+  const lostText = h("strong");
+  const lostPick = h("select", { "data-testid": "mic-lost-pick", "aria-label": t("mic.lost.pick") });
+  lostPick.addEventListener("change", () => {
+    if (lostPick.value) void room.chooseMic(lostPick.value);
+  });
+  const lostPickLabel = h("label", { class: "mic-lost-pick" }, h("span", {}, t("mic.lost.pick")), " ", lostPick);
+  const micLostEl = h("div", { class: "banner banner-error", role: "alert", "aria-label": t("mic.lost.group"), "data-testid": "mic-lost" }, lostText, " ", lostPickLabel);
+  let lostOptions = "";
+  // The host is told, by name, which microphones are not being recorded while a take runs (the people drawer and the tiles say it too).
+  const alertList = h("ul", { class: "plain-list" });
+  let alertSignature = "";
+  const micAlertEl = h("div", { class: "banner banner-error", role: "alert", "aria-label": t("mic.alert.group"), "data-testid": "mic-alerts-banner" }, alertList);
   let echoDismissed = false;
   const echoDismiss = h("button", {
     type: "button",
@@ -153,7 +167,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   }, "×");
   const echoNote = h("div", { class: "banner banner-info", role: "status", "data-testid": "echo-note" }, h("strong", {}, t("echo.note.title")), h("p", {}, t("echo.note.body")), echoDismiss);
   const uploadLine = h("p", { class: "status-line stage-chip glass", role: "status", "data-testid": "upload-mode" });
-  const notes = h("div", { class: "stack notes" }, micWarningEl, echoNote, uploadLine);
+  const notes = h("div", { class: "stack notes" }, micLostEl, micAlertEl, micWarningEl, echoNote, uploadLine);
 
   setChildren(
     recordingBody,
@@ -400,7 +414,48 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     copyButton.onclick = () => void navigator.clipboard.writeText(inviteInput.value).then(() => (copiedNote.textContent = t("room.invite.copied")));
   }
 
+  function updateMicLost(): void {
+    const loss = room.micLoss;
+    micLostEl.hidden = loss === null;
+    if (loss === null) return;
+    micLostEl.dataset.state = loss.state;
+    lostText.textContent = t(`mic.lost.${loss.state}`, { attempt: loss.attempt, max: MAX_ATTEMPTS });
+    // the picker offers the microphones that are plugged in now; it is rebuilt only when they change, so an open list is not closed under the pointer
+    const mics = room.devices.mics;
+    const signature = `${room.micId}|${mics.map((mic) => `${mic.deviceId}:${mic.label}`).join(",")}`;
+    if (signature !== lostOptions) {
+      lostOptions = signature;
+      lostPick.replaceChildren(
+        h("option", { value: "" }, t("mic.lost.pick.placeholder")),
+        ...mics.map((mic, index) => h("option", { value: mic.deviceId }, mic.label || t("mic.lost.pick.device", { n: index + 1 }))),
+      );
+      lostPick.value = "";
+    }
+    lostPickLabel.hidden = loss.state !== "failed";
+  }
+
+  function updateMicAlerts(): void {
+    const alerts = room.isHost ? room.micAlerts : [];
+    micAlertEl.hidden = alerts.length === 0;
+    // Rebuilt only when what it says changes: a live region that is replaced on every update is read out again each time.
+    const signature = alerts.map((alert) => `${alert.participantId}:${alert.reason}:${alert.sinceMs}`).join("|");
+    if (signature === alertSignature) return;
+    alertSignature = signature;
+    setChildren(
+      alertList,
+      ...alerts.map((alert) =>
+        h(
+          "li",
+          { "data-testid": `mic-alert-${alert.participantId}`, "data-reason": alert.reason },
+          t(`mic.alert.${alert.reason}`, { name: alert.name, since: new Date(alert.sinceMs).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }) }),
+        ),
+      ),
+    );
+  }
+
   function updateNotes(): void {
+    updateMicLost();
+    updateMicAlerts();
     const warning = room.micWarning;
     micWarningEl.hidden = warning === null;
     if (warning !== null) {

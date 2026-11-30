@@ -3,7 +3,7 @@
 // through the same static boost per track.
 
 import { LEVEL_FLOOR_DB, LEVEL_FRAME_MS } from "./project.js";
-import { DEFAULT_VAD, noiseFloorDb, type Segment } from "./vad.js";
+import { DEFAULT_VAD, noiseFloorDb, signalFrames, type Segment } from "./vad.js";
 
 /** Percentile of the frame levels that stands for how loud the track is when its owner talks. */
 export const REFERENCE_PERCENTILE = 99;
@@ -14,10 +14,21 @@ export const MIN_GAP_DB = 10;
 /** The largest boost (dB) of one track. */
 export const MAX_BOOST_DB = 48;
 
-/** Level of the loud end of a track in dB, or null when the track has no usable speech (silence or noise only). */
+/**
+ * A track needs at least this many frames that carry signal (2 s) before its level means anything: with fewer, the 99th percentile is
+ * a single frame, and a boost computed from a couple of seconds of a late or short track would be a guess.
+ */
+export const MIN_SIGNAL_FRAMES = 100;
+
+/**
+ * Level of the loud end of a track in dB, or null when the track has no usable speech: too little signal (`MIN_SIGNAL_FRAMES`), or
+ * silence or noise only. Only frames that carry signal count; the padding of a track that joined late or ended early is not part of it.
+ */
 export function referenceDb(levels: Int8Array): number | null {
-  const top = noiseFloorDb(levels, REFERENCE_PERCENTILE);
-  return top - noiseFloorDb(levels, DEFAULT_VAD.floorPercentile) >= MIN_SPREAD_DB ? top : null;
+  const signal = signalFrames(levels);
+  if (signal.length < MIN_SIGNAL_FRAMES) return null;
+  const top = noiseFloorDb(signal, REFERENCE_PERCENTILE);
+  return top - noiseFloorDb(signal, DEFAULT_VAD.floorPercentile) >= MIN_SPREAD_DB ? top : null;
 }
 
 /** Static boost in dB of every track, toward the loudest one; 0 for tracks within `MIN_GAP_DB` of it. */

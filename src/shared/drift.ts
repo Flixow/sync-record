@@ -55,6 +55,19 @@ export function clockSlope(samples: ClockSample[]): number {
   return variance === 0 ? 0 : covariance / variance;
 }
 
+/** A track whose last chunk arrived this long (ms) before the stop was asked for stalled before it ended. */
+export const STALL_GAP_MS = 3_000;
+
+/**
+ * Where a recording ends on the client clock. The wall time of the stop is right for a track that delivered until it stopped; when the last
+ * chunk is long before it, the device had stopped delivering (the browser fired `ended` later) and the span to the stop would stretch the
+ * rate: the last chunk is the end.
+ */
+export function recordedEndMs(endClientMs: number | null, lastSampleClientMs: number | null | undefined): number | null {
+  if (endClientMs === null || lastSampleClientMs === undefined || lastSampleClientMs === null) return endClientMs;
+  return endClientMs - lastSampleClientMs > STALL_GAP_MS ? lastSampleClientMs : endClientMs;
+}
+
 export function estimateDrift(input: DriftInput, options: DriftOptions = DEFAULT_DRIFT_OPTIONS): DriftEstimate {
   const none = (note: string): DriftEstimate => ({ rate: 1, ppm: 0, applied: false, note });
   if (input.endClientMs === null) return none("no end time (the track did not end cleanly), drift not corrected");

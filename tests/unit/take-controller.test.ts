@@ -5,7 +5,7 @@ import { TakeController, autoTakeDue, sameTake, takeNotice, type TakeFacts } fro
 const recording = (number: number, startedAtServerMs = 1000 * number): TakeView => ({ number, state: "recording", takeId: `take-${number}`, startedAtServerMs, endedAtServerMs: null });
 const idle = (number: number): TakeView => ({ number, state: "idle", takeId: null, startedAtServerMs: null, endedAtServerMs: number > 0 ? 5000 : null });
 
-const facts = (over: Partial<TakeFacts> = {}): TakeFacts => ({ mode: "recorded", status: "active", ended: false, ready: true, recording: false, runTake: null, ...over });
+const facts = (over: Partial<TakeFacts> = {}): TakeFacts => ({ mode: "recorded", status: "active", ended: false, ready: true, recording: false, runOpen: false, runTake: null, ...over });
 const NOTHING = { stop: false, start: false, adopt: false };
 
 describe("take event handling matrix", () => {

@@ -531,6 +531,8 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .call-tile[data-role="strip"] .call-meter { height: 26px; top: 0.3rem; left: 0.3rem; }
 .call-caption .call-tag-warn { background: var(--warn-soft); color: var(--warn); }
 .call-tile[data-source-level="clipping"] .call-caption .call-tag-warn { background: var(--danger-soft); color: var(--danger); }
+.tag-warn, .call-caption .tag-warn { background: var(--danger-soft); color: var(--danger); }
+.mic-lost-pick { display: inline-flex; gap: 0.4rem; align-items: center; margin-left: 0.4rem; }
 .call-tile:hover .call-tile-pin, .call-tile:focus-within .call-tile-pin, .call-tile[data-pinned="true"] .call-tile-pin { opacity: 1; }
 
 .call-tile-pin[aria-pressed="true"] { --glass-accent: rgb(37 99 235 / 62%); }

@@ -1,9 +1,14 @@
-import type { EndReason, TrackKind } from "../../shared/protocol.js";
+import type { EndReason, StartReason, TrackKind } from "../../shared/protocol.js";
+import { MuteGrace } from "./mic-recovery.js";
 import { BITRATE_BPS } from "./storage-math.js";
 import { clientNowMs } from "./clock.js";
 import { LocalRecording, newId, type RecordingMeta } from "./opfs.js";
 
 export const TIMESLICE_MS = 1000;
+/** A microphone recorder that gets no chunk for this long (ms) has a device that stopped delivering, whatever the track says: the recording ends and is started again. */
+export const STALL_MS = 6000;
+/** The longest (ms) the stop of a recorder waits for the encoder to say it is done. */
+const STOP_WAIT_MS = 5000;
 
 /** First supported container, VP9 preferred (VP8 only as a fallback for older builds). */
 export function pickMime(kind: TrackKind): string | null {
@@ -23,6 +28,12 @@ export interface RecorderInit {
   clock: { offsetMs: number; rttMs: number };
   clockSamples: RecordingMeta["declareSamples"];
   settings: RecordingMeta["settings"];
+  /** What made this recorder start; goes to the manifest. */
+  startedBy: StartReason;
+  /** The take this recorder belongs to. */
+  take?: number;
+  /** The audio track went quiet (`mute`) or came back (`unmute`): a step of the evidence in the manifest. */
+  onTrackEvent?: (event: "mute" | "unmute", atClientMs: number) => void;
   onEnded: (recorder: TrackRecorder, reason: EndReason) => void;
   onError: (recorder: TrackRecorder, error: unknown, cause: "storage" | "encoder") => void;
 }
@@ -36,6 +47,12 @@ export class TrackRecorder {
   readonly kind: TrackKind;
   private recorder: MediaRecorder | null = null;
   private stopping: Promise<void> | null = null;
+  private muteGrace: MuteGrace | null = null;
+  private stallTimer: number | null = null;
+  /** Client clock instant of the last chunk that carried data, before the stop was asked for. */
+  private lastDataMs = 0;
+  private hiddenAtMs = 0;
+  private stopAsked = false;
   recording!: LocalRecording;
 
   /** The captured stream this recorder writes. The call publishes clones of its tracks, never the tracks themselves. */
@@ -73,6 +90,8 @@ export class TrackRecorder {
       kind: this.kind,
       mime,
       settings: this.init.settings,
+      startedBy: this.init.startedBy,
+      ...(this.init.take === undefined ? {} : { take: this.init.take }),
       startCallClientMs: 0,
       startClientMs: 0,
       offsetMs: this.init.clock.offsetMs,
@@ -91,6 +110,7 @@ export class TrackRecorder {
       // Track start time = the instant of the recorder "start" event on the client clock.
       recorder.onstart = () => {
         meta.startClientMs = clientNowMs();
+        this.lastDataMs = meta.startClientMs;
         resolve();
       };
       recorder.onerror = (event) => reject((event as ErrorEvent).error ?? new Error("recorder error"));
@@ -98,6 +118,7 @@ export class TrackRecorder {
 
     recorder.ondataavailable = (event) => {
       if (event.data.size === 0) return;
+      if (!this.stopAsked) this.lastDataMs = clientNowMs();
       this.recording.append(event.data).catch((error: unknown) => {
         this.init.onError(this, error, "storage");
         void this.stop("error");
@@ -106,6 +127,10 @@ export class TrackRecorder {
 
     for (const track of this.init.stream.getTracks()) {
       track.addEventListener("ended", () => void this.stop("trackEnded"));
+    }
+    if (this.kind === "audio") {
+      this.watchMute();
+      this.watchStall();
     }
 
     // The metadata must exist on disk before the first chunk can arrive.
@@ -120,6 +145,38 @@ export class TrackRecorder {
     await this.recording.saveMeta();
   }
 
+  /** A microphone that the system keeps muted records silence for as long as it lasts: after the grace period the recording ends, and the room opens the microphone again. */
+  private watchMute(): void {
+    const grace = new MuteGrace({ set: (fn, ms) => window.setTimeout(fn, ms), clear: (handle) => window.clearTimeout(Number(handle)) }, () => void this.stop("trackMuted"));
+    this.muteGrace = grace;
+    for (const track of this.init.stream.getAudioTracks()) {
+      track.addEventListener("mute", () => {
+        this.init.onTrackEvent?.("mute", clientNowMs());
+        grace.mute();
+      });
+      track.addEventListener("unmute", () => {
+        this.init.onTrackEvent?.("unmute", clientNowMs());
+        grace.unmute();
+      });
+      if (track.muted) grace.mute();
+    }
+  }
+
+  /** A device can stop delivering without the track ending or muting (the browser fired `ended` 12 s late in a real session): no chunk for `STALL_MS` ends the recording. */
+  private readonly onVisibility = (): void => {
+    this.hiddenAtMs = clientNowMs();
+  };
+
+  private watchStall(): void {
+    document.addEventListener("visibilitychange", this.onVisibility);
+    this.stallTimer = window.setInterval(() => {
+      // A hidden tab has its timers (and so the chunks of the recorder) throttled, down to one wake-up a minute: no chunk there says nothing about the
+      // device. The silence counts from the last chunk or from the last time the tab was hidden or shown, whichever is later.
+      if (document.visibilityState !== "visible") this.hiddenAtMs = clientNowMs();
+      if (this.recorder?.state === "recording" && clientNowMs() - Math.max(this.lastDataMs, this.hiddenAtMs) > STALL_MS) void this.stop("stalled");
+    }, TIMESLICE_MS);
+  }
+
   get active(): boolean {
     return this.recorder?.state === "recording";
   }
@@ -132,11 +189,16 @@ export class TrackRecorder {
 
   private async finish(reason: EndReason): Promise<void> {
     const stopRequestedMs = clientNowMs();
+    this.stopAsked = true;
+    this.muteGrace?.cancel();
+    if (this.stallTimer !== null) window.clearInterval(this.stallTimer);
+    document.removeEventListener("visibilitychange", this.onVisibility);
     const recorder = this.recorder;
     if (recorder && recorder.state !== "inactive") {
       await new Promise<void>((resolve) => {
         recorder.addEventListener("stop", () => resolve(), { once: true });
         recorder.stop(); // fires a last dataavailable, then stop
+        window.setTimeout(resolve, STOP_WAIT_MS); // an encoder that is stuck behind a stalled device must not hold the recovery
       });
     }
     for (const track of this.init.stream.getTracks()) track.stop();
@@ -144,6 +206,8 @@ export class TrackRecorder {
     const { meta } = this.recording;
     meta.state = "stopped";
     meta.endClientMs = stopRequestedMs;
+    // Only when the tab stayed visible since that chunk: in a hidden tab the chunks come late, and a long gap before the stop is no stall.
+    if (this.lastDataMs > 0 && this.lastDataMs >= this.hiddenAtMs) meta.lastSampleClientMs = this.lastDataMs;
     meta.endReason = reason;
     await this.recording.saveMeta();
     this.init.onEnded(this, reason);

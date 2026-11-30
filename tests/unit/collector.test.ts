@@ -227,6 +227,90 @@ describe("clock in the manifest", () => {
   });
 });
 
+describe("a microphone that is recorded again in the same take", () => {
+  it("numbers the segments, keeps the true gap between them, and explains the short track in the manifest alone", async () => {
+    const host = await session();
+    const base = `/api/sessions/${host.sessionId}`;
+    const declareAt = (trackId: string, kind: string, atMs: number, startedBy: string) =>
+      api(server, "POST", `${base}/tracks`, { token: host.participantToken, json: { ...declare(trackId, kind), startClientMs: START_MS + atMs, startCallClientMs: START_MS + atMs - 10, startedBy } });
+    // the take: microphone and camera from the start; the microphone track ends at 60 s and is recorded again at 125 s
+    expect((await declareAt("bbbbbbbb-0000-4000-8000-000000000001", "audio", 0, "take")).status).toBe(200);
+    expect((await declareAt("bbbbbbbb-0000-4000-8000-000000000002", "camera", 0, "take")).status).toBe(200);
+    expect((await declareAt("bbbbbbbb-0000-4000-8000-000000000003", "audio", 125_000, "recovery")).status).toBe(200);
+    const events = [
+      { id: "e1", atClientMs: START_MS + 60_000, offsetMs: 25, event: "lost", trigger: "trackEnded" },
+      { id: "e2", atClientMs: START_MS + 60_500, offsetMs: 25, event: "reacquire", trigger: "trackEnded", attempt: 1, device: "same", result: "failed", error: "NotReadableError" },
+      { id: "e3", atClientMs: START_MS + 124_900, offsetMs: 25, event: "reacquire", trigger: "trackEnded", attempt: 2, device: "default", result: "ok" },
+    ];
+    expect((await api(server, "POST", `${base}/capture-events`, { token: host.participantToken, json: { events } })).status).toBe(204);
+    // a repeated report of the same events changes nothing
+    expect((await api(server, "POST", `${base}/capture-events`, { token: host.participantToken, json: { events } })).status).toBe(204);
+
+    const manifest = (await api(server, "GET", `${base}/manifest`, { token: host.participantToken })).body as {
+      participants: { joinedAtServerMs: number; tracks: { kind: string; segment: number; startedBy?: string; startServerMsEstimated: number }[]; capture?: { event: string; attempt?: number; result?: string; atServerMsEstimated: number }[] }[];
+    };
+    const [participant] = manifest.participants;
+    const microphones = participant?.tracks.filter((item) => item.kind === "audio") ?? [];
+    expect(microphones.map((item) => [item.segment, item.startedBy])).toEqual([[1, "take"], [2, "recovery"]]);
+    expect((microphones[1]?.startServerMsEstimated ?? 0) - (microphones[0]?.startServerMsEstimated ?? 0)).toBe(125_000); // the gap is not closed
+    expect(participant?.joinedAtServerMs).toBeGreaterThan(0);
+    expect(participant?.capture?.map((item) => [item.event, item.attempt ?? null, item.result ?? null])).toEqual([["lost", null, null], ["reacquire", 1, "failed"], ["reacquire", 2, "ok"]]);
+    expect(participant?.capture?.[0]?.atServerMsEstimated).toBe(START_MS + 60_000 + 25);
+  });
+
+  it("keeps the take of each track, the last sample beside the wall end, the lobby admission and every kind of capture event", async () => {
+    const host = await session();
+    const base = `/api/sessions/${host.sessionId}`;
+    const media = makeWebm(2);
+    const trackId = "cccccccc-0000-4000-8000-000000000001";
+    await api(server, "POST", `${base}/tracks`, { token: host.participantToken, json: { ...declare(trackId), startedBy: "take", take: 2 } });
+    const sent = await api(server, "PUT", `${base}/tracks/${trackId}/data?offset=0`, { token: host.participantToken, body: media, headers: { "x-sha256": sha(media) } });
+    expect((sent.body as { received: number }).received).toBe(media.length);
+    // the device delivered until START + 3 s; the browser fired "ended" at START + 15 s
+    const finalized = await api(server, "POST", `${base}/tracks/${trackId}/finalize`, {
+      token: host.participantToken,
+      json: { ...finalizeBody(media.length), endClientMs: START_MS + 15_000, lastSampleClientMs: START_MS + 3000, endReason: "stalled" },
+    });
+    expect(finalized.status).toBe(200);
+    const events = [
+      { id: "p1", atClientMs: START_MS + 10, offsetMs: 25, event: "permission", result: "ok" },
+      { id: "p2", atClientMs: START_MS + 20, offsetMs: 25, event: "autoStart", decision: "wait", missing: ["mic"] },
+      { id: "p3", atClientMs: START_MS + 30, offsetMs: 25, event: "trackMute" },
+      { id: "p4", atClientMs: START_MS + 40, offsetMs: 25, event: "trackUnmute" },
+      { id: "p5", atClientMs: START_MS + 50, offsetMs: 25, event: "deviceChange", microphones: 2 },
+      { id: "p6", atClientMs: START_MS + 60, offsetMs: 25, event: "stalled" },
+    ];
+    expect((await api(server, "POST", `${base}/capture-events`, { token: host.participantToken, json: { events } })).status).toBe(204);
+    const manifest = (await api(server, "GET", `${base}/manifest`, { token: host.participantToken })).body as {
+      participants: { tracks: { take?: number; endClientMs: number; lastSampleClientMs?: number; endReason: string }[]; capture?: { event: string; decision?: string; missing?: string[]; microphones?: number }[] }[];
+    };
+    const [participant] = manifest.participants;
+    expect(participant?.tracks[0]).toMatchObject({ take: 2, endClientMs: START_MS + 15_000, lastSampleClientMs: START_MS + 3000, endReason: "stalled" });
+    expect(participant?.capture?.map((item) => item.event)).toEqual(["permission", "autoStart", "trackMute", "trackUnmute", "deviceChange", "stalled"]);
+    expect(participant?.capture?.[1]).toMatchObject({ decision: "wait", missing: ["mic"] });
+    expect(participant?.capture?.[4]).toMatchObject({ microphones: 2 });
+  });
+
+  it("records when the host let a guest in from the lobby", async () => {
+    const host = await session();
+    const base = `/api/sessions/${host.sessionId}`;
+    expect((await api(server, "PATCH", `${base}/settings`, { token: host.participantToken, json: { lobby: true } })).status).toBe(200);
+    const guest = (await api(server, "POST", `${base}/join`, { token: host.inviteToken, json: { name: "Bea" } })).body as { participantId: string; participantToken: string };
+    expect((await api(server, "POST", `${base}/participants/${guest.participantId}/admit`, { token: host.participantToken })).status).toBe(200);
+    await api(server, "POST", `${base}/tracks`, { token: guest.participantToken, json: declare("dddddddd-0000-4000-8000-000000000001") });
+    const manifest = (await api(server, "GET", `${base}/manifest`, { token: host.participantToken })).body as { participants: { displayName: string; joinedAtServerMs: number; admittedAtServerMs?: number }[] };
+    const bea = manifest.participants.find((item) => item.displayName === "Bea");
+    expect(bea?.admittedAtServerMs).toBeGreaterThanOrEqual(bea?.joinedAtServerMs ?? Number.POSITIVE_INFINITY);
+  });
+
+  it("refuses a capture event that is not one", async () => {
+    const host = await session();
+    const post = (event: object) => api(server, "POST", `/api/sessions/${host.sessionId}/capture-events`, { token: host.participantToken, json: { events: [event] } });
+    expect((await post({ id: "x", atClientMs: 1, offsetMs: 0, event: "reacquire", trigger: "whatever" })).status).toBe(400);
+    expect((await post({ id: "x", atClientMs: 1, offsetMs: 0, event: "reacquire", trigger: "trackEnded", result: "maybe" })).status).toBe(400);
+  });
+});
+
 describe("chunk intake with resume", () => {
   async function track() {
     const host = await session();

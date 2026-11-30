@@ -309,6 +309,7 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
       const state = body.state;
       if (state !== "idle" && state !== "ready" && state !== "recording" && state !== "stopped") throw new HttpError(400, "invalid_field", { field: "state" });
       if (!Array.isArray(body.kinds)) throw new HttpError(400, "invalid_field", { field: "kinds" });
+      if (body.micState !== undefined && body.micState !== "retrying" && body.micState !== "failed") throw new HttpError(400, "invalid_field", { field: "micState" });
       if (body.callOnly !== undefined && typeof body.callOnly !== "boolean") throw new HttpError(400, "invalid_field", { field: "callOnly" });
       if (body.callOnly === true && (state === "recording" || body.kinds.length > 0)) throw new HttpError(400, "invalid_field", { field: "callOnly" });
       const request: StatusRequest = {
@@ -316,6 +317,7 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
         kinds: body.kinds.map((item) => v.kind(item, "kinds")),
         ...(body.consentVersion === undefined ? {} : { consentVersion: v.str(body.consentVersion, "consentVersion", 40) }),
         ...(body.callOnly === undefined ? {} : { callOnly: body.callOnly }),
+        ...(body.micState === undefined ? {} : { micState: body.micState }),
       };
       const before = await collector.setStatus(sid, who.pid, request);
       if (request.state === "recording" && before !== "recording") {
@@ -323,6 +325,12 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
       } else if (request.state !== "recording" && before === "recording") {
         telemetry.capture("recording_stopped", {});
       }
+      res.writeHead(204).end();
+      return;
+    }
+    if (method === "POST" && rest.length === 1 && rest[0] === "capture-events") {
+      const body = await readJson(req);
+      await collector.addCaptureEvents(sid, who.pid, v.captureEvents(body.events, "events"));
       res.writeHead(204).end();
       return;
     }
@@ -365,6 +373,8 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
           offsetMs: v.num(body.offsetMs, "offsetMs"),
           rttMs: v.num(body.rttMs, "rttMs"),
           clockSamples: v.clockSamples(body.clockSamples, "clockSamples"),
+          ...(body.startedBy === undefined ? {} : { startedBy: v.startReason(body.startedBy, "startedBy") }),
+          ...(body.take === undefined ? {} : { take: v.nonNegativeInt(body.take, "take") }),
         };
         json(res, 200, await collector.declareTrack(sid, who.pid, request));
         return;
@@ -387,6 +397,7 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
           totalBytes: v.nonNegativeInt(body.totalBytes, "totalBytes"),
           chunkCount: v.nonNegativeInt(body.chunkCount, "chunkCount"),
           endClientMs: body.endClientMs === null ? null : v.num(body.endClientMs, "endClientMs"),
+          ...(body.lastSampleClientMs === undefined || body.lastSampleClientMs === null ? {} : { lastSampleClientMs: v.num(body.lastSampleClientMs, "lastSampleClientMs") }),
           endReason: v.endReason(body.endReason, "endReason"),
           clockSamples: v.clockSamples(body.clockSamples, "clockSamples"),
           markers: v.markers(body.markers, "markers"),

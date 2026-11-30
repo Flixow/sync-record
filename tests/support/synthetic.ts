@@ -22,6 +22,11 @@ export interface SyntheticParticipant {
   gainDb?: number;
   /** Use this audio file (speech, noise, silence) instead of the tone bursts. Its length sets the track length; offset and drift still apply. */
   audioFile?: string;
+  /**
+   * The microphone recorded in several segments of one take (it was lost and recorded again): each one is its own audio track (audio.webm,
+   * audio-2.webm, ...), a tone of the participant's frequency, starting this long after the participant's tracks. Replaces the single audio track.
+   */
+  audioSegments?: { startMs: number; durationSec: number }[];
   /** Share of camera frames dropped to make the frame rate variable, 0..1. */
   droppedFrames?: number;
   /** Screen shares during the take, in order: each one is its own screen track (screen.webm, screen-2.webm, ...) starting this long after the participant's tracks. */
@@ -97,7 +102,9 @@ export async function makeSyntheticSession(options: SyntheticOptions): Promise<S
     const positions = events.map((event) => ((event - spec.startOffsetMs) / 1000) * rate).filter((position) => position > 0.2 && position < mediaSec - 0.5);
 
     const audio = path.join(dir, "audio.webm");
-    if (spec.audioFile) {
+    if (spec.audioSegments) {
+      // written below, one file per segment
+    } else if (spec.audioFile) {
       await ffmpeg(["-i", spec.audioFile, "-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "48k", "-f", "webm", audio]);
     } else {
       await ffmpeg([
@@ -134,7 +141,28 @@ export async function makeSyntheticSession(options: SyntheticOptions): Promise<S
       status: "ok" as const,
       error: null,
     };
-    tracks.push({ ...common, trackId: `${pid}-audio-0001`.replace(/_/g, "-"), kind: "audio", file: "audio.webm", mime: "audio/webm;codecs=opus", durationSec: mediaSec });
+    if (spec.audioSegments) {
+      for (const [n, segment] of spec.audioSegments.entries()) {
+        const file = n === 0 ? "audio.webm" : `audio-${n + 1}.webm`;
+        await ffmpeg(["-f", "lavfi", "-i", `sine=frequency=${900 + index * 150}:sample_rate=48000:duration=${segment.durationSec.toFixed(4)}`, "-c:a", "libopus", "-b:a", "48k", "-f", "webm", path.join(dir, file)]);
+        tracks.push({
+          ...common,
+          trackId: `${pid}-audio-${String(n + 1).padStart(4, "0")}`,
+          kind: "audio",
+          segment: n + 1,
+          file,
+          mime: "audio/webm;codecs=opus",
+          durationSec: segment.durationSec,
+          startCallClientMs: clientStart + segment.startMs - 5,
+          startClientMs: clientStart + segment.startMs,
+          startServerMsEstimated: trueStartServer + segment.startMs + startError,
+          endClientMs: clientStart + segment.startMs + segment.durationSec * 1000,
+          endReason: n === spec.audioSegments.length - 1 ? ("stopped" as const) : ("trackEnded" as const),
+        });
+      }
+    } else {
+      tracks.push({ ...common, trackId: `${pid}-audio-0001`.replace(/_/g, "-"), kind: "audio", file: "audio.webm", mime: "audio/webm;codecs=opus", durationSec: mediaSec });
+    }
 
     if (spec.camera) {
       const fps = options.cameraFps ?? 30;
