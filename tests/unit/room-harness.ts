@@ -2,6 +2,7 @@
 // fake; the room, the uploader, the call, the take controller and the policies are the real code.
 
 import { vi } from "vitest";
+import type { StudioEngineFactory } from "../../src/web/lib/studio-pipeline.js";
 import type { CaptureEvent, EndReason, Manifest, ParticipantStatus, RosterEntry, ServerEvent, SessionSettings, SessionView, TakeView, TrackKind } from "../../src/shared/protocol.js";
 import type { LocalRecording } from "../../src/web/lib/opfs.js";
 import type { PrejoinChoice } from "../../src/web/lib/prejoin.js";
@@ -426,7 +427,7 @@ export interface Harness {
   /** What the next microphone opens do: an error rejects that open, `null` lets it through; once the list is empty every open succeeds. */
   micScript: (Error | null)[];
   /** Runs after a microphone was opened and before the room gets it: something that happens while a device opens. */
-  hooks: { afterMicOpen: (() => Promise<void>) | null };
+  hooks: { afterMicOpen: (() => Promise<void>) | null; beforeStudioRecorder: (() => Promise<void>) | null };
   /** Ids of the microphones that are plugged in; every open of a specific id that is not listed fails with `NotFoundError`. */
   plugged: string[];
   /** The pauses the room asked for between attempts (they do not wait). */
@@ -453,6 +454,8 @@ export interface HarnessOptions {
   settings?: Partial<SessionSettings>;
   /** The person came through the pre-join screen with this choice. */
   entry?: PrejoinChoice;
+  /** Makes the studio pipeline; absent, the browser cannot run the studio. */
+  createStudio?: StudioEngineFactory;
 }
 
 /** Stubs the browser globals the room touches. Call `unstubHarness()` in `afterEach`. */
@@ -498,7 +501,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   const clock = { nowMs: 1_000_000 };
   const cameras = options.cameras ?? 1;
   const micScript: (Error | null)[] = [];
-  const hooks: { afterMicOpen: (() => Promise<void>) | null } = { afterMicOpen: null };
+  const hooks: { afterMicOpen: (() => Promise<void>) | null; beforeStudioRecorder: (() => Promise<void>) | null } = { afterMicOpen: null, beforeStudioRecorder: null };
   const plugged = ["mic1"];
   const sleeps: number[] = [];
   const deviceListeners = new Set<() => void>();
@@ -549,7 +552,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     canShareScreen: () => true,
     streamSettings: () => ({ label: "fake" }),
     pickMime: () => "video/webm",
+    ...(options.createStudio ? { createStudio: options.createStudio } : {}),
     startRecorder: async (init) => {
+      if (init.kind === "studio" && hooks.beforeStudioRecorder) await hooks.beforeStudioRecorder();
       const recorder = new FakeRecorder(init, options.recordingBytes ?? 2048);
       recorders.push(recorder);
       return recorder;
