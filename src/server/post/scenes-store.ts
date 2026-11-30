@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_BACKGROUND, LAYOUT_IDS, type Aspect, type Background, type Fit } from "../../shared/layout.js";
+import { SCENE_LOOKS, type SceneLook } from "../../shared/studio-scene.js";
 import { DEFAULT_SCENE_PARAMS, newPlan, type ScenePlan, type SceneOverride, type Rhythm } from "../../shared/scenes.js";
 import { HttpError } from "../errors.js";
 import * as v from "../validate.js";
@@ -61,6 +62,7 @@ export function parseScenes(body: Record<string, unknown>): { plan: ScenePlan; a
     fallback: oneOf(params.fallback ?? base.fallback, ["wide", "keep"] as const, "fallback"),
     ...(params.fit === undefined ? {} : { fit: oneOf(params.fit, FITS, "fit") }),
     ...(params.screen === undefined ? {} : { screen: oneOf(params.screen, ["off"] as const, "screen") }),
+    ...(params.look === undefined ? {} : { look: oneOf<SceneLook>(params.look, SCENE_LOOKS, "look") }),
   };
   const rawOverrides = plan.overrides ?? [];
   if (!Array.isArray(rawOverrides) || rawOverrides.length > MAX_OVERRIDES) throw bad("overrides");
@@ -70,7 +72,7 @@ export function parseScenes(body: Record<string, unknown>): { plan: ScenePlan; a
     const e = v.num(o.e, "overrides");
     if (s < 0 || e <= s) throw bad("overrides");
     const sources = o.sources === undefined ? undefined : (Array.isArray(o.sources) && o.sources.length <= 8 ? o.sources.map((id) => v.id(id, "overrides")) : (() => { throw bad("overrides"); })());
-    return { s, e, ...(o.layout === undefined ? {} : { layout: oneOf(o.layout, LAYOUT_IDS, "overrides") }), ...(sources === undefined ? {} : { sources }), ...(o.fit === undefined ? {} : { fit: oneOf(o.fit, FITS, "overrides") }) };
+    return { s, e, ...(o.layout === undefined ? {} : { layout: oneOf(o.layout, LAYOUT_IDS, "overrides") }), ...(sources === undefined ? {} : { sources }), ...(o.fit === undefined ? {} : { fit: oneOf(o.fit, FITS, "overrides") }), ...(o.look === undefined ? {} : { look: oneOf<SceneLook>(o.look, SCENE_LOOKS, "overrides") }) };
   });
   const rawSplits = plan.splits ?? [];
   if (!Array.isArray(rawSplits) || rawSplits.length > MAX_SPLITS) throw bad("splits");

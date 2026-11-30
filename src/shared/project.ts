@@ -1,6 +1,6 @@
 // The project model of post-production. One project exists per session; every edit, render and clip derives from it.
 
-import type { TrackKind } from "./protocol.js";
+import type { StudioId, TrackKind } from "./protocol.js";
 import type { StartNote } from "./start-notes.js";
 
 export const PROJECT_SCHEMA_VERSION = 1;
@@ -57,6 +57,17 @@ export interface ProjectSource {
   height: number | null;
   audio: SourceAudio | null;
   video: SourceVideo | null;
+  /**
+   * A studio segment only (`kind: "studio"`, ADR 0001 D17 and D18): the studio and seat the picture shows, and the camera source of the same
+   * person and take it belongs to (null when no camera recording overlaps it, so no scene can use it). Absent on every other source.
+   */
+  studio?: ProjectStudio;
+}
+
+export interface ProjectStudio {
+  id: StudioId;
+  seat: number;
+  cameraId: string | null;
 }
 
 export type ConformStatus = "none" | "running" | "done" | "failed";

@@ -9,6 +9,7 @@ import { parseSegments, scenesOnSegments, segmentsAfterEdl, snapSegments, wordsO
 import { gopFrames, presetAspect, presetById, type AudioPreset, type Preset, type VideoPreset } from "../../shared/presets.js";
 import type { JobRecord, ProjectFile, ProjectSource } from "../../shared/project.js";
 import { frameMs } from "../../shared/project.js";
+import { studioSegments, type StudioSegment } from "../../shared/studio-scene.js";
 import type { Config } from "../config.js";
 import { TRANSCRIPT_FILE } from "./transcribe.js";
 import { readEdl } from "./edl-store.js";
@@ -238,10 +239,18 @@ export function renderHandler(deps: RenderDeps) {
         inputs.push({ file: await deps.store.localSource(job.sid, source.sourceKey, source.id) });
         videoInputs.push({ source, input: inputs.length - 1 });
       }
+      // the studio recordings of the cameras that a scene shows in the studio look; the rest of the project's studio files are never opened
+      const studioInputs: { source: StudioSegment; input: number }[] = [];
+      const studioCameras = new Set(scenes.filter((scene) => scene.look === "studio").flatMap((scene) => scene.sources));
+      for (const segment of studioSegments(project.sources)) {
+        if (segment.studio.cameraId === null || !studioCameras.has(segment.studio.cameraId)) continue;
+        inputs.push({ file: await deps.store.localSource(job.sid, segment.sourceKey, segment.id) });
+        studioInputs.push({ source: segment, input: inputs.length - 1 });
+      }
       const saved = await readScenes(dir);
       const aspect = presetAspect(preset);
       const background: Background = saved.rev === 0 && aspect !== "16:9" ? { kind: "blur", sigma: 40 } : saved.background;
-      const video = layoutVideoGraph({ inputs: videoInputs, cards: cardsOf(project).filter((card) => used.has(card.id)).map((card) => ({ id: card.id, name: card.name })), canvas: { width: preset.width, height: preset.height }, fps: preset.fps, scenes, kept, totalMs: project.durationMs, background });
+      const video = layoutVideoGraph({ inputs: videoInputs, studio: studioInputs, cards: cardsOf(project).filter((card) => used.has(card.id)).map((card) => ({ id: card.id, name: card.name })), canvas: { width: preset.width, height: preset.height }, fps: preset.fps, scenes, kept, totalMs: project.durationMs, background });
       graph += `;\n${video.graph}`;
       videoLabel = video.label;
       const captionsParam = job.params.captions;
