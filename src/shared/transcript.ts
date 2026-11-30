@@ -33,6 +33,18 @@ export interface TranscriptFile {
   stats: { engineWallSec: number; speechSec: number; audioSec: number };
 }
 
+/** How far a running transcript job has come: chunks of speech decoded, and the share of each speaker's speech that is done. */
+export interface TranscriptProgress {
+  doneChunks: number;
+  totalChunks: number;
+  speakers: { pid: string; doneMs: number; totalMs: number }[];
+}
+
+/** The transcript as far as the job has come (read-only: the words may still change, bleed is only settled at the end). */
+export interface PartialTranscript extends TranscriptFile {
+  progress: TranscriptProgress;
+}
+
 /** Letters and digits only, lower case: the form in which two engines' spellings of a word are compared. */
 export function wordKey(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");

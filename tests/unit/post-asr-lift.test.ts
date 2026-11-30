@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { AsrEngine, AsrWord } from "../../src/server/post/asr.js";
+import type { AsrEngine, AsrSession, AsrWord } from "../../src/server/post/asr.js";
 import { microphoneLevels } from "../../src/server/post/mic-levels.js";
 import { issueToken } from "../../src/server/tokens.js";
 import { api, hasFfmpeg, SECRET, startServer, type TestServer } from "./helpers.js";
@@ -23,16 +23,15 @@ class MeasuringEngine implements AsrEngine {
   readonly id = "measuring";
   readonly model = "measuring-1";
   readonly peaks = new Map<string, number[]>();
-  async ensureModel(): Promise<void> {}
-  async transcribe(_ctx: unknown, files: string[]): Promise<AsrWord[][]> {
+  async open(): Promise<AsrSession> {
+    return { transcribe: (files) => this.transcribe(files), detectLanguage: async () => "en", close: async () => undefined };
+  }
+  private async transcribe(files: string[]): Promise<AsrWord[][]> {
     for (const file of files) {
       const id = path.basename(file).replace(/-\d+\.wav$/, "");
       this.peaks.set(id, [...(this.peaks.get(id) ?? []), await peakOf(file)]);
     }
     return files.map(() => [{ w: "Hello.", s: 0.2, e: 0.5 }]);
-  }
-  async detectLanguage(): Promise<string> {
-    return "en";
   }
 }
 
