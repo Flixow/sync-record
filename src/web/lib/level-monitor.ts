@@ -46,6 +46,8 @@ export interface LevelMonitorOptions {
   micActive: () => boolean;
   /** Called only when the reported state changes. */
   onState: (state: LevelState) => void;
+  /** Called with every reading (about ten a second) after the policy has seen it, with the state the policy reports now. */
+  onPeak?: (peakDb: number, state: LevelState) => void;
   /** Injectable for tests. */
   policy?: LevelPolicy;
 }
@@ -74,9 +76,11 @@ export class LevelMonitor {
     const stop = source.start((peakDb) => {
       if (!live) return;
       const state = this.policy.push({ atMs: this.opts.now(), peakDb, micActive: this.opts.micActive() });
-      if (state === this.reported) return;
-      this.reported = state;
-      this.opts.onState(state);
+      if (state !== this.reported) {
+        this.reported = state;
+        this.opts.onState(state);
+      }
+      this.opts.onPeak?.(peakDb, state);
     });
     this.stopSource = () => {
       live = false;

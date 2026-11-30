@@ -16,7 +16,9 @@ import {
   launchQuietBrowser,
   liveMicCaptures,
   maxVolumeDb,
+  openPanel,
   participantByName,
+  pidOf,
   prepareRecorder,
   expectHearing,
   removeE2EData,
@@ -143,5 +145,56 @@ test("a microphone that is too quiet is flagged during the take and can be dismi
   expect(loudest("Cichy")).toBeLessThan(-32);
   expect(loudest("Cichy")).toBeGreaterThan(QUIET_MIC_PEAK_DB - 6);
   expect(loudest("Bartek")).toBeGreaterThan(-32);
+  expect(rooms.uncaughtErrors).toEqual([]);
+});
+
+/** Where a screenshot goes: `E2E_SHOTS_DIR` when set (to keep them for a report), else the output of the test. */
+const shotPath = (name: string): string => (process.env.E2E_SHOTS_DIR ? path.join(process.env.E2E_SHOTS_DIR, name) : test.info().outputPath(name));
+
+test("the host sees a live meter on every tile and the level at each guest's microphone, before any take; guests see no meters", async () => {
+  const hostSeat = await rooms.createSession("Hanna", "en", { browser: normalBrowser });
+  const { page: host } = hostSeat;
+  const { page: bartek } = await rooms.joinAsGuest(hostSeat.invite, "Bartek", "en", { browser: normalBrowser });
+  const { page: quiet } = await rooms.joinAsGuest(hostSeat.invite, "Cichy", "en", { browser: quietBrowser });
+  const bartekId = pidOf(2, "Bartek");
+  const quietId = pidOf(3, "Cichy");
+  for (const page of [host, bartek, quiet]) await prepareRecorder(page);
+  for (const page of [host, bartek, quiet]) await joinCall(page);
+  await expectCallTiles([host, bartek, quiet], 3);
+
+  // what I hear: a bar on the tile of each guest that follows the level of their sound (speech level against a very quiet microphone)
+  const fill = (id: string) => host.getByTestId(`call-meter-${id}`).locator(".call-meter-fill");
+  const scale = async (id: string): Promise<number> => Number(/scaleY\(([\d.]+)\)/.exec((await fill(id).getAttribute("style")) ?? "")?.[1] ?? 0);
+  await expect(host.getByTestId(`call-meter-${bartekId}`)).toBeVisible();
+  await expect.poll(() => scale(bartekId), { timeout: 30_000 }).toBeGreaterThan(0.3); // a -12 dBFS microphone, after the call's processing
+  await expect.poll(() => scale(quietId), { timeout: 30_000 }).toBeGreaterThan(0);
+  expect(await scale(quietId), "the quiet microphone reads lower").toBeLessThan(await scale(bartekId));
+  await expect(host.getByTestId(`call-meter-${bartekId}`)).toHaveAttribute("aria-label", /audio level/i);
+
+  // what the guest's microphone gives: the state in the people drawer and on the tile, with no take running
+  const drawer = await openPanel(host, "people");
+  await expect(drawer.getByTestId(`roster-level-text-${bartekId}`)).toContainText(/fine/i, { timeout: 30_000 });
+  await expect(drawer.getByTestId(`roster-level-text-${quietId}`)).toContainText(/too quiet/i, { timeout: 60_000 });
+  await expect(drawer.getByTestId("level-warning-quiet")).toContainText("Cichy");
+  await expect(drawer.getByTestId("level-warning-quiet")).not.toContainText("Bartek");
+  await expect(host.getByTestId(`call-level-${quietId}`)).toContainText(/too quiet/i);
+  await expect(host.getByTestId(`call-meter-${quietId}`)).toHaveAttribute("aria-label", /too quiet/i);
+  await expect(host.getByTestId(`call-level-${bartekId}`)).toHaveCount(0);
+  await drawer.getByTestId(`roster-level-${quietId}`).scrollIntoViewIfNeeded();
+  await host.screenshot({ path: shotPath("people-drawer-too-quiet.png") });
+
+  // a muted guest has no meter and is not "too quiet" any more
+  await bartek.getByTestId("call-mute").click();
+  await expect(host.getByTestId(`call-meter-${bartekId}`)).toBeHidden();
+  await expect(drawer.getByTestId(`roster-level-text-${bartekId}`)).toContainText(/muted/i, { timeout: 20_000 });
+  await bartek.getByTestId("call-mute").click();
+  await expect(host.getByTestId(`call-meter-${bartekId}`)).toBeVisible();
+
+  // levels are the host's tool: a guest sees no meter and no warning, on any tile
+  await expect(quiet.locator(".call-meter:visible")).toHaveCount(0);
+  await expect(quiet.locator('[data-testid^="call-level-"]')).toHaveCount(0);
+  await expect(quiet.getByTestId("roster-level-text-" + bartekId)).toBeHidden();
+  await host.getByTestId("panel-people").click(); // close the drawer for the picture of the stage
+  await host.screenshot({ path: shotPath("stage-meters.png") });
   expect(rooms.uncaughtErrors).toEqual([]);
 });

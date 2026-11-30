@@ -276,6 +276,12 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, input[ty
 .plain-list { list-style: none; margin: 0; padding: 0; }
 .roster-row { display: grid; grid-template-columns: auto 1fr; column-gap: 0.6rem; padding: 0.4rem 0; align-items: center; }
 .roster-row .muted { grid-column: 2; }
+.roster-level { grid-column: 2; display: flex; align-items: center; gap: 0.5rem; margin-top: 0.15rem; }
+.roster-level[data-attention="true"] { color: var(--warn); font-weight: 600; }
+.level-bar { position: relative; width: 64px; height: 6px; border-radius: 99px; background: var(--track); overflow: hidden; flex: none; }
+.level-bar-fill { position: absolute; inset: 0; background: var(--ok); transform: scaleX(0); transform-origin: left; }
+.roster-level[data-state="quiet"] .level-bar-fill, .roster-level[data-state="silent"] .level-bar-fill { background: #f59e0b; }
+.roster-level[data-state="clipping"] .level-bar-fill { background: var(--rec); }
 .roster-name { font-weight: 600; }
 .tag { margin-left: 0.4rem; font-size: 0.7rem; font-weight: 600; background: var(--brand-soft); color: var(--brand-text); padding: 0.05rem 0.45rem; border-radius: 99px; }
 /* Room page: the conversation comes first; recording setup is a quieter, secondary step. */
@@ -517,6 +523,14 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .call-tile-pin { position: absolute; z-index: 3; top: 0.5rem; right: 0.5rem; width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border-radius: 999px; cursor: pointer; opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
 /* A control that is not shown draws no blur: the filter runs only while the pin is visible. */
 .call-tile-pin::before { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+/* Level meter of a tile (the host's view): a bar in the top left corner. Always in the box, filled by a scale, so a reading never moves anything. */
+.call-meter { position: absolute; top: 0.5rem; left: 0.5rem; width: 8px; height: 40px; border-radius: 99px; background: rgb(0 0 0 / 60%); box-shadow: 0 0 0 1.5px rgb(255 255 255 / 85%); overflow: hidden; pointer-events: none; }
+.call-meter-fill { position: absolute; inset: 0; background: var(--success); transform: scaleY(0); transform-origin: bottom; will-change: transform; }
+.call-meter[data-level="quiet"] .call-meter-fill, .call-meter[data-level="silent"] .call-meter-fill { background: #f59e0b; }
+.call-meter[data-level="clipping"] .call-meter-fill { background: var(--rec); }
+.call-tile[data-role="strip"] .call-meter { height: 26px; top: 0.3rem; left: 0.3rem; }
+.call-caption .call-tag-warn { background: var(--warn-soft); color: var(--warn); }
+.call-tile[data-source-level="clipping"] .call-caption .call-tag-warn { background: var(--danger-soft); color: var(--danger); }
 .call-tile:hover .call-tile-pin, .call-tile:focus-within .call-tile-pin, .call-tile[data-pinned="true"] .call-tile-pin { opacity: 1; }
 .call-tile:hover .call-tile-pin::before, .call-tile:focus-within .call-tile-pin::before, .call-tile[data-pinned="true"] .call-tile-pin::before { -webkit-backdrop-filter: var(--glass-filter) !important; backdrop-filter: var(--glass-filter) !important; }
 .call-tile-pin[aria-pressed="true"] { --glass-accent: rgb(37 99 235 / 62%); }

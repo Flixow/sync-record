@@ -7,6 +7,7 @@ import type { Config } from "../config.js";
 import { autoTrimLeadIn } from "./edl-store.js";
 import { ffmpeg, runTool } from "./exec.js";
 import { boostFilter, microphoneLevels } from "./mic-levels.js";
+import { parseMeasuredLufs, previewGainDb, PREVIEW_TARGET_LUFS } from "./preview-loudness.js";
 import type { JobContext } from "./jobs.js";
 import type { ProjectStore } from "./projects.js";
 
@@ -304,31 +305,36 @@ export function conformHandler(deps: ConformDeps) {
 
 const MIX_SIGNATURE_FILE = path.join("proxies", "mix.sources");
 
-/** What the mixed audio proxy is made from: the conformed tracks and the boost of each. A mix made from anything else is stale. */
+/** First line of the mix signature: names how the preview mix is made, so a mix made another way is stale (v2: static gain to the target loudness). */
+const MIX_RECIPE = `loudness v2 ${PREVIEW_TARGET_LUFS}`;
+
+/** What the mixed audio proxy is made from: the recipe, the conformed tracks and the boost of each. A mix made from anything else is stale. */
 function mixSignature(project: ProjectFile, boosts: Map<string, number>): string {
-  return project.sources
+  const tracks = project.sources
     .filter((source) => source.audio !== null)
     .map((source) => `${source.audio?.file ?? ""} ${boosts.get(source.id) ?? 0}`)
-    .sort()
-    .join("\n");
+    .sort();
+  return [MIX_RECIPE, ...tracks].join("\n");
 }
 
 /**
- * Whether the preview mix of a prepared project was made from other tracks or other levels than the project has now (a
- * mix from before the quiet microphones were lifted has no signature at all). The page offers to rebuild it; opening a
- * project never starts a job by itself.
+ * Whether the preview mix of a prepared project was made from other tracks, other levels or another recipe than the project has
+ * now (a mix from before the quiet microphones were lifted, or before the loudness target, has another or no signature). The page
+ * offers to rebuild it; opening a project never starts a job by itself.
  */
 export async function mixIsStale(project: ProjectFile, dir: string): Promise<boolean> {
   if (project.conform.status !== "done" || project.mixProxy === null) return false;
   if (!project.sources.some((source) => source.audio !== null)) return false;
   const { boosts } = await microphoneLevels(project, dir);
   const recorded = await readFile(path.join(dir, MIX_SIGNATURE_FILE), "utf8").catch(() => null);
-  if (recorded === mixSignature(project, boosts)) return false;
-  // nothing is lifted, and the mix is made from these very files or has no record at all (an older version recorded no boosts): it is what a new one would be
-  const files = (text: string): string => text.split("\n").map((line) => line.split(" ")[0]).sort().join("\n");
-  const unlifted = [...boosts.values()].every((boost) => boost === 0);
-  const current = files(mixSignature(project, boosts));
-  return !(unlifted && (recorded === null || files(recorded) === current));
+  return recorded !== mixSignature(project, boosts);
+}
+
+/** The mix of the conformed tracks before the limiter: each lifted by its boost, then summed. Returns the graph lines and the output label. */
+function mixGraph(inputs: ProjectSource[], boostOf: (source: ProjectSource) => number): { lines: string; label: string } {
+  const lifted = inputs.map((source, index) => (boostOf(source) > 0 ? `[${index}:a]${boostFilter(boostOf(source))}[b${index}];` : "")).join("");
+  const labels = inputs.map((source, index) => (boostOf(source) > 0 ? `[b${index}]` : `[${index}:a]`)).join("");
+  return { lines: lifted, label: inputs.length === 1 ? `${labels}anull` : `${labels}amix=inputs=${inputs.length}:normalize=0:duration=longest` };
 }
 
 /** One mixed audio file for the browser player. Returns the duration check, or null when no source has audio. */
@@ -351,9 +357,15 @@ async function buildMix(ctx: JobContext, deps: ConformDeps, project: ProjectFile
     const temp = path.join(dir, "proxies", "mix.part.m4a");
     const args: string[] = [];
     for (const source of inputs) args.push("-i", path.join(dir, source.audio?.file ?? ""));
-    const lifted = inputs.map((source, index) => (boostOf(source) > 0 ? `[${index}:a]${boostFilter(boostOf(source))}[b${index}];` : ""));
-    const labels = inputs.map((source, index) => (boostOf(source) > 0 ? `[b${index}]` : `[${index}:a]`)).join("");
-    const filter = `${lifted.join("")}${inputs.length === 1 ? `${labels}alimiter=limit=0.95[out]` : `${labels}amix=inputs=${inputs.length}:normalize=0:duration=longest,alimiter=limit=0.95[out]`}`;
+    const mix = mixGraph(inputs, boostOf);
+    // Pass 1 measures the integrated loudness of the mix, pass 2 applies one static gain to the target and keeps the limiter.
+    const measure = await runTool(ctx, deps.config.ffmpegPath, [
+      "-nostdin", "-hide_banner", "-nostats", "-loglevel", "info", "-y", ...args,
+      "-filter_complex", `${mix.lines}${mix.label},loudnorm=I=${PREVIEW_TARGET_LUFS}:TP=-1:LRA=11:print_format=json[out]`, "-map", "[out]", "-f", "null", "-",
+    ]);
+    const gainDb = previewGainDb(parseMeasuredLufs(measure.stderr));
+    const gain = gainDb === 0 ? "" : `,volume=${gainDb}dB:precision=float`;
+    const filter = `${mix.lines}${mix.label}${gain},alimiter=limit=0.95[out]`;
     await ffmpeg(ctx, { ffmpegPath: deps.config.ffmpegPath, threads: ctx.threads, expectedSec: projectSec, onProgress }, [
       ...args, "-filter_complex", filter, "-map", "[out]", "-ac", "1", "-c:a", "aac", "-b:a", "96k", "-threads", String(ctx.threads), "-movflags", "+faststart", "-f", "mp4", temp,
     ]);

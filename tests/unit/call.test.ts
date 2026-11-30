@@ -20,10 +20,10 @@ describe("call token", () => {
     expect(claims.video).toMatchObject({ room: "sr-abc123", roomJoin: true, canPublish: true, canSubscribe: true });
   });
 
-  it("gives a guest no data channel and no room admin, and the host both", async () => {
+  it("gives everybody a data channel (the guest's microphone report), and room admin only to the host", async () => {
     const guest = (await verifier.verify(issueCallToken(settings, { room: "sr-x", identity: "p2", name: "G", host: false }).token)).video;
     const host = (await verifier.verify(issueCallToken(settings, { room: "sr-x", identity: "p1", name: "H", host: true }).token)).video;
-    expect(guest?.canPublishData).toBe(false);
+    expect(guest?.canPublishData).toBe(true);
     expect(guest?.roomAdmin).toBeUndefined();
     expect(host?.canPublishData).toBe(true);
     expect(host?.roomAdmin).toBe(true);

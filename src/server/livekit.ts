@@ -60,8 +60,9 @@ function base64url(value: string | Buffer): string {
 /**
  * A LiveKit access token (HS256 JWT, https://docs.livekit.io/frontends/authentication/tokens/).
  *
- * - The host may also publish data and administer the room (so mute and remove can be added without a new token kind).
- * - Everyone else can publish microphone, camera and screen and subscribe, nothing else.
+ * - The host may also administer the room (so mute and remove can be added without a new token kind).
+ * - Everyone can publish microphone, camera and screen, subscribe, and send data messages: a guest's client sends the host the level of
+ *   its microphone (ADR 0002). The collector reads no data message and the clients read only the topics they know, by LiveKit's sender identity.
  * - `hidden` and `recorder` are never set: no invisible participant, no egress.
  */
 export function issueCallToken(settings: LivekitSettings, request: CallTokenRequest, now = Date.now()): CallToken {
@@ -80,7 +81,7 @@ export function issueCallToken(settings: LivekitSettings, request: CallTokenRequ
       canSubscribe: true,
       canPublish: true,
       canPublishSources: [...PUBLISH_SOURCES],
-      canPublishData: request.host,
+      canPublishData: true,
       canUpdateOwnMetadata: false,
       ...(request.host ? { roomAdmin: true } : {}),
     },

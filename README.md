@@ -472,8 +472,9 @@ warning. Everybody is still recorded; they just cannot see or hear each other in
   `sr-<sessionId>` (one room per session, created by LiveKit on the first join) and the participant's identity (their
   participant id). The token lives `LIVEKIT_TOKEN_TTL_SECONDS` (2 minutes by default: it is only needed to connect or
   reconnect, and the page asks again). A person waiting in the lobby, removed or gone gets `403` (`not_admitted`, `removed`, `left`).
-  Everyone may publish microphone, camera and screen and may subscribe, nothing else. The host additionally gets
-  `roomAdmin` and a data channel. Nobody gets `hidden` or `recorder`. The API secret never leaves the server; the
+  Everyone may publish microphone, camera and screen, may subscribe and may send data messages (a guest's client sends the
+  host the level of its microphone once a second, ADR 0002), nothing else. The host additionally gets
+  `roomAdmin`. Nobody gets `hidden` or `recorder`. The API secret never leaves the server; the
   browser only ever sees its own short-lived token. The page's Content-Security-Policy allows connections to that one
   LiveKit origin (`connect-src`) and no other. When the three variables are unset the endpoint answers `503`, the policy
   stays `connect-src 'self'`, and the `livekit-client` code is not even downloaded: the LiveKit client is loaded only
