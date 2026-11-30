@@ -1001,3 +1001,8 @@ canvas.timeline { display: block; width: 100%; height: 76px; border: 1px solid v
 .etl-lead { position: absolute; left: 0; z-index: 1; display: flex; align-items: center; padding: 0 0.5rem; overflow: hidden; pointer-events: none; color: var(--muted); font-size: 0.7rem; line-height: 1.15; text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 6px #fff; }
 .etl-lead-camera { white-space: nowrap; }
 .etl-lead[data-fit="no"] { opacity: 0; }
+
+/* The overlay of the in-browser short preview: the captions as the render lays them out, and the hook card over the first seconds. */
+.clip-overlay { position: absolute; inset: 0; z-index: 5; pointer-events: none; overflow: hidden; }
+.clip-caption { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; box-sizing: border-box; white-space: nowrap; }
+.clip-hookcard { position: absolute; left: 6%; right: 14%; top: 14%; padding: 0.5em 0.7em; border-radius: 0.3em; background: rgba(0, 0, 0, 0.72); color: #fff; font-weight: 700; line-height: 1.25; text-align: left; }
