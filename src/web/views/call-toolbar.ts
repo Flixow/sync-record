@@ -118,13 +118,16 @@ export function callControls(room: Room, prefs: CallPrefs, setupBody: HTMLElemen
   };
   document.addEventListener("keydown", onKey);
 
+  let wasInCall = false;
   function update(): void {
     const call = room.call;
     const inCall = call !== null && (call.state === "connected" || call.state === "reconnecting");
     const callOnly = room.mode === "callOnly";
     for (const node of [muteButton, cameraButton, audioMenu.el, layoutMenu.el, leaveButton]) node.hidden = !inCall;
-    // A menu that was open when the call ended must not come back open; the devices popover is for before the call as well.
-    if (!inCall) for (const menu of [audioMenu, layoutMenu, moreMenu]) menu.close();
+    // A menu that was open when the call ended must not come back open. Only that moment closes them: outside a call the "more" menu
+    // (it holds "End session") is opened by hand, and a state change of the room, which comes every few hundred ms, must not shut it.
+    if (wasInCall && !inCall) for (const menu of [audioMenu, layoutMenu, moreMenu]) menu.close();
+    wasInCall = inCall;
     if (call) {
       face(muteButton, call.micMuted ? "micOff" : "mic", t(call.micMuted ? "call.unmute" : "call.mute"));
       muteButton.dataset.off = String(call.micMuted);
