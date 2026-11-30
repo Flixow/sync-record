@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { issueToken } from "../../src/server/tokens.js";
-import { api, hasFfmpeg, SECRET, startServer, testConfig, type TestServer } from "./helpers.js";
+import { api, hasFfmpeg, SECRET, startServer, suggestShorts, testConfig, type TestServer } from "./helpers.js";
 import { makeSyntheticSession } from "../support/synthetic.js";
 import { script, SPEAKERS, type Line } from "../support/talk.js";
 
@@ -241,7 +241,7 @@ describe.runIf(hasFfmpeg())("project API through a fake gateway", () => {
     gateway.calls.length = 0;
     const scene = (await api(server, "POST", url("/scenes/suggest"), { token, json: {} })).body as { source: string };
     const draft = (await api(server, "POST", url("/publish/draft"), { token, json: { language: "en" } })).body as { llmUsed: boolean };
-    await api(server, "POST", url("/clips/suggest"), { token, json: { limit: 3 } });
+    await suggestShorts(server, url("/clips/suggest"), token, { limit: 3 });
     expect(scene.source).toBe("llm");
     expect(draft.llmUsed).toBe(true);
     // the scene plan, the chapter titles, the draft and the clips: at least one request each
@@ -250,7 +250,7 @@ describe.runIf(hasFfmpeg())("project API through a fake gateway", () => {
     const optedOut = (await api(server, "POST", url("/scenes/suggest"), { token, json: { llm: false } })).body as { source: string };
     expect(optedOut.source).toBe("rules");
     expect(((await api(server, "POST", url("/publish/draft"), { token, json: { language: "en", llm: false } })).body as { llmUsed: boolean }).llmUsed).toBe(false);
-    await api(server, "POST", url("/clips/suggest"), { token, json: { limit: 3, llm: false } });
+    await suggestShorts(server, url("/clips/suggest"), token, { limit: 3, llm: false });
     expect(gateway.calls.length).toBe(calls);
   });
 
@@ -265,7 +265,7 @@ describe.runIf(hasFfmpeg())("project API through a fake gateway", () => {
       expect(draft.llmUsed, expectedFailure).toBe(false);
       expect(draft.draft.titles).toHaveLength(3);
       expect(draft.llmFailure, expectedFailure).toBe(expectedFailure);
-      const clips = (await api(server, "POST", url("/clips/suggest"), { token, json: { limit: 3, llm: true } })).body as { suggestions: unknown[]; llmUsed: boolean };
+      const clips = await suggestShorts(server, url("/clips/suggest"), token, { limit: 3, llm: true });
       expect(clips.suggestions.length).toBeGreaterThan(0);
       expect(clips.llmUsed).toBe(false);
     };

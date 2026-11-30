@@ -113,5 +113,21 @@ A transcript written before the lift is not redone by that button: use **Transcr
 
 ## Editor layout
 
+All five steps share one editor shell (the page carries `shell-editor`, `data-step` names the step): in windows of at least 1000 x 660 px the topbar and
+the step bar have the same place, size and type in every step (asserted by `tests/e2e/editor-shell.spec.ts` at 1440 x 900 and 1920 x 1080), the page does
+not scroll and each column scrolls inside. Below that the plain flow of cards stays. The columns below the step bar, and why:
+
+| Step | Columns | Reason |
+| --- | --- | --- |
+| Prepare | transcript, step, player | a checklist and one button need little room; the transcript fills in at the left while it is written; the player is a reference |
+| Episode | transcript, player, inspector, timeline docked | the benchmark: the picture and the timeline are what the work is about |
+| Shorts | transcript, proposal cards in a grid, player | cards are read side by side (several columns on wide windows); the 9:16 preview plays at the right while the cards are read |
+| Cover and text | transcript, forms, player | forms keep a readable line length inside the wide column |
+| Details | transcript, the step across two columns | it is a place to look things up, with no player |
+
+A step without a player yet (nothing prepared) takes the room of both right-hand columns. The stray "1.00 « - + »" control seen over the previews is not part of
+the page: no code of this repository draws it. It is the overlay of a speed-control browser extension, which puts one on every `<audio>` and `<video>` element
+(the player is one audio element, the preview canvas holds the video elements), hence twice and at the top-left corner of each.
+
 The Episode step is an editor in windows of at least 1000 x 600 px: the transcript, the player and the inspector (what the timeline says about the selected stretch, the layout and the export settings)
 side by side on top, the timeline docked under them across the whole width, and the page itself does not scroll (each part scrolls inside). Smaller windows keep the plain flow of cards.

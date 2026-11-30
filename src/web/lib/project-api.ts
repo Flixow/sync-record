@@ -1,11 +1,12 @@
 import type { Chapter, ChapterIssue } from "../../shared/chapters.js";
-import type { ClipProject, ClipSuggestion } from "../../shared/clips.js";
+import type { ClipProject } from "../../shared/clips.js";
 import type { Edl, Range } from "../../shared/edl.js";
 import type { Aspect, Background, LayoutSource } from "../../shared/layout.js";
 import type { JobRecord, ProjectFile } from "../../shared/project.js";
 import type { PublishDraft, ThumbnailKind } from "../../shared/publish.js";
 import type { Span } from "../../shared/scene-plan.js";
 import type { Scene, SceneOverride, ScenePlan } from "../../shared/scenes.js";
+import type { ShortsRun } from "../../shared/shorts-run.js";
 import type { Silence } from "../../shared/silence.js";
 import type { PartialTranscript, TranscriptFile } from "../../shared/transcript.js";
 import { ApiError } from "./api.js";
@@ -88,18 +89,6 @@ export interface ClipsFile {
   rev: number;
   updatedAtMs: number;
   clips: ClipProject[];
-}
-
-export interface ClipSuggestions {
-  suggestions: ClipSuggestion[];
-  /** Who cut the list: the language model ("agent") or the built-in rules ("rule", also when the model failed). */
-  source: "agent" | "rule";
-  /** The language model cut the list. */
-  llmUsed: boolean;
-  /** The host configured a language model. */
-  llmAvailable: boolean;
-  /** Why the model's answer was not used ("http_401", "timeout", "not_json", "no_valid_shorts", ...); null when it was used or not asked. */
-  llmFailure: string | null;
 }
 
 export interface ChapterValidation {
@@ -200,7 +189,10 @@ export class ProjectApi implements EdlBackend, ScenesBackend {
   dropCache = (scope: "proxies" | "all") => call<ProjectFile>(this.token, "DELETE", this.path("/cache"), { scope });
   clips = () => call<ClipsFile>(this.token, "GET", this.path("/clips"));
   saveClips = (baseRev: number, clips: ClipProject[]) => call<ClipsFile>(this.token, "PUT", this.path("/clips"), { baseRev, clips });
-  suggestClips = (limit: number, llm: boolean) => call<ClipSuggestions>(this.token, "POST", this.path("/clips/suggest"), { limit, llm });
+  /** Starts a run of "Suggest shorts" on the server, or returns the one that is active. */
+  suggestClips = (limit: number, llm: boolean) => call<{ run: ShortsRun }>(this.token, "POST", this.path("/clips/suggest"), { limit, llm });
+  /** The newest run of "Suggest shorts" of the project, finished or not (null: none yet). */
+  shortsRun = () => call<{ run: ShortsRun | null }>(this.token, "GET", this.path("/clips/suggest"));
   chapters = () => call<ChaptersReport>(this.token, "GET", this.path("/chapters"));
   publishDraft = (llm: boolean) => call<PublishDraftReport>(this.token, "POST", this.path("/publish/draft"), { llm });
   /** Queues the pictures of the best moments, or (with `around`) of the moments just before and after one; read the job's `ThumbnailPreviewsResult`. */

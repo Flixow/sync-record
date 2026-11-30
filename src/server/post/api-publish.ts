@@ -2,8 +2,7 @@ import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { chaptersForYoutube, formatChapters, topKeywords, validateChapters, wordsThroughEdl, type Chapter } from "../../shared/chapters.js";
-import { adjustRange, DEFAULT_CLIP_LIMIT, suggestClips, type ClipProject } from "../../shared/clips.js";
-import { isRemoved } from "../../shared/edl.js";
+import { adjustRange, DEFAULT_CLIP_LIMIT, type ClipProject } from "../../shared/clips.js";
 import { presetById } from "../../shared/presets.js";
 import type { ProjectFile } from "../../shared/project.js";
 import { parseSegments, segmentsBounds } from "../../shared/segments.js";
@@ -18,8 +17,7 @@ import { readEdl } from "./edl-store.js";
 import { microphoneLevels } from "./mic-levels.js";
 import type { Http } from "./api.js";
 import type { PostProduction } from "./index.js";
-import { agentClips } from "./shorts-agent.js";
-import { createLlmClient, DEFAULT_SHORTS_TIMEOUT_MS, llmChapterTitles, llmDraft, llmThumbnailHooks } from "./llm.js";
+import { createLlmClient, llmChapterTitles, llmDraft, llmThumbnailHooks } from "./llm.js";
 import { writeJson } from "./projects.js";
 import { TRANSCRIPT_FILE } from "./transcribe.js";
 
@@ -128,24 +126,21 @@ export async function handlePublishRoutes(post: PostProduction, sid: string, res
       return true;
     }
   }
-  if (rest[0] === "clips" && rest[1] === "suggest" && rest.length === 2 && method === "POST") {
-    const project = await post.store.require(sid);
-    const body = await http.readJson(req);
-    const transcript = await transcriptOf(post, sid);
-    const limit = body.limit === undefined ? DEFAULT_CLIP_LIMIT : Math.min(50, v.nonNegativeInt(body.limit, "limit"));
-    const highlights = project.highlights.map((h) => ({ tMs: h.atMs }));
-    // the language model assembles the shorts (one request, transcript text only): it is used whenever the host configured one, unless the request says `llm: false`; the rules answer when it does not
-    const llm = createLlmClient(body.llm !== false ? post.config.post.llm : null);
-    // the model is shown, and may pick from, what the episode edit keeps: words inside a removed range stay out of its sight
-    const edl = llm.enabled ? await readEdl(dir) : null;
-    const agent = llm.enabled
-      ? await agentClips(llm, { words: edl ? transcript.words.filter((word) => !isRemoved(edl, (word.s + word.e) / 2)) : transcript.words, highlights, durationMs: project.durationMs, ...(edl ? { removed: edl.removed } : {}), count: body.count === undefined ? SHORTS_DEFAULT_COUNT : v.nonNegativeInt(body.count, "count"), timeoutMs: post.config.post.llm?.shortsTimeoutMs ?? DEFAULT_SHORTS_TIMEOUT_MS })
-      : null;
-    // no usable answer from the model: the rules cut the clips, as they always did, and the reason is in `llmFailure`
-    const llmUsed = agent !== null && agent.failure === null;
-    const suggestions = agent !== null && llmUsed ? agent.clips : suggestClips({ words: transcript.words, levels: await speakerLevels(project, dir), highlights, durationMs: project.durationMs, limit }, { lang: languageOf(transcript) });
-    http.json(res, 200, { suggestions, source: llmUsed ? "agent" : "rule", llmUsed, llmAvailable: post.config.post.llm !== null, llmFailure: agent?.failure ?? null });
-    return true;
+  if (rest[0] === "clips" && rest[1] === "suggest" && rest.length === 2) {
+    if (method === "GET") {
+      await post.store.require(sid);
+      http.json(res, 200, { run: await post.shorts.latest(sid) });
+      return true;
+    }
+    if (method === "POST") {
+      await post.store.require(sid);
+      const body = await http.readJson(req);
+      const limit = body.limit === undefined ? DEFAULT_CLIP_LIMIT : Math.min(50, v.nonNegativeInt(body.limit, "limit"));
+      const count = body.count === undefined ? SHORTS_DEFAULT_COUNT : v.nonNegativeInt(body.count, "count");
+      // the run goes on without this request: the answer is the run as it starts (or the one that is already active), and the page follows it with GET
+      http.json(res, 202, { run: await post.shorts.start(sid, { limit, llm: body.llm !== false, count }) });
+      return true;
+    }
   }
   if (rest[0] === "clips" && rest[1] === "adjust" && rest.length === 2 && method === "POST") {
     await post.store.require(sid);

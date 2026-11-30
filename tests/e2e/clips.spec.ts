@@ -205,7 +205,9 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
       llmFailure: null,
       suggestions: [{ id: "clip-c2-recorded", s: Math.min(parts[0]?.s ?? 0, parts[1]?.s ?? 0), e: Math.max(parts[0]?.e ?? 0, parts[1]?.e ?? 0), score: 9, reasons: ["agent", "compilation"], title: "The cache story, backwards", hook: "Nobody expected it.", why: "Opens on the payoff.", speakers: [PID], source: "agent", segments: parts }],
     };
-    await page.route("**/project/clips/suggest", (route) => route.fulfill({ json: recorded }));
+    // the page follows a server-side run: both the click (POST) and the look (GET) get the finished recorded run
+    const recordedRun = { run: { id: "recorded-run", status: "done", stage: null, params: { limit: 4, llm: true, count: 4 }, startedAtMs: 1, endedAtMs: 2, error: null, detail: null, result: { ...recorded, llmAsked: true } } };
+    await page.route("**/project/clips/suggest", (route) => route.fulfill({ status: route.request().method() === "POST" ? 202 : 200, json: recordedRun }));
     await page.getByTestId("pj-cl-suggest").click();
     const compilation = page.getByTestId("pj-cl-card").first();
     await expect(compilation).toHaveAttribute("data-segments", "2");

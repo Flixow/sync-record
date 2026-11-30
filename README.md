@@ -396,7 +396,7 @@ same button gives no layout changes and lists long silences as cut candidates an
 
 With a model configured, the **Shorts** panel's "Let the language model assemble the shorts" box makes **Suggest shorts** ask the
 model for the shorts instead of the built-in rules (`suggestClips`, single moments only). The panel says so up front when the server
-has no model. One click is one request; nothing is called automatically. The model reads the transcript and proposes 2 to 4 shorts
+has no model. One click is one request; nothing is called automatically. The run happens on the server (`POST /clips/suggest` starts it and answers at once, `GET /clips/suggest` reads it): the page shows progress, survives a refresh and finds the stored proposals again without asking the model; a click while a run is active gets that run back, never a second request. A failed run shows its reason (no transcript, a restart of the server, a server error, and for the model its failure class such as a refused key or a timeout) and a retry button; the server logs the outcome and the failure class, never transcript text. The model reads the transcript and proposes 2 to 4 shorts
 (`count`, at most 4). A short is a list of 1 to 6 **segments** that play one after another in the order given: one concrete moment, or a
 compilation of excerpts from the whole episode (a hook from late in the recording first, then the story). Each short has a title, a
 hook (the opening line), a reason, a score and its segments (`startMs`, `endMs`). The code never trusts the answer: every segment is

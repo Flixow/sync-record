@@ -1,10 +1,10 @@
-// The Suggest clips route with the shorts agent, end to end against a local mock of the Anthropic Messages API: provider and key
+// The Suggest shorts run (POST starts it on the server, GET reads it) with the shorts agent, end to end against a local mock of the Anthropic Messages API: provider and key
 // from the environment, one request per click, the model's shorts validated, the rule list as the fallback with the reason, and
 // the key nowhere in what the browser gets back, in any file the server wrote, or in what it logged. No real model.
 
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { issueToken } from "../../src/server/tokens.js";
@@ -51,12 +51,15 @@ interface Mock {
   url: string;
   calls: Call[];
   mode: { value: "ok" | "unauthorized" | "garbage" | "empty" };
+  /** Milliseconds the mock waits before it answers: a slow model. */
+  delayMs: { value: number };
   close: () => Promise<void>;
 }
 
 async function mockAnthropic(): Promise<Mock> {
   const calls: Call[] = [];
   const mode: Mock["mode"] = { value: "ok" };
+  const delayMs: Mock["delayMs"] = { value: 0 };
   const server: Server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -69,7 +72,7 @@ async function mockAnthropic(): Promise<Mock> {
         return;
       }
       const text = mode.value === "garbage" ? "Here are my favourite moments, in prose." : JSON.stringify({ shorts: mode.value === "empty" ? [] : shorts });
-      response.end(JSON.stringify({ type: "message", role: "assistant", content: [{ type: "thinking", thinking: "..." }, { type: "text", text }], stop_reason: "end_turn" }));
+      setTimeout(() => response.end(JSON.stringify({ type: "message", role: "assistant", content: [{ type: "thinking", thinking: "..." }, { type: "text", text }], stop_reason: "end_turn" })), delayMs.value);
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -77,6 +80,7 @@ async function mockAnthropic(): Promise<Mock> {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     calls,
     mode,
+    delayMs,
     close: () => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }),
   };
 }
@@ -107,7 +111,16 @@ interface SuggestBody {
   source: string;
   llmUsed: boolean;
   llmAvailable: boolean;
+  llmAsked: boolean;
   llmFailure: string | null;
+}
+interface Run {
+  id: string;
+  status: "running" | "done" | "failed";
+  stage: string | null;
+  error: "transcript_missing" | "interrupted" | "server_error" | null;
+  detail: string | null;
+  result: SuggestBody | null;
 }
 
 describe.runIf(hasFfmpeg())("Suggest clips with the shorts agent", () => {
@@ -117,10 +130,27 @@ describe.runIf(hasFfmpeg())("Suggest clips with the shorts agent", () => {
   let keyless: TestServer;
   let token: string;
   const url = (route: string) => `/api/sessions/${SID}/project${route}`;
-  const suggest = async (target: TestServer, json: unknown): Promise<SuggestBody> => {
+  const start = async (target: TestServer, json: unknown): Promise<Run> => {
     const response = await api(target, "POST", url("/clips/suggest"), { token, json });
-    expect(response.status).toBe(200);
-    return response.body as unknown as SuggestBody;
+    expect(response.status).toBe(202);
+    return (response.body as unknown as { run: Run }).run;
+  };
+  const latest = async (target: TestServer): Promise<Run | null> => ((await api(target, "GET", url("/clips/suggest"), { token })).body as unknown as { run: Run | null }).run;
+  /** Starts a run and follows it, as the page does, until it is no longer running. */
+  const finish = async (target: TestServer, json: unknown): Promise<Run> => {
+    const first = await start(target, json);
+    expect(first.status).toBe("running");
+    for (let i = 0; i < 200; i++) {
+      const run = await latest(target);
+      if (run && run.status !== "running") return run;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error("the run did not end");
+  };
+  const suggest = async (target: TestServer, json: unknown): Promise<SuggestBody> => {
+    const run = await finish(target, json);
+    expect(run.status, `${run.error ?? ""} ${run.detail ?? ""}`).toBe("done");
+    return run.result as SuggestBody;
   };
 
   async function prepare(target: TestServer): Promise<void> {
@@ -161,7 +191,7 @@ describe.runIf(hasFfmpeg())("Suggest clips with the shorts agent", () => {
     mock.calls.length = 0;
     const body = await suggest(server, { limit: 10, llm: true });
     expect(mock.calls).toHaveLength(1);
-    expect(body).toMatchObject({ source: "agent", llmUsed: true, llmAvailable: true, llmFailure: null });
+    expect(body).toMatchObject({ source: "agent", llmUsed: true, llmAvailable: true, llmAsked: true, llmFailure: null });
     expect(body.suggestions.map((clip) => clip.title)).toEqual(["A migration in one weekend", "The garden after the migration"]);
     const starts = new Set(sentences.map((sentence) => sentence.s));
     const ends = new Set(sentences.map((sentence) => sentence.e));
@@ -285,4 +315,69 @@ describe.runIf(hasFfmpeg())("Suggest clips with the shorts agent", () => {
     for (const index of [10, 11, 12, 13]) expect(prompt).not.toContain(`${(sentences[index] as { s: number }).s}-${(sentences[index] as { e: number }).e} `);
     expect(prompt).toContain(`${(sentences[14] as { s: number }).s}-${(sentences[14] as { e: number }).e} `);
   });
+  it("answers the click at once and does the work on the server: the run is stored, and a fresh read finds progress, then the proposals", async () => {
+    mock.calls.length = 0;
+    mock.delayMs.value = 400;
+    try {
+      const first = await start(server, { limit: 5, llm: true });
+      expect(first).toMatchObject({ status: "running", result: null });
+      // a page that was refreshed meanwhile asks again and sees the same run in progress
+      await vi.waitFor(async () => expect(await latest(server)).toMatchObject({ id: first.id, status: "running", stage: "model" }));
+      await server.app.post.idle();
+      const after = await latest(server);
+      expect(after).toMatchObject({ id: first.id, status: "done", error: null });
+      expect(after?.result).toMatchObject({ source: "agent", llmUsed: true });
+      expect(after?.result?.suggestions.length).toBeGreaterThan(0);
+    } finally {
+      mock.delayMs.value = 0;
+    }
+  });
+
+  it("does not start a second model request for a second click while a run is active", async () => {
+    mock.calls.length = 0;
+    mock.delayMs.value = 400;
+    try {
+      const first = await start(server, { limit: 5, llm: true });
+      const second = await start(server, { limit: 5, llm: true });
+      const third = await start(server, { limit: 9, llm: false });
+      expect([second.id, third.id]).toEqual([first.id, first.id]);
+      await server.app.post.idle();
+      expect(mock.calls).toHaveLength(1);
+      // once it ended, a click starts a new run
+      expect((await start(server, { limit: 5, llm: false })).id).not.toBe(first.id);
+      await server.app.post.idle();
+    } finally {
+      mock.delayMs.value = 0;
+    }
+  });
+
+  it("fails with the reason class transcript_missing, stored, when the episode has no transcript", async () => {
+    const bare = await startServer({ POST_MIN_FREE_GB: "0", POST_RETENTION: "keep-all" });
+    try {
+      await prepare(bare);
+      await rm(path.join(bare.dir, "post", SID, "transcript.json"));
+      const run = await finish(bare, { limit: 5, llm: true });
+      expect(run).toMatchObject({ status: "failed", error: "transcript_missing", result: null });
+      expect(await latest(bare)).toMatchObject({ id: run.id, status: "failed", error: "transcript_missing" });
+    } finally {
+      await bare.close();
+    }
+  }, 120_000);
+
+  it("reports a run that the server lost to a restart as failed (interrupted), never as running forever", async () => {
+    const file = path.join(server.dir, "post", SID, "shorts-suggest.json");
+    await writeFile(file, JSON.stringify({ id: "gone", status: "running", stage: "model", params: { limit: 5, llm: true, count: 4 }, startedAtMs: 1, endedAtMs: null, error: null, detail: null, result: null }));
+    expect(await latest(server)).toMatchObject({ id: "gone", status: "failed", error: "interrupted" });
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ status: "failed", error: "interrupted" });
+  });
+
+  it("says nothing was run before the first click", async () => {
+    const fresh = await startServer({ POST_MIN_FREE_GB: "0", POST_RETENTION: "keep-all" });
+    try {
+      await prepare(fresh);
+      expect(await latest(fresh)).toBeNull();
+    } finally {
+      await fresh.close();
+    }
+  }, 120_000);
 });

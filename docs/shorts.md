@@ -18,7 +18,7 @@ flowchart LR
 
 1. **No transcript yet.** The step shows why and offers **Create transcript** (the same preparation chain as the first step:
    the recordings, then the transcript, with the language choice and the progress). Suggesting unlocks when it is done.
-2. **Model.** `POST /api/sessions/:sid/project/clips/suggest` with `llm: true` makes one request (`src/server/post/shorts-agent.ts`).
+2. **Model.** `POST /api/sessions/:sid/project/clips/suggest` with `llm: true` starts a run on the server (`src/server/post/shorts-suggest.ts`, stored in `shorts-suggest.json` next to the project) and answers at once with `{ run }`; `GET` returns the newest run (`running`, `done` with the proposals, or `failed` with `transcript_missing`, `interrupted` or `server_error`). One run per project: a second click while it is active gets the same run, so a refresh or a retry never makes a second model request. The run makes one request (`src/server/post/shorts-agent.ts`).
    The model gets the transcript text and timings (speakers anonymised, flagged moments, the length), never audio or video.
    Stretches the episode edit removed are left out.
 3. **Validation** (`validateShorts`, `src/shared/shorts.ts`): see the README section "The shorts agent". The length is measured after the episode edit's cuts. Anything invalid is dropped

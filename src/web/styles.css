@@ -790,7 +790,8 @@ canvas.timeline { display: block; width: 100%; height: 76px; border: 1px solid v
 
 /* the step bar: tabs with a number, a label and a mark (ring: to do, spinner: working, filled with a tick: done) */
 .card.ws-steps { padding: 0.4rem; margin-bottom: 1rem; }
-.ws-tabs { display: flex; gap: 0.25rem; overflow-x: auto; scrollbar-width: thin; }
+/* positioned, so that the screen-reader text of the marks stays inside the scrolling bar instead of widening the page (it did, by 170 px, on a phone) */
+.ws-tabs { position: relative; display: flex; gap: 0.25rem; overflow-x: auto; scrollbar-width: thin; }
 .ws-tab { flex: 1 1 0; min-width: max-content; display: inline-flex; align-items: center; justify-content: center; gap: 0.55rem; min-height: 44px; padding: 0.4rem 0.9rem; border: 1px solid transparent; border-radius: var(--r-control); background: transparent; color: var(--muted); font: inherit; font-size: 0.92rem; font-weight: 600; cursor: pointer; transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out); }
 .ws-tab:hover { color: var(--brand-text); background: rgb(255 255 255 / 70%); }
 .ws-tab[aria-selected="true"] { background: var(--brand-soft); color: var(--brand-text); border-color: rgb(30 64 175 / 30%); }
@@ -827,50 +828,78 @@ canvas.timeline { display: block; width: 100%; height: 76px; border: 1px solid v
   .ws-stage .lay-canvas { --lay-max-height: min(36vh, 380px); }
 }
 
-/* The episode step as an editor (a window of at least 1000 x 600 px): the transcript, the player and the inspector side by side on top,
-   the timeline docked under them across the whole width, and the page itself does not scroll. Every part keeps its own scroll.
-   Below that size the page is the plain flow above, with the timeline under the player and the step. */
+/* every window of 1000 px or more: the editor shell uses the whole width, with the topbar and the step bar as in the editor */
+@media (min-width: 1000px) {
+  .shell-editor .page { max-width: none; width: 100%; box-sizing: border-box; padding-inline: 0.75rem; }
+  .shell-editor .topbar { width: calc(100% - 1.5rem); }
+}
+
+/* The editor shell: every step of the project page (the page carries `.shell-editor`, `data-step` names the step on show) is
+   one full-width app screen of at least 1000 x 660 px: the same topbar and step bar in the same place and size, the page itself
+   does not scroll, and every part keeps its own scroll. The episode step is the benchmark: transcript, player and inspector side by
+   side on top, the timeline docked under them across the whole width. The other steps change only the columns below the step bar
+   (see "columns per step"). Below that size the page is the plain flow above, with the timeline under the player and the step. */
 @media (min-width: 1000px) and (min-height: 660px) {
-  .shell-nle { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
-  .shell-nle .topbar { position: static; width: calc(100% - 1.5rem); margin-top: 0.5rem; flex: none; }
-  .shell-nle .page { flex: 1 1 auto; min-height: 0; max-width: none; width: 100%; box-sizing: border-box; padding: 0.5rem 0.75rem 0.75rem; display: flex; flex-direction: column; }
-  .shell-nle .ws-head, .shell-nle .ws-lead { display: none; }
-  .shell-nle .ws-notice { margin-bottom: 0.5rem; }
-  .shell-nle .card.ws-steps { position: static; margin-bottom: 0.5rem; flex: none; }
-  .shell-nle .ws { flex: 1 1 auto; min-height: 0; gap: 0.5rem; align-items: stretch; --dock-h: clamp(15rem, 42vh, 30rem); grid-template-columns: minmax(15rem, 0.9fr) minmax(0, 2.2fr) minmax(18rem, 1.1fr); grid-template-rows: minmax(0, 1fr) auto; }
-  .shell-nle .ws-main { display: contents; }
-  .shell-nle .ws-main > .card, .shell-nle .ws > .card { margin-bottom: 0; min-height: 0; overflow: auto; padding: 0.6rem 0.75rem; box-sizing: border-box; }
+  .shell-editor { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+  .shell-editor .topbar { position: static; width: calc(100% - 1.5rem); margin-top: 0.5rem; flex: none; }
+  .shell-editor .page { flex: 1 1 auto; min-height: 0; max-width: none; width: 100%; box-sizing: border-box; padding: 0.5rem 0.75rem 0.75rem; display: flex; flex-direction: column; }
+  .shell-editor .ws-head, .shell-editor .ws-lead { display: none; }
+  .shell-editor .ws-notice { margin-bottom: 0.5rem; }
+  .shell-editor .card.ws-steps { position: static; margin-bottom: 0.5rem; flex: none; }
+  .shell-editor .ws { flex: 1 1 auto; min-height: 0; gap: 0.5rem; align-items: stretch; --dock-h: clamp(15rem, 42vh, 30rem); grid-template-columns: minmax(15rem, 0.9fr) minmax(0, 2.2fr) minmax(18rem, 1.1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  .shell-editor .ws-main { display: contents; }
+  .shell-editor .ws-main > .card, .shell-editor .ws > .card { margin-bottom: 0; min-height: 0; overflow: auto; padding: 0.6rem 0.75rem; box-sizing: border-box; }
   /* The card is a <details>: its content sits in the ::details-content box, not directly in the card's flex column, so that box
      must carry the height down to the column. Without it the column grows with its words, never scrolls and the card scrolls
      instead (the following then moves nothing). A browser that lacks ::details-content gets a column bounded by the window. */
-  .shell-nle .ws-transcript { grid-column: 1; grid-row: 1; position: static; display: flex; flex-direction: column; --tr-height: calc(100dvh - 16rem); }
-  .shell-nle .ws-transcript > div { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  .shell-editor .ws-transcript { grid-column: 1; grid-row: 1; position: static; display: flex; flex-direction: column; --tr-height: calc(100dvh - 16rem); }
+  .shell-editor .ws-transcript > div { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
   @supports selector(::details-content) {
-    .shell-nle .ws-transcript { --tr-height: none; }
-    .shell-nle .ws-transcript::details-content { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+    .shell-editor .ws-transcript { --tr-height: none; }
+    .shell-editor .ws-transcript::details-content { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
   }
-  .shell-nle .ws-transcript .tr-column { flex: 1 1 auto; min-height: 0; max-height: none; }
+  .shell-editor .ws-transcript .tr-column { flex: 1 1 auto; min-height: 0; max-height: none; }
   /* the words need the room: the how-to line of the column shows in the plain flow only */
-  .shell-nle .ws-transcript .tr-column > p.hint { display: none; }
-  .shell-nle .ws-stage { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; --lay-max-height: 100cqh; }
-  .shell-nle .ws-stage > div, .shell-nle .ws-stage [data-testid="pj-stage"] { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 0.35rem; }
-  .shell-nle .ws-stage [data-testid="pj-stage"] > div:first-child { flex: 1 1 0; min-height: 5rem; container-type: size; display: flex; flex-direction: column; align-items: center; justify-content: center; }
-  .shell-nle .ws-stage [data-testid="pj-lay-preview-label"] { display: none; }
-  .shell-nle .ws-stage .lay-canvas { --lay-max-height: 100cqh; }
-  .shell-nle .ws-stage audio { width: 100%; height: 40px; flex: none; }
-  .shell-nle .ws-stage .editor-status { font-size: 0.8rem; gap: 0.25rem 0.8rem; }
-  .shell-nle .ws-stage .editor-status > span { white-space: nowrap; }
-  .shell-nle .ws-stage .editor-status .editor-toolbar { gap: 0.35rem; flex-wrap: nowrap; }
-  .shell-nle .ws-stage canvas.timeline { height: 40px; }
-  .shell-nle .ws-stage .timeline-wrap { position: relative; }
-  .shell-nle .ws-stage .timeline-time { position: absolute; right: 0.4rem; top: 2px; font-size: 0.72rem; }
-  .shell-nle .ws-stage .editor-status .btn { min-height: 30px; padding: 0.15rem 0.6rem; }
-  .shell-nle .topbar { padding-block: 0.3rem; }
-  .shell-nle .card.ws-steps { padding: 0.25rem; }
-  .shell-nle .ws-tab { min-height: 38px; }
-  .shell-nle .ws-body { grid-column: 3; grid-row: 1; overflow: auto; overscroll-behavior: contain; }
-  .shell-nle .ws-dock { grid-column: 1 / -1; grid-row: 2; max-height: var(--dock-h); overflow: auto; overscroll-behavior: contain; padding: 0.5rem 0.75rem; }
-  .shell-nle .ws-dock .etl { gap: 0.35rem; }
+  .shell-editor .ws-transcript .tr-column > p.hint { display: none; }
+  .shell-editor .ws-stage { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; --lay-max-height: 100cqh; }
+  .shell-editor .ws-stage > div, .shell-editor .ws-stage [data-testid="pj-stage"] { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 0.35rem; }
+  .shell-editor .ws-stage [data-testid="pj-stage"] > div:first-child { flex: 1 1 0; min-height: 5rem; container-type: size; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .shell-editor .ws-stage [data-testid="pj-lay-preview-label"] { display: none; }
+  .shell-editor .ws-stage .lay-canvas { --lay-max-height: 100cqh; }
+  .shell-editor .ws-stage audio { width: 100%; height: 40px; flex: none; }
+  .shell-editor .ws-stage .editor-status { font-size: 0.8rem; gap: 0.25rem 0.8rem; }
+  .shell-editor .ws-stage .editor-status > span { white-space: nowrap; }
+  .shell-editor .ws-stage .editor-status .editor-toolbar { gap: 0.35rem; flex-wrap: nowrap; }
+  .shell-editor .ws-stage canvas.timeline { height: 40px; }
+  .shell-editor .ws-stage .timeline-wrap { position: relative; }
+  .shell-editor .ws-stage .timeline-time { position: absolute; right: 0.4rem; top: 2px; font-size: 0.72rem; }
+  .shell-editor .ws-stage .editor-status .btn { min-height: 30px; padding: 0.15rem 0.6rem; }
+  .shell-editor .topbar { padding-block: 0.3rem; }
+  .shell-editor .card.ws-steps { padding: 0.25rem; }
+  .shell-editor .ws-tab { min-height: 38px; }
+  .shell-editor .ws-body { grid-column: 3; grid-row: 1; overflow: auto; overscroll-behavior: contain; }
+  .shell-editor .ws-dock { grid-column: 1 / -1; grid-row: 2; max-height: var(--dock-h); overflow: auto; overscroll-behavior: contain; padding: 0.5rem 0.75rem; }
+  .shell-editor .ws-dock .etl { gap: 0.35rem; }
+
+  /* columns per step. The transcript is always the first column, with the same width. Prepare, Shorts and Cover put the step's own content
+     (a checklist, the proposal cards, the cover and text forms) in the wide middle column and the player, which is only a reference there
+     (a shorts preview is a tall 9:16 picture), on the right; Details has no player and gives the step both columns. The episode step keeps
+     the player in the middle with the inspector on the right. */
+  .shell-editor .ws { grid-template-rows: minmax(0, 1fr); }
+  .shell-editor .ws-body { grid-column: 3; grid-row: 1; overflow: auto; overscroll-behavior: contain; }
+  .shell-editor[data-step="prepare"] .ws, .shell-editor[data-step="shorts"] .ws, .shell-editor[data-step="cover"] .ws, .shell-editor[data-step="details"] .ws { grid-template-columns: minmax(15rem, 0.9fr) minmax(0, 2.3fr) minmax(18rem, 1.1fr); }
+  .shell-editor[data-step="prepare"] .ws-body, .shell-editor[data-step="shorts"] .ws-body, .shell-editor[data-step="cover"] .ws-body { grid-column: 2; }
+  .shell-editor[data-step="prepare"] .ws-stage, .shell-editor[data-step="shorts"] .ws-stage, .shell-editor[data-step="cover"] .ws-stage { grid-column: 3; }
+  .shell-editor[data-step="details"] .ws-body { grid-column: 2 / -1; }
+  .shell-editor[data-step="details"] .ws-stage { display: none; }
+  /* no player yet (nothing prepared): the step takes the room of both columns */
+  .shell-editor .ws:has(> .ws-main > .ws-stage[hidden]) .ws-body { grid-column: 2 / -1; }
+  .shell-editor[data-step="episode"] .ws { grid-template-rows: minmax(0, 1fr) auto; }
+  /* prose and forms keep a readable line inside the wide column; lists of cards fill it in several columns */
+  .shell-editor .ws-body .ws-guide, .shell-editor .ws-body > .ws-panel > .stack > p.hint, .shell-editor .ws-body .clip-explain { max-width: 62rem; }
+  .shell-editor [data-testid="pj-cl-suggestions"], .shell-editor .clip-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); align-items: start; gap: 1rem; }
+  .shell-editor [data-testid="pj-cl-suggestions"] > :not(.clip-card), .shell-editor .clip-list > :not(.clip-row) { grid-column: 1 / -1; }
+  .shell-editor[data-step="details"] .ws-panel[data-testid="pj-panel-details"]:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); align-items: start; gap: 1.25rem; }
 }
 
 /* the timeline dock spans both columns of the two-column grid (windows that are wide but too low for the editor) */
