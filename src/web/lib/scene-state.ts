@@ -10,6 +10,7 @@ import {
   removeOverrideAt,
   resetRange,
   samePlan,
+  setLook,
   setParams,
   splitScenes,
   undoPlan,
@@ -19,6 +20,7 @@ import {
   type SceneParams,
   type ScenePlan,
 } from "../../shared/scenes.js";
+import type { SceneLook } from "../../shared/studio-scene.js";
 import { Autosave, type SaveStatus } from "./autosave.js";
 import type { ScenesBackend, ScenesBody, ScenesFile } from "./project-api.js";
 
@@ -130,6 +132,11 @@ export class SceneState {
   /** Changes parameters of the automatic plan; the new scenes arrive with the save. */
   setParams(patch: Partial<SceneParams>): void {
     this.move(commitPlan(this.history, setParams(this.history.present, patch)));
+  }
+
+  /** Shows every camera of the episode in `look` (the studio or the plain camera), dropping the looks chosen for single fragments; one history step. */
+  setLook(look: SceneLook): void {
+    this.move(commitPlan(this.history, setLook(this.history.present, look)), this.shown.map((scene) => ({ ...scene, look })));
   }
 
   /** Drops the manual changes that touch the range [s, e) and the splits inside it, in one history step. */

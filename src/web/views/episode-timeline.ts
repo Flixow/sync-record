@@ -31,6 +31,8 @@ import { boostLevels, boostsDb } from "../../shared/mic-balance.js";
 import type { ProjectFile } from "../../shared/project.js";
 import type { Scene } from "../../shared/scenes.js";
 import { START_NOTE_THRESHOLD_MS } from "../../shared/start-notes.js";
+import { SCENE_LOOKS, type SceneLook } from "../../shared/studio-scene.js";
+import { lookNoticeLines, projectHasStudio } from "../lib/look-notice.js";
 import { h, setChildren } from "../lib/dom.js";
 import { historyKey } from "../lib/keys.js";
 import { isMacSecondaryClick } from "../lib/menu-model.js";
@@ -214,14 +216,17 @@ export function episodeTimeline(api: ProjectApi, stg: Stage, project: ProjectFil
   const selRange = h("span", { class: "etl-sel-range", "data-testid": "pj-tl-sel-range" });
   const sourceSelect = h("select", { "aria-label": t("tl.sel.source"), "data-testid": "pj-tl-sel-source", onchange: () => applySource() }, option("", t("tl.sel.mixed")), ...(board?.sources ?? []).map((source) => option(source.id, source.name)));
   const layoutSelect = h("select", { "aria-label": t("tl.sel.layout"), "data-testid": "pj-tl-sel-layout", onchange: () => applyLayout() }, option("", t("tl.sel.mixed")), ...LAYOUT_IDS.map((id) => option(id, t(`pj.lay.layout.${id}`))));
+  const withStudio = projectHasStudio(project);
+  const lookSelect = h("select", { "aria-label": t("tl.sel.look"), "data-testid": "pj-tl-sel-look", onchange: () => applyLook() }, option("", t("tl.sel.mixed")), ...SCENE_LOOKS.map((look) => option(look, t(`pj.look.${look}`))));
+  const lookNote = h("div", { class: "stack", role: "status", "data-testid": "pj-tl-sel-look-note" });
   const autoAgain = button("pj-tl-sel-auto", t("tl.sel.auto"), () => {
     if (state && selection) state.resetRange(selection.s, selection.e);
   });
   const clearSelection = button("pj-tl-sel-clear", t("tl.sel.clear"), () => select(null));
   const selectionHint = h("p", { class: "hint", "data-testid": "pj-tl-sel-hint" }, t(board ? "tl.sel.hint" : "tl.sel.hintAudio"));
   const field = (label: string, control: HTMLElement): HTMLElement => h("label", { class: "field" }, h("span", {}, label), control);
-  const sceneControls = [field(t("tl.sel.source"), sourceSelect), field(t("tl.sel.layout"), layoutSelect), autoAgain];
-  const editor = h("div", { class: "etl-editor stack", hidden: true, "data-testid": "pj-tl-editor" }, h("div", { class: "row" }, h("strong", {}, t("tl.sel.title")), selRange), h("div", { class: "row" }, ...sceneControls, clearSelection));
+  const sceneControls = [field(t("tl.sel.source"), sourceSelect), field(t("tl.sel.layout"), layoutSelect), ...(withStudio ? [field(t("tl.sel.look"), lookSelect)] : []), autoAgain];
+  const editor = h("div", { class: "etl-editor stack", hidden: true, "data-testid": "pj-tl-editor" }, h("div", { class: "row" }, h("strong", {}, t("tl.sel.title")), selRange), h("div", { class: "row" }, ...sceneControls, clearSelection), ...(withStudio ? [lookNote] : []));
 
   const toolbar = h(
     "div",
@@ -525,7 +530,7 @@ export function episodeTimeline(api: ProjectApi, stg: Stage, project: ProjectFil
     const blocks = state.scenes.map((scene) => {
       const main = scene.sources[0] ?? "";
       const names = scene.sources.map(nameOf);
-      const sub = [t(`pj.lay.layout.${scene.layout}`), ...(scene.layout === "solo" ? [] : names.slice(1))].join(" · ");
+      const sub = [t(`pj.lay.layout.${scene.layout}`), ...(scene.layout === "solo" ? [] : names.slice(1)), ...(withStudio && scene.look !== undefined ? [t(`pj.look.${scene.look}`)] : [])].join(" · ");
       const owner = sourceOwner(project, main);
       const manual = isManual(scene);
       const block = h(
@@ -538,6 +543,7 @@ export function episodeTimeline(api: ProjectApi, stg: Stage, project: ProjectFil
           "data-end": String(scene.e),
           "data-main": main,
           "data-layout": scene.layout,
+          "data-look": scene.look ?? "",
           "data-state": manual ? "manual" : "auto",
         },
         h("span", { class: "etl-scene-text" }, h("span", { class: "etl-scene-name" }, nameOf(main)), h("span", { class: "etl-scene-sub" }, sub)),
@@ -604,6 +610,9 @@ export function episodeTimeline(api: ProjectApi, stg: Stage, project: ProjectFil
     layoutSelect.value = commonOf<LayoutId>(inside, (scene) => scene.layout) ?? "";
     sourceSelect.disabled = !editable;
     layoutSelect.disabled = !editable;
+    lookSelect.value = commonOf<string>(inside, (scene) => scene.look ?? "") ?? "";
+    lookSelect.disabled = !editable;
+    if (withStudio) setChildren(lookNote, ...lookNoticeLines(project, inside, selection).map((line) => h("p", { class: "hint" }, line)));
     autoAgain.disabled = !state || !selection || !touchesOverride(state.plan.overrides, selection);
     for (const control of sceneControls) control.hidden = state === null;
   }
@@ -633,6 +642,11 @@ export function episodeTimeline(api: ProjectApi, stg: Stage, project: ProjectFil
   function applySource(): void {
     if (!state || !selection || sourceSelect.value === "") return;
     state.addOverride(sourceOverride(state.scenes, selection, sourceSelect.value));
+  }
+
+  function applyLook(): void {
+    if (!state || !selection || lookSelect.value === "") return;
+    state.addOverride({ s: selection.s, e: selection.e, look: lookSelect.value as SceneLook });
   }
 
   function applyLayout(): void {
@@ -716,6 +730,16 @@ export function episodeTimeline(api: ProjectApi, stg: Stage, project: ProjectFil
         testId: "ctx-layout",
         items: LAYOUT_IDS.map((id) => ({ label: t(`pj.lay.layout.${id}`), checked: currentLayout === id, onSelect: () => range && state.addOverride(layoutOverride(range, id)) })),
       },
+      ...(withStudio
+        ? [
+            {
+              label: t("tl.menu.look"),
+              disabled: none,
+              testId: "ctx-look",
+              items: SCENE_LOOKS.map((look) => ({ label: t(`pj.look.${look}`), checked: commonOf<string>(inside, (scene) => scene.look ?? "") === look, onSelect: () => range && state.addOverride({ s: range.s, e: range.e, look }) })),
+            },
+          ]
+        : []),
       { label: t("tl.menu.properties"), disabled: none, testId: "ctx-properties", onSelect: () => sourceSelect.focus() },
     ];
   }
