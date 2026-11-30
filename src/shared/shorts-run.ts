@@ -3,9 +3,7 @@
 import type { ClipSuggestion } from "./clips.js";
 
 export interface ShortsRunParams {
-  /** How many proposals the rules may return. */
-  limit: number;
-  /** The host asked for the language model (the checkbox); it is only used when the server has one. */
+  /** The host asked for the language model with the priced control; it is only used when the server has one. False: "propose again" by the rules. */
   llm: boolean;
   /** How many shorts the model is asked for. */
   count: number;

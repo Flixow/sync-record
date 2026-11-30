@@ -181,9 +181,11 @@ test("every step uses the width of the window and no size makes the page scroll 
 
 /** What the page's server run answers: a recorded run, no model. */
 function run(status: "running" | "done" | "failed", rest: Record<string, unknown> = {}): { run: Record<string, unknown> } {
-  return { run: { id: `shell-${status}`, status, stage: status === "running" ? "model" : null, params: { limit: 4, llm: false, count: 4 }, startedAtMs: 1, endedAtMs: status === "running" ? null : 2, error: null, detail: null, result: null, ...rest } };
+  return { run: { id: `shell-${status}`, status, stage: status === "running" ? "model" : null, params: { llm: false, count: 4 }, startedAtMs: 1, endedAtMs: status === "running" ? null : 2, error: null, detail: null, result: null, ...rest } };
 }
 const result = (suggestions: unknown[]): Record<string, unknown> => ({ suggestions, source: "rule", llmUsed: false, llmAvailable: false, llmAsked: false, llmFailure: null });
+/** What the server's proposals answer: a recorded list by the rules; `stamp` is a new list when it changes. */
+const proposals = (list: unknown[], stamp: number): Record<string, unknown> => ({ status: "ready", proposals: list, source: "rule", runId: null, createdAtMs: stamp, model: { available: false, local: false, model: null, estimate: null } });
 const proposal = (id: string, title: string): Record<string, unknown> => ({ id, s: 2000, e: 12_000, score: 7, reasons: ["pause"], title, speakers: [] });
 
 test("Suggest shorts never stays silent: progress, an error with a retry, an empty result and the proposals", async () => {
@@ -197,7 +199,9 @@ test("Suggest shorts never stays silent: progress, an error with a retry, an emp
   };
   let current: { status: number; body: unknown } = { status: 200, body: { run: null } };
   let posts = 0;
+  let stored = proposals([], 1);
   try {
+    await page.route("**/project/clips/proposals", (route) => route.fulfill({ json: stored }));
     await page.route("**/project/clips/suggest", (route) => {
       if (route.request().method() === "POST") posts += 1;
       return route.fulfill({ status: current.status, json: current.body });
@@ -240,6 +244,7 @@ test("Suggest shorts never stays silent: progress, an error with a retry, an emp
 
     await test.step("a finished run that found nothing says so", async () => {
       current = { status: 202, body: run("done", { result: result([]) }) };
+      stored = proposals([], 2);
       await button.click();
       await expect(page.getByTestId("pj-cl-none")).toBeVisible();
       await expect(page.getByTestId("pj-cl-card")).toHaveCount(0);
@@ -248,6 +253,7 @@ test("Suggest shorts never stays silent: progress, an error with a retry, an emp
 
     await test.step("a finished run shows the proposals, and a reload shows the stored result without a new request", async () => {
       current = { status: 202, body: run("done", { id: "shell-done-2", result: result([proposal("clip-a", "First moment"), proposal("clip-b", "Second moment"), proposal("clip-c", "Third moment")]) }) };
+      stored = proposals([proposal("clip-a", "First moment"), proposal("clip-b", "Second moment"), proposal("clip-c", "Third moment")], 3);
       await button.click();
       await expect(page.getByTestId("pj-cl-card")).toHaveCount(3);
       await shoot("proposals");
