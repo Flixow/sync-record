@@ -1,3 +1,4 @@
+import { leaveWarningText } from "./end-session.js";
 import type { RosterEntry } from "../../shared/protocol.js";
 import { h, placeChildren, setChildren } from "../lib/dom.js";
 import { meterFraction, needsAttention, type SourceLevel } from "../lib/mic-report.js";
@@ -71,7 +72,8 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
   el.dataset.testid = "people-panel";
 
   function leave(): void {
-    if (confirm(t("left.leaveConfirm"))) void room.leaveSession();
+    const warning = leaveWarningText(room.leaveWarning);
+    if (confirm((warning ? `${warning}\n\n` : "") + t("left.leaveConfirm"))) void room.leaveSession();
   }
 
   /** From the viewer's own conversation connection: "in" with a live microphone, "muted", or null (not in the call, or the viewer is not in it to see). */
