@@ -10,6 +10,7 @@ import {
   expectRecording,
   joinCall,
   launchE2EBrowser,
+  openPanel,
   participantByName,
   pidOf,
   prepareRecorder,
@@ -46,6 +47,7 @@ test.afterEach(async () => {
 test("the lobby: a waiting guest can neither record nor call, the host admits one and denies another", async () => {
   const hostSeat = await rooms.createSession("Hanna");
   const { sessionId, page: host } = hostSeat;
+  await openPanel(host, "people");
   await host.getByTestId("toggle-lobby").check();
   await expect(host.getByTestId("toggle-lobby")).toBeChecked();
 
@@ -72,6 +74,7 @@ test("the lobby: a waiting guest can neither record nor call, the host admits on
   await expect(host.getByTestId(`roster-${bartekId}`)).toBeVisible();
   await prepareRecorder(host);
   await prepareRecorder(bartek);
+  await openPanel(host, "people");
   await joinCall(host);
   await expect(bartek.getByTestId("call-leave")).toBeVisible();
   await expectCallTiles([host, bartek], 2);
@@ -98,6 +101,7 @@ test("the lock: nobody new gets in, even with the invite link; a guest who is in
   const { page: bartek } = await rooms.joinAsGuest(hostSeat.invite, "Bartek");
   await expect(bartek.getByTestId("call-join")).toBeVisible();
 
+  await openPanel(host, "people");
   await host.getByTestId("toggle-lock").check();
   await expect(host.getByTestId("toggle-lock")).toBeChecked();
 
@@ -127,6 +131,7 @@ test("four seats: a fifth person is refused, and comes in when the host removes 
   const bartek = await rooms.joinAsGuest(hostSeat.invite, "Bartek");
   const celina = await rooms.joinAsGuest(hostSeat.invite, "Celina");
   const dawid = await rooms.joinAsGuest(hostSeat.invite, "Dawid");
+  await openPanel(host, "people");
   await expect(host.getByTestId("seats")).toContainText("4 of 4 seats");
   for (const guest of [bartek, celina, dawid]) await expect(guest.page.getByTestId("call-join")).toBeVisible();
 
@@ -171,6 +176,7 @@ test("removal: the call ends, what was recorded is kept and uploaded, and the re
   const cachedLiveKitToken = String(cachedCall.body.token);
 
   // ---- the host removes him in the middle of the take ----
+  await openPanel(host, "people");
   await host.getByTestId(`roster-remove-${bartekId}`).click();
   await expect(bartek.getByTestId("membership-title")).toHaveText("You were removed from this session", { timeout: 30_000 });
   await expect(bartek.getByTestId("membership-body")).toContainText("What you recorded so far is kept");

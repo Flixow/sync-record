@@ -447,11 +447,17 @@ keys with `openai-compatible`.
 ## Conversation (optional)
 
 Off by default. When `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` are set, the session page opens with the
-**Conversation** card at the top: one **Join the conversation** button (it needs no recording setup), mute and unmute,
-camera on and off, **Share screen** (shared with everyone, recorded only during takes; the button is hidden when the browser
-has no screen capture, as on phones), leave and a grid of everyone who is in the conversation (remote screen shares get a
-full-width tile). A guest the host lets in from the lobby joins the conversation automatically. Recording is a second step,
-**Prepare your recording**. Participants join through the same invite link as for recording; there is no second link and no account.
+**stage**: the conversation fills the window, with a toolbar at the bottom. Joining needs one click and no recording setup.
+The toolbar has icon buttons for the microphone and the camera (each with a menu to pick the device; Ctrl/Cmd+D and Ctrl/Cmd+E
+toggle them), screen sharing (shared with everyone, recorded only during takes; the button is hidden when the browser has no
+screen capture, as on phones), the layout menu, a "more" menu (with **End session** for the host), leave, and buttons that open
+a drawer on the right: **People** (the invite link, the roster, the lobby and lock for the host), **Recording** (the take, the
+track list, the local copies) and **Setup** (the recording setup). The layout is the viewer's own choice and is remembered in the
+browser: **Automatic** (equal tiles, and a screen share becomes the big picture with the people in a strip, as in Meet), **Tiles**
+(equal tiles always), **Speaker** (the person who speaks, with a delay so a cough does not switch it) and **Sidebar**. Each tile
+has a pin button; a pinned tile is always the big one. The layout only arranges what is shown: it does not touch the recorders.
+A guest the host lets in from the lobby joins the conversation automatically. Recording is a second step, the **Setup** panel.
+Participants join through the same invite link as for recording; there is no second link and no account.
 The interface is available in English and Polish.
 When the three variables are not all set, the room page says so on every device ("The conversation is off on this server"; the
 host's version names the variables), the invite text no longer promises a conversation, and the collector prints a startup

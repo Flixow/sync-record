@@ -6,6 +6,7 @@ import {
   expectCallTiles,
   expectRecording,
   joinCall,
+  openPanel,
   launchE2EBrowser,
   maxVolumeDb,
   participantByName,
@@ -69,10 +70,11 @@ test("the host mutes a guest, then everybody: the real server mutes, the guest s
 
   // ---- mute one guest: the server, the guest's screen, the host's tile and what the host hears all agree ----
   const firstMuteFrom = Date.now();
+  await openPanel(host, "people");
   await host.getByTestId(`roster-mute-${bartekId}`).click();
   await expect.poll(() => microphoneOnServer(sessionId, bartekId)).toBe("muted");
   await expect(bartek.getByTestId("call-muted-by-host")).toBeVisible();
-  await expect(bartek.getByTestId("call-mute")).toContainText("Unmute");
+  await expect(bartek.getByTestId("call-mute")).toHaveAttribute("aria-label", "Unmute");
   await expect(host.getByTestId(`call-muted-${bartekId}`)).toBeVisible();
   expect(await remoteAudioPeakDb(host, 3000), "the host hears nothing of a muted guest").toBeLessThan(-60);
   await bartek.waitForTimeout(5000);
@@ -81,7 +83,7 @@ test("the host mutes a guest, then everybody: the real server mutes, the guest s
   // ---- the guest unmutes himself: nothing forces him to stay silent ----
   await bartek.getByTestId("call-mute").click();
   await expect(bartek.getByTestId("call-muted-by-host")).toBeHidden();
-  await expect(bartek.getByTestId("call-mute")).toContainText("Mute");
+  await expect(bartek.getByTestId("call-mute")).toHaveAttribute("aria-label", "Mute");
   await expect.poll(() => microphoneOnServer(sessionId, bartekId)).toBe("live");
   await expect(host.getByTestId(`call-muted-${bartekId}`)).toHaveCount(0);
   await expectHearing(host, "the host hears Bartek again");

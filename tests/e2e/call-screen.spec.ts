@@ -9,6 +9,7 @@ import {
   expectRecordedTracks,
   expectRecording,
   joinCall,
+  openPanel,
   launchE2EBrowser,
   participantByName,
   pidOf,
@@ -66,6 +67,7 @@ test("a screen shared before the take is recorded from the same capture, outlive
   // ---- the take starts while he shares: his screen is recorded from that same share, without asking again ----
   await startTake(host);
   await expectRecording([host, bartek]);
+  await openPanel(bartek, "recording");
   await expect(bartek.getByTestId("track-screen")).toBeVisible({ timeout: 30_000 }); // a screen recording runs next to audio and camera
   await expect(bartek.getByTestId("stop-sharing")).toBeEnabled();
   expect(await displayCaptureCount(bartek), "the take did not open a second picker").toBe(1);
@@ -76,7 +78,7 @@ test("a screen shared before the take is recorded from the same capture, outlive
   await stopTake(host);
   await expectBackInConversation([host, bartek], 2);
   await expect(bartek.getByTestId("stop-sharing")).toBeEnabled();
-  await expect(bartek.getByTestId("share-screen")).toBeDisabled();
+  await expect(bartek.getByTestId("share-screen")).toHaveCount(0);
   await expect(host.getByTestId(bartekScreen)).toBeVisible();
   await expect(host.getByTestId(bartekScreen)).toHaveAttribute("data-video", "true");
   await bartek.waitForTimeout(2000);
