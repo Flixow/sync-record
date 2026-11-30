@@ -424,10 +424,10 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
    * them, the page itself not scrolling. The other steps are ordinary pages. Narrow or low windows keep the plain flow.
    */
   function syncEditor(): void {
-    const editing = shownStep === "episode" && timelineReady;
-    tlDock.hidden = !editing;
-    workspace.classList.toggle("ws-nle", editing);
-    el.classList.toggle("shell-nle", editing);
+    tlDock.hidden = !(shownStep === "episode" && timelineReady);
+    // one shell for every step: the CSS keeps the header and the step bar where they are and only changes the columns below them
+    el.classList.add("shell-editor");
+    el.dataset.step = shownStep;
   }
 
   /** The live transcript asks for what exists at most this often (the file is rewritten every two seconds). */
