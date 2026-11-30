@@ -1,12 +1,13 @@
-import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
-import { type Browser, type CDPSession, type Page, chromium, expect, test } from "@playwright/test";
+import { type Browser, type CDPSession, type Page, expect, test } from "@playwright/test";
+import { intervals, type Intervals } from "../support/media-stats.js";
 import {
-  FAKE_MEDIA_ARGS,
   RoomHarness,
   endSession,
   expectCallTiles,
   joinCall,
+  launchE2EBrowser,
+  logGraphicsRenderer,
   participantByName,
   prepareRecorder,
   readManifest,
@@ -32,7 +33,7 @@ let browser: Browser;
 let rooms: RoomHarness;
 
 test.beforeAll(async () => {
-  browser = await chromium.launch({ channel: process.env.E2E_BROWSER_CHANNEL || undefined, args: FAKE_MEDIA_ARGS });
+  browser = await launchE2EBrowser();
 });
 test.afterAll(async () => {
   await browser?.close();
@@ -44,30 +45,6 @@ test.beforeEach(() => {
 test.afterEach(async () => {
   await rooms.finish();
 });
-
-interface Intervals {
-  frames: number;
-  fps: number;
-  medianMs: number;
-  p95Ms: number;
-  maxMs: number;
-  /** Frames the camera should have delivered at the median rate and did not (gaps longer than 1.5 x the median count their missing frames). */
-  missing: number;
-  durationSec: number;
-}
-
-/** Frame timestamps of the video stream of a file, from ffprobe, as intervals. */
-function intervals(file: string): Intervals {
-  const out = execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=pts_time", "-of", "csv=p=0", file], { maxBuffer: 64 * 1024 * 1024 }).toString();
-  const times = out.split("\n").filter(Boolean).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
-  const gaps = times.slice(1).map((time, index) => (time - times[index]!) * 1000);
-  const sorted = [...gaps].sort((a, b) => a - b);
-  const at = (share: number): number => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))] ?? 0;
-  const median = at(0.5);
-  const missing = gaps.reduce((sum, gap) => sum + (gap > median * 1.5 ? Math.round(gap / median) - 1 : 0), 0);
-  const durationSec = times.length > 1 ? times[times.length - 1]! - times[0]! : 0;
-  return { frames: times.length, fps: durationSec > 0 ? (times.length - 1) / durationSec : 0, medianMs: median, p95Ms: at(0.95), maxMs: sorted[sorted.length - 1] ?? 0, missing, durationSec };
-}
 
 interface CpuReading {
   taskSec: number;
@@ -111,6 +88,7 @@ for (const people of [2, 4]) {
       const cdps = await Promise.all(pages.map((page) => page.context().newCDPSession(page)));
       for (const cdp of cdps) await cdp.send("Performance.enable");
       const browserCdp: CDPSession = await browser.newBrowserCDPSession();
+      await logGraphicsRenderer(browser);
 
       await startTake(host);
       await host.waitForTimeout(WARMUP_S * 1000);
@@ -118,6 +96,8 @@ for (const people of [2, 4]) {
       const processesBefore = await processCpu(browserCdp);
       const started = Date.now();
       const samples: { segMs: number[]; drawMs: number[]; emitMs: number[]; busy: number[]; gapDropped: number[]; levels: string[] } = { segMs: [], drawMs: [], emitMs: [], busy: [], gapDropped: [], levels: [] };
+      /** The level of each person at each sample, "t+<seconds> p<person>:<level>": when a fallback step happened. */
+      const levelTimeline: string[] = [];
       for (let elapsed = 0; elapsed < WINDOW_S; elapsed += 3) {
         await host.waitForTimeout(3000);
         if (!studio) continue;
@@ -127,7 +107,9 @@ for (const people of [2, 4]) {
           samples.emitMs.push(await stat(page, "emit-ms"));
           samples.busy.push(await stat(page, "busy"));
           samples.gapDropped.push(await stat(page, "gap-dropped"));
-          samples.levels.push((await page.getByTestId("studio-state").getAttribute("data-level")) ?? "");
+          const level = (await page.getByTestId("studio-state").getAttribute("data-level")) ?? "";
+          samples.levels.push(level);
+          levelTimeline.push(`t+${Math.round((Date.now() - started) / 1000)}s p${pages.indexOf(page)}:${level}`);
         }
       }
       const after = await Promise.all(cdps.map(pageCpu));
@@ -157,6 +139,8 @@ for (const people of [2, 4]) {
         workerBusyAvg: mean(samples.busy),
         gapDroppedLast: samples.gapDropped.slice(-people),
         levels: [...new Set(samples.levels)],
+        levelTimeline,
+        takeSecApprox: Math.round(WARMUP_S + wallSec),
         recordings: people_,
       };
       console.log("MEASURE " + JSON.stringify(record));
