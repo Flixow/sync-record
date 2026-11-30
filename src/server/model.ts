@@ -1,4 +1,4 @@
-import type { ClockSample, EndReason, MarkerRecord, ParticipantStatus, SessionSettings, TrackKind } from "../shared/protocol.js";
+import type { CaptureEvent, ClockSample, EndReason, MarkerRecord, ParticipantStatus, SessionSettings, StartReason, TrackKind } from "../shared/protocol.js";
 
 export interface ParticipantRecord {
   id: string;
@@ -13,6 +13,8 @@ export interface ParticipantRecord {
   leftAtMs: number | null;
   userAgent: string | null;
   consent: { version: string; atMs: number } | null;
+  /** Microphone losses and re-acquire attempts the client reported (see `CaptureEvent`); absent until the first one. */
+  captureEvents?: CaptureEvent[];
 }
 
 export interface TakeRecord {
@@ -34,6 +36,8 @@ export interface TrackRecord {
   offsetMs: number;
   rttMs: number;
   clockSamples: ClockSample[];
+  /** What made the recorder start; absent for a client that did not say. */
+  startedBy?: StartReason;
   declaredAtMs: number;
   finalized: null | {
     totalBytes: number;

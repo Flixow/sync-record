@@ -48,6 +48,39 @@ export function noiseFloorDb(levels: ArrayLike<number>, percentile: number): num
   return sorted[index] ?? LEVEL_FLOOR_DB;
 }
 
+/** A run of at least this many frames (10 s) at the floor inside a track is the track not recording (a gap between two segments), not a pause. */
+export const MIN_PADDING_RUN_FRAMES = 500;
+
+/**
+ * The frames of a level track that were recorded: the padding is left out. Padding is a run of frames at the floor at the start or the end
+ * of the track (the track began late or ended early; the conform pads it to the timeline) or inside it for `MIN_PADDING_RUN_FRAMES` or more
+ * (the microphone was lost and recorded again). Shorter runs at the floor inside the track are digital silence of a gated microphone and stay.
+ */
+export function signalFrames(levels: ArrayLike<number>): Float64Array {
+  const kept: number[] = [];
+  let run = 0;
+  let first = -1;
+  let last = -1;
+  for (let frame = 0; frame < levels.length; frame++) {
+    if ((levels[frame] as number) > LEVEL_FLOOR_DB) {
+      first = first < 0 ? frame : first;
+      last = frame;
+    }
+  }
+  if (first < 0) return new Float64Array(0);
+  for (let frame = first; frame <= last; frame++) {
+    const level = levels[frame] as number;
+    if (level > LEVEL_FLOOR_DB) {
+      if (run > 0 && run < MIN_PADDING_RUN_FRAMES) for (let back = frame - run; back < frame; back++) kept.push(levels[back] as number);
+      run = 0;
+      kept.push(level);
+    } else {
+      run += 1;
+    }
+  }
+  return Float64Array.from(kept);
+}
+
 /** Per-frame speech flags of one track; `others` are the level tracks of the other participants. */
 export function speechFrames(levels: Int8Array, options: VadOptions = DEFAULT_VAD, others: Int8Array[] = []): Uint8Array {
   const threshold = Math.max(noiseFloorDb(levels, options.floorPercentile) + options.marginDb, options.minLevelDb);

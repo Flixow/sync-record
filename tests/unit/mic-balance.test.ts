@@ -54,3 +54,54 @@ describe("mic balance", () => {
     expect(kept.map((segment) => Math.round(segment.startMs / 1000))).toContain(25);
   });
 });
+
+describe("the reference level counts frames that carry signal, not the padding around a late or short track", () => {
+  /** A level track of `seconds` of ordinary recording: noise at `floor`, a fifth of it speech whose level rises and falls up to `top`. */
+  function recording(seconds: number, top: number, floor = -70): Int8Array {
+    const levels = new Int8Array(seconds * 50).fill(floor);
+    for (let frame = 0; frame < levels.length; frame++) if (frame % 250 < 50) levels[frame] = top - (frame % 10);
+    return levels;
+  }
+  const pad = (levels: Int8Array, before: number, after: number): Int8Array => {
+    const out = new Int8Array(before * 50 + levels.length + after * 50).fill(-100);
+    out.set(levels, before * 50);
+    return out;
+  };
+  const daniel = recording(60, -20);
+
+  it("gives the same reference and the same boost to a track with and without padding", () => {
+    const michal = recording(20, -36); // 16 dB under Daniel
+    const padded = pad(michal, 25, 15); // joined 25 s into the take, left 15 s before its end: 2/3 of the frames are padding
+    expect(referenceDb(padded)).toBe(referenceDb(michal));
+    expect(boostsDb([daniel, padded])).toEqual(boostsDb([daniel, michal]));
+    expect(boostsDb([daniel, padded])[1]).toBe(16);
+  });
+
+  it("is the loud end of the track when no frame is padding", () => {
+    expect(referenceDb(daniel)).toBe(-20);
+  });
+
+  it("has no reference for a track that is all padding, and never lifts it", () => {
+    const nothing = new Int8Array(3000).fill(-100);
+    expect(referenceDb(nothing)).toBeNull();
+    expect(boostsDb([daniel, nothing])).toEqual([0, 0]);
+  });
+
+  it("has no reference for a track with only a second or so of signal, and counts it from two seconds on", () => {
+    const burst = (seconds: number): Int8Array => pad(recording(seconds, -60, -85), 40, 40);
+    expect(referenceDb(burst(1))).toBeNull();
+    expect(boostsDb([daniel, burst(1)])).toEqual([0, 0]);
+    expect(referenceDb(burst(2))).not.toBeNull();
+  });
+
+  it("leaves out the gap between two segments of a microphone, but keeps the short digital silence of a gated one", () => {
+    const first = recording(20, -36);
+    const second = recording(20, -36);
+    const joined = new Int8Array(first.length + 20 * 50 + second.length).fill(-100); // a 20 s gap: the microphone was lost and recorded again
+    joined.set(first, 0);
+    joined.set(second, first.length + 20 * 50);
+    expect(referenceDb(joined)).toBe(referenceDb(first));
+    // a noise-gated microphone: exact zeros between 1 s phrases. They are part of the track, so the phrases still stand out from them.
+    expect(referenceDb(recording(20, -36, -100))).toBe(-36);
+  });
+});

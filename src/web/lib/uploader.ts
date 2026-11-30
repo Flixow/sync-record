@@ -169,6 +169,7 @@ export class Uploader {
             offsetMs: meta.offsetMs,
             rttMs: meta.rttMs,
             clockSamples: meta.declareSamples,
+            ...(meta.startedBy ? { startedBy: meta.startedBy } : {}),
           });
           meta.declared = true;
           await recording.saveMeta();

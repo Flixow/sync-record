@@ -164,6 +164,11 @@ all samples taken during the recording, the sync markers, why the track ended (`
 `crash`, `forced`) and the duration measured after remux. Server time is `clientTimeMs + offsetMs`; the client clock is
 `performance.timeOrigin + performance.now()`.
 
+When a microphone track ends or stays muted during a take, the client opens it again and records the rest as the next
+numbered segment (see [ADR 0002](docs/adr/0002-microphone-recovery.md)). The gap between the segments keeps its length.
+Each track also has `startedBy` (`take`, `manual`, `recovery`, `share`), and each participant a `capture` list: when the
+microphone was lost, each attempt to open it again and its result (no audio, no personal data).
+
 Drift between microphones and variable frame rate are **not** corrected in the collector. The manifest carries what
 the post-production step needs to do that.
 

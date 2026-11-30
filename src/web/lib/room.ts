@@ -1,5 +1,7 @@
 import {
   CONSENT_VERSION,
+  type CaptureEvent,
+  type CaptureTrigger,
   type ClockSample,
   type EndReason,
   type Manifest,
@@ -10,6 +12,7 @@ import {
   type ServerEvent,
   type SessionSettings,
   type SessionView,
+  type StartReason,
   type TakeView,
   type TrackKind,
 } from "../../shared/protocol.js";
@@ -21,6 +24,8 @@ import { ClockSync, clientNowMs } from "./clock.js";
 import { measureBleed, type DeviceLists } from "./devices.js";
 import { followGuess, guessHeadphones, type BleedVerdict, type HeadphoneGuess } from "./headphones.js";
 import { LevelMonitor } from "./level-monitor.js";
+import { MAX_ATTEMPTS, reacquireMic, RetryBudget, type AttemptReport, type MicLoss } from "./mic-recovery.js";
+import { MicWatch, type MicAlert } from "./mic-watch.js";
 import type { LevelState } from "./level-policy.js";
 import type { LocalRecording } from "./opfs.js";
 import type { DeviceSource, PrejoinChoice } from "./prejoin.js";
@@ -193,6 +198,19 @@ export class Room implements DeviceSource {
   private processedLatch = false;
   private lastUploadMode: UploadMode = "full";
 
+  // microphone recovery (S-0866): a recorded microphone that ends during a take is opened again and recorded as a new segment
+  /** The microphone is not being recorded during a take and the client is bringing it back (`retrying`) or has given up (`failed`); null otherwise. */
+  micLoss: MicLoss | null = null;
+  private readonly micBudget = new RetryBudget();
+  private recovering: Promise<void> | null = null;
+  private readonly micWatch = new MicWatch();
+  private micWatchTimer: number | null = null;
+  private captureLog: CaptureEvent[] = [];
+  private captureSent = 0;
+  private captureFlushing = false;
+  private captureSeq = 0;
+  private micIdsAtGiveUp = "";
+
   /**
    * `entry` is what the person chose on the pre-join screen: the room starts from the same devices and headphones answer, and
    * joins the conversation by itself as soon as it has a seat (right away, or when the host lets them in).
@@ -270,6 +288,7 @@ export class Room implements DeviceSource {
     this.syncUploadMode();
     this.syncTakeStart();
     this.syncAutoTake();
+    this.syncMicWatchTimer();
     void this.call?.sync(); // the recording path may have a new track (device change, take started, screen share on or off)
   }
 
@@ -362,11 +381,12 @@ export class Room implements DeviceSource {
     else if (this.phase === "finished") state = "stopped";
     else if (this.missingToStart.length === 0) state = "ready";
     const kinds = state === "recording" ? this.recordingKinds : [];
-    const key = `${state}:${kinds.join(",")}`;
+    const micState = this.micLoss?.state;
+    const key = `${state}:${kinds.join(",")}:${micState ?? ""}`;
     if (key === this.lastPresence) return;
     this.lastPresence = key;
     void this.api
-      .status({ state, kinds, ...(state === "recording" ? { consentVersion: CONSENT_VERSION } : {}) })
+      .status({ state, kinds, ...(micState ? { micState } : {}), ...(state === "recording" ? { consentVersion: CONSENT_VERSION } : {}) })
       .catch(() => {
         this.lastPresence = ""; // retried on the next change
       });
@@ -494,7 +514,7 @@ export class Room implements DeviceSource {
   private async initDevices(): Promise<void> {
     if (this.devicesStarted) return;
     this.devicesStarted = true;
-    this.offDeviceChange = this.env.onDeviceChange(() => void this.refreshDevices());
+    this.offDeviceChange = this.env.onDeviceChange(() => void this.refreshDevices().then(() => this.retryOnDeviceChange()));
     await this.refreshDevices();
     // Somebody who just allowed the devices on the pre-join screen is not asked to do it again: the browser either remembers the answer
     // (and says nothing) or asks once more. Anybody else gets the devices only when the browser already allows them.
@@ -758,6 +778,7 @@ export class Room implements DeviceSource {
       ended: this.ended,
       ready: this.missingToStart.length === 0,
       recording: this.starting || this.recordingKinds.length > 0,
+      runOpen: this.phase === "recording",
       runTake: this.runTake,
     };
   }
@@ -777,6 +798,7 @@ export class Room implements DeviceSource {
   private applyTake(take: TakeView, force = false): void {
     const changed = !sameTake(this.session.take, take);
     this.session.take = take;
+    if (take.state !== "recording") this.clearMicLoss();
     this.syncUploadMode();
     if (!changed && !force) return;
     if (this.isHost && this.session.loaded) void this.pollUploads();
@@ -790,7 +812,7 @@ export class Room implements DeviceSource {
     const decision = this.takes.decide(this.session.take, this.takeFacts());
     if (decision.adopt) this.runTake = this.session.take.number;
     if (decision.stop) await this.stopRecorders("takeStopped");
-    if (decision.start) await this.runStart();
+    if (decision.start) await this.runStart("take");
   }
 
   /**
@@ -1011,12 +1033,18 @@ export class Room implements DeviceSource {
   start(): Promise<void> {
     // Nothing is recorded outside a take: without one, "start" is not an action this participant has.
     if (this.session.take.state !== "recording") return Promise.resolve();
-    return this.enqueue(() => this.runStart());
+    // A run that is open (the camera records, the microphone was lost) only needs its microphone back: a second camera recorder would double the picture.
+    return this.enqueue(async () => {
+      if (this.phase === "recording") await this.recoverMic("manual", this.micId);
+      else await this.runStart("manual");
+    });
   }
 
-  private async runStart(): Promise<void> {
-    if (this.mode !== "recorded" || !this.isActive || this.ended || this.disposed) return;
-    if (this.starting || this.recordingKinds.includes("audio") || this.missingToStart.length > 0) return;
+  /** True when audio is recorded, or was started now. False: nothing started (the reason is a notice, or the participant is not ready). */
+  private async runStart(startedBy: StartReason): Promise<boolean> {
+    if (this.mode !== "recorded" || !this.isActive || this.ended || this.disposed) return false;
+    if (this.recordingKinds.includes("audio")) return true;
+    if (this.starting || this.missingToStart.length > 0) return false;
     this.starting = true;
     const take = this.session.take;
     this.runTake = take.state === "recording" ? take.number : null;
@@ -1049,7 +1077,7 @@ export class Room implements DeviceSource {
         this.notice("warn", t("err.clockUnavailable"));
       }
       const samples = this.clock.samples.slice(-5);
-      const make = (kind: TrackKind, stream: MediaStream): Promise<RecorderLike> => this.startRecorder(kind, stream, best, samples);
+      const make = (kind: TrackKind, stream: MediaStream): Promise<RecorderLike> => this.startRecorder(kind, stream, best, samples, startedBy);
 
       const wanted: [TrackKind, MediaStream][] = [["audio", mic]];
       if (camera) wanted.push(["camera", camera]);
@@ -1067,7 +1095,8 @@ export class Room implements DeviceSource {
         await Promise.all(started.map((recorder) => recorder.stop("error")));
         wanted.forEach(([, stream]) => stream.getTracks().forEach((track) => track.stop()));
         this.runTake = null;
-        return;
+        this.audioStartFailed(startedBy);
+        return false;
       }
 
       this.recorders = [...this.recorders, ...started];
@@ -1091,9 +1120,12 @@ export class Room implements DeviceSource {
       void this.acquireWakeLock();
       await this.markNow("start-beep");
       this.notify();
+      return true;
     } catch (error) {
       this.runTake = null;
       this.notice("error", t("err.start", { message: error instanceof Error ? error.message : String(error) }));
+      this.audioStartFailed(startedBy);
+      return false;
     } finally {
       this.starting = false;
       this.notify();
@@ -1110,7 +1142,7 @@ export class Room implements DeviceSource {
     return stream;
   }
 
-  private startRecorder(kind: TrackKind, stream: MediaStream, clock: { offsetMs: number; rttMs: number }, clockSamples: ClockSample[]): Promise<RecorderLike> {
+  private startRecorder(kind: TrackKind, stream: MediaStream, clock: { offsetMs: number; rttMs: number }, clockSamples: ClockSample[], startedBy: StartReason): Promise<RecorderLike> {
     return this.env.startRecorder({
       kind,
       stream,
@@ -1119,6 +1151,7 @@ export class Room implements DeviceSource {
       clock: { offsetMs: clock.offsetMs, rttMs: clock.rttMs },
       clockSamples,
       settings: this.env.streamSettings(stream),
+      startedBy,
       onEnded: (recorder, reason) => this.onRecorderEnded(recorder, reason),
       onError: (_recorder, error, cause) =>
         this.notice("error", t(cause === "storage" ? "err.disk" : "err.recorder", { message: error instanceof Error ? error.message : String(error) })),
@@ -1180,7 +1213,7 @@ export class Room implements DeviceSource {
         return;
       }
       const best = this.clock.hasSamples() ? this.clock.best() : { offsetMs: 0, rttMs: UNKNOWN_RTT_MS };
-      const recorder = await this.startRecorder("screen", stream, best, this.clock.samples.slice(-5));
+      const recorder = await this.startRecorder("screen", stream, best, this.clock.samples.slice(-5), "share");
       this.recorders = [...this.recorders, recorder];
       this.adopt(recorder);
       // the take was stopped while the recorder started: keep what it has and close it with the rest
@@ -1193,11 +1226,198 @@ export class Room implements DeviceSource {
   }
 
   private onRecorderEnded(recorder: RecorderLike, reason: EndReason): void {
-    if (reason === "trackEnded") {
+    const micLost = recorder.kind === "audio" && (reason === "trackEnded" || reason === "trackMuted");
+    // The take goes on without this microphone: it is opened again and recorded as the next segment. The run stays open meanwhile.
+    const recover = micLost && this.micRecoverable();
+    if (reason === "trackEnded" && !recover) {
       this.notice("warn", recorder.kind === "screen" ? t("rec.screenEnded") : t("rec.trackEnded", { kind: t(`rec.track.${recorder.kind}`) }));
     }
-    if (!takeContinues(this.recorders) && this.phase === "recording" && this.endRun()) void this.reopenDevices();
+    if (recover) void this.recoverMic(reason === "trackMuted" ? "trackMuted" : "trackEnded");
+    else if (!takeContinues(this.recorders) && this.phase === "recording" && this.endRun()) void this.reopenDevices();
     this.notify();
+  }
+
+  // ---- microphone recovery -------------------------------------------------
+
+  /** A take runs and this participant is in it: a microphone that stops recording should be brought back. */
+  private micRecoverable(): boolean {
+    return this.mode === "recorded" && this.isActive && !this.ended && !this.disposed && this.session.take.state === "recording" && !this.recordingKinds.includes("audio");
+  }
+
+  private clearMicLoss(): void {
+    this.micLoss = null;
+    this.micBudget.reset();
+  }
+
+  /** Records a step of keeping the microphone recorded; it goes to the manifest (see `CaptureEvent`). */
+  private logCapture(event: Omit<CaptureEvent, "id" | "atClientMs" | "offsetMs" | "kind">): void {
+    this.captureSeq += 1;
+    this.captureLog.push({
+      id: `${this.creds.participantId}-${this.captureSeq}-${Math.round(clientNowMs())}`,
+      atClientMs: clientNowMs(),
+      offsetMs: this.clock.hasSamples() ? this.clock.best().offsetMs : 0,
+      ...event,
+    });
+    void this.flushCaptureLog();
+  }
+
+  /** Sends what the collector has not got yet. A failure keeps the events for the next flush (the next event, the end of the run). */
+  private async flushCaptureLog(): Promise<void> {
+    if (this.captureFlushing || this.captureSent >= this.captureLog.length) return;
+    this.captureFlushing = true;
+    try {
+      const batch = this.captureLog.slice(this.captureSent);
+      await this.api.captureEvents(batch);
+      this.captureSent += batch.length;
+    } catch {
+      // kept for the next flush
+    } finally {
+      this.captureFlushing = false;
+    }
+    if (this.captureSent < this.captureLog.length && !this.disposed) void this.flushCaptureLog();
+  }
+
+  /** Brings a lost microphone back. One run at a time: a loss that arrives while one is going on is part of it. `chosenId` is a microphone the participant picked. */
+  private recoverMic(trigger: CaptureTrigger, chosenId?: string): Promise<void> {
+    if (this.recovering) return chosenId === undefined ? this.recovering : this.recovering.then(() => this.recoverMic(trigger, chosenId));
+    const run = this.runRecovery(trigger, chosenId).finally(() => {
+      this.recovering = null;
+      this.notify();
+    });
+    this.recovering = run;
+    return run;
+  }
+
+  private async runRecovery(trigger: CaptureTrigger, chosenId?: string): Promise<void> {
+    const manual = chosenId !== undefined;
+    const startedBy: StartReason = manual ? "manual" : "recovery";
+    if (!manual) this.logCapture({ event: "lost", trigger });
+    const budget = manual ? 1 : this.micBudget.remaining(this.env.now());
+    const firstAttempt = this.micBudget.used + 1;
+    this.micLoss = { trigger, state: "retrying", attempt: Math.min(firstAttempt, MAX_ATTEMPTS) };
+    this.notify();
+    if (budget === 0) {
+      // a device that flaps: the attempts of this run are spent
+      this.logCapture({ event: "reacquire", trigger, attempt: this.micBudget.used, result: "gaveUp" });
+      this.giveUpMic(trigger);
+      return;
+    }
+    const report = (attempt: AttemptReport): void => {
+      if (!manual) this.micBudget.spend();
+      this.logCapture({ event: "reacquire", trigger: manual ? "manual" : trigger, attempt: attempt.attempt, device: attempt.device, result: attempt.result, ...(attempt.error ? { error: attempt.error } : {}) });
+      if (attempt.result === "failed" && this.micLoss) {
+        this.micLoss = { ...this.micLoss, attempt: Math.min(attempt.attempt + 1, MAX_ATTEMPTS) };
+        this.notify();
+      }
+    };
+    const result = await reacquireMic(
+      {
+        acquire: (deviceId) => this.acquireMic(deviceId, startedBy),
+        micIds: async () => (await this.env.listDevices()).mics.map((device) => device.deviceId),
+        sleep: (ms) => this.env.sleep(ms),
+        wanted: () => this.micRecoverable(),
+        report,
+      },
+      { preferredId: this.micId || undefined, ...(manual ? { chosenId } : {}), budget, firstAttempt },
+    );
+    if (result.outcome === "ok") {
+      this.micBudget.segmentStarted(this.env.now());
+      this.micLoss = null;
+      this.notify();
+    } else if (result.outcome === "gaveUp") {
+      this.giveUpMic(trigger);
+    } else {
+      this.micLoss = null;
+    }
+  }
+
+  /** The attempts are used up: the participant is told, and the setup microphone opens again so they can pick one. The take and the other recorders go on. */
+  private giveUpMic(trigger: CaptureTrigger): void {
+    this.micIdsAtGiveUp = this.micIdSignature();
+    this.micLoss = { trigger, state: "failed", attempt: Math.min(Math.max(this.micBudget.used, 1), MAX_ATTEMPTS) };
+    this.notify();
+    if (!this.micStream) void this.requestPermissions().then(() => this.notify());
+  }
+
+  /** Opens the microphone and records it as a new segment: into the open run (the camera is still recording), or as a fresh start of the take. Throws when it cannot. */
+  private async acquireMic(deviceId: string | undefined, startedBy: StartReason): Promise<void> {
+    const stream = await this.env.openMic(deviceId);
+    this.permission = "granted";
+    await this.enqueueResult(async () => {
+      if (!this.micRecoverable()) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      if (this.phase === "recording") {
+        await this.attachAudio(stream, startedBy);
+        return;
+      }
+      this.micStream = stream;
+      this.micId = stream.getAudioTracks()[0]?.getSettings().deviceId ?? this.micId;
+      if (!(await this.runStart(startedBy))) throw new Error("recording did not start");
+    });
+  }
+
+  private async attachAudio(stream: MediaStream, startedBy: StartReason): Promise<void> {
+    try {
+      if (!this.env.pickMime("audio")) throw new Error(t("err.codec", { kind: t("rec.track.audio") }));
+      const best = this.clock.hasSamples() ? this.clock.best() : { offsetMs: 0, rttMs: UNKNOWN_RTT_MS };
+      const recorder = await this.startRecorder("audio", stream, best, this.clock.samples.slice(-5), startedBy);
+      this.micId = stream.getAudioTracks()[0]?.getSettings().deviceId ?? this.micId;
+      this.recorders = [...this.recorders, recorder];
+      this.adopt(recorder);
+      if (this.micStream === stream) this.micStream = null;
+      // the take was stopped while the recorder started: keep what it has and close it with the rest
+      if (this.session.take.state !== "recording") await recorder.stop("takeStopped");
+    } catch (error) {
+      stream.getTracks().forEach((track) => track.stop());
+      throw error;
+    }
+  }
+
+  /** The participant picked a microphone after theirs was lost: it is recorded as the next segment of the take. */
+  async chooseMic(deviceId: string): Promise<void> {
+    this.micId = deviceId;
+    await this.recoverMic("manual", deviceId);
+  }
+
+  private micIdSignature(): string {
+    return this.devices.mics.map((mic) => mic.deviceId).sort().join(",");
+  }
+
+  /** A microphone that was plugged in or out is a reason to try again for somebody whose retries were used up. Opening a device can fire the same event: only a changed set of microphones counts. */
+  private retryOnDeviceChange(): void {
+    if (this.micLoss?.state !== "failed" || this.recovering || !this.micRecoverable() || this.micIdSignature() === this.micIdsAtGiveUp) return;
+    this.micBudget.reset();
+    void this.recoverMic("deviceChange");
+  }
+
+  /** The microphones that are not being recorded during the take, for the host (see `MicWatch`). */
+  get micAlerts(): MicAlert[] {
+    return this.micWatch.update(this.roster, this.session.take.state === "recording" && !this.ended, this.env.now());
+  }
+
+  /** The host's view re-reads the alerts while a take runs: the grace period ends without any event arriving. */
+  private syncMicWatchTimer(): void {
+    const needed = this.isHost && this.session.take.state === "recording" && !this.ended && !this.disposed;
+    if (needed && this.micWatchTimer === null) this.micWatchTimer = window.setInterval(() => this.notify(), 2_000);
+    else if (!needed && this.micWatchTimer !== null) {
+      window.clearInterval(this.micWatchTimer);
+      this.micWatchTimer = null;
+    }
+  }
+
+  private enqueueResult<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(work);
+    this.queue = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  /** An audio recorder could not start for the take: the other recorders were stopped. The start is retried a bounded number of times, and the host is told. */
+  private audioStartFailed(startedBy: StartReason): void {
+    // a failed attempt of a recovery is counted by the recovery itself
+    if (startedBy === "recovery" || this.recovering || !this.micRecoverable()) return;
+    void this.recoverMic("startFailed");
   }
 
   /** The local recording run is over (nothing records any more): timers and locks are released. False when no run was going. */
@@ -1230,6 +1450,8 @@ export class Room implements DeviceSource {
     if (active.length > 0 && reason !== "removed") await this.clock.finalSample();
     await Promise.all(active.map((recorder) => recorder.stop(reason)));
     const wasRecording = this.endRun();
+    this.clearMicLoss();
+    void this.flushCaptureLog();
     if (this.ended) {
       this.phase = "finished";
       this.releasePreview();
@@ -1526,6 +1748,7 @@ export class Room implements DeviceSource {
     this.offDeviceChange?.();
     void this.call?.leave();
     if (this.storageTimer !== null) window.clearInterval(this.storageTimer);
+    if (this.micWatchTimer !== null) window.clearInterval(this.micWatchTimer);
     if (this.resultsTimer !== null) window.clearTimeout(this.resultsTimer);
     if (this.uploadsTimer !== null) window.clearTimeout(this.uploadsTimer);
     window.removeEventListener("beforeunload", this.onBeforeUnload);

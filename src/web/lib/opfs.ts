@@ -5,7 +5,7 @@
 // next one, so a killed tab loses at most the chunk being written. Chunks are NOT
 // standalone media: only chunk 0 has the WebM header, so order is the index order.
 
-import type { ClockSample, EndReason, MarkerRecord, TrackKind } from "../../shared/protocol.js";
+import type { ClockSample, EndReason, MarkerRecord, StartReason, TrackKind } from "../../shared/protocol.js";
 
 export interface RecordingMeta {
   version: 1;
@@ -16,6 +16,8 @@ export interface RecordingMeta {
   kind: TrackKind;
   mime: string;
   settings: Record<string, number | string | boolean | null>;
+  /** What made the recorder start; absent in recordings made before it was kept. */
+  startedBy?: StartReason;
   startCallClientMs: number;
   startClientMs: number;
   offsetMs: number;

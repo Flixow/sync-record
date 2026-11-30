@@ -59,6 +59,8 @@ export interface RosterEntry {
   kinds: TrackKind[];
   /** `true` when the participant only takes part in the conversation: their device cannot record; such a participant never records and the host's UI shows `call only`. */
   callOnly?: boolean;
+  /** Set while this participant's microphone is not being recorded during a take and the client is bringing it back or has given up. */
+  micState?: MicState;
 }
 
 /** Host controlled switches of a session. */
@@ -167,6 +169,7 @@ export interface StatusRequest {
   state: PresenceState;
   kinds: TrackKind[];
   consentVersion?: string;
+  micState?: MicState;
   /** `true` when the participant only takes part in the conversation: their device cannot record; such a participant never records and the host's UI shows `call only`. */
   callOnly?: boolean;
 }
@@ -184,6 +187,8 @@ export interface DeclareTrackRequest {
   offsetMs: number;
   rttMs: number;
   clockSamples: ClockSample[];
+  /** What made this recorder start; absent from clients that predate it. */
+  startedBy?: StartReason;
 }
 
 export interface TrackStateResponse {
@@ -204,7 +209,52 @@ export interface OffsetGapResponse {
  * Why a track ended. `takeStopped`: the host stopped the take for everyone. `removed`: the host removed the participant
  * (what was recorded so far is still uploaded and kept).
  */
-export type EndReason = "stopped" | "takeStopped" | "removed" | "trackEnded" | "sessionEnded" | "crash" | "forced" | "error";
+export type EndReason = "stopped" | "takeStopped" | "removed" | "trackEnded" | "trackMuted" | "micChanged" | "sessionEnded" | "crash" | "forced" | "error";
+
+/**
+ * What made a recorder start: `take` (the participant was ready when the take began, or became ready during it), `manual` (the Start
+ * button), `recovery` (a microphone re-acquired after its track ended or was muted, or after a start that failed), `share` (a screen share
+ * began during a take).
+ */
+export const START_REASONS = ["take", "manual", "recovery", "share"] as const;
+export type StartReason = (typeof START_REASONS)[number];
+
+/** Why a microphone stopped being recorded, or why a recording of it was tried again. */
+export const CAPTURE_TRIGGERS = ["trackEnded", "trackMuted", "startFailed", "deviceChange", "manual"] as const;
+export type CaptureTrigger = (typeof CAPTURE_TRIGGERS)[number];
+
+/**
+ * One step of keeping a microphone recorded, reported by the participant's client (no audio, no device names, only what happened and when).
+ * `lost`: the recorded microphone stopped delivering (or never started). `reacquire`: one attempt to open the microphone again and record it as a
+ * new segment; `result` says how it went (`gaveUp`: the retries of this loss are used up, the participant has to pick a microphone).
+ */
+export interface CaptureEvent {
+  /** Unique per participant; a repeated report of the same event is ignored. */
+  id: string;
+  /** Client clock instant, in ms. */
+  atClientMs: number;
+  /** Best known clock offset (serverTimeMs - clientTimeMs) at that instant, in ms. */
+  offsetMs: number;
+  event: "lost" | "reacquire";
+  trigger: CaptureTrigger;
+  /** `reacquire` only: 1-based number of the attempt within this loss. */
+  attempt?: number;
+  /** `reacquire` only: the same device as before, the browser's default, or the one the participant picked. */
+  device?: "same" | "default" | "chosen";
+  result?: "ok" | "failed" | "gaveUp";
+  /** The name of the error of a failed attempt (e.g. `NotReadableError`), never a message. */
+  error?: string;
+}
+
+/** Most capture events kept per participant: a flapping device must not grow the session record without bound. */
+export const MAX_CAPTURE_EVENTS = 200;
+
+export interface CaptureEventsRequest {
+  events: CaptureEvent[];
+}
+
+/** A participant's microphone is being brought back (`retrying`) or could not be (`failed`: they have to act). Absent while it is recorded as it should be. */
+export type MicState = "retrying" | "failed";
 
 export interface FinalizeRequest {
   totalBytes: number;
@@ -283,11 +333,18 @@ export interface ManifestTrack {
   markers: (MarkerRecord & { atServerMsEstimated: number })[];
   endClientMs: number | null;
   endReason: EndReason | null;
+  /** What made the recorder start; absent for tracks declared by a client that did not say. */
+  startedBy?: StartReason;
   bytesReceived: number;
   chunkCount: number | null;
   durationSec: number | null;
   status: TrackOutputStatus;
   error: string | null;
+}
+
+/** A `CaptureEvent` as the manifest keeps it, with its instant on the server clock. */
+export interface ManifestCaptureEvent extends Omit<CaptureEvent, "offsetMs"> {
+  atServerMsEstimated: number;
 }
 
 export interface ManifestParticipant {
@@ -298,6 +355,11 @@ export interface ManifestParticipant {
   consent: { version: string; atServerMs: number } | null;
   userAgent: string | null;
   tracks: ManifestTrack[];
+  /**
+   * Microphone losses and re-acquire attempts, in order: with the tracks (start, end, end reason, `startedBy`) and `joinedAtServerMs`
+   * they explain a short track without any audio. Absent when nothing happened. Additive: schemaVersion stays 1.
+   */
+  capture?: ManifestCaptureEvent[];
   /** Why the participant is not in the session any more; absent while they are. Additive: schemaVersion stays 1. */
   status?: "left" | "removed";
 }

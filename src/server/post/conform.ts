@@ -304,13 +304,19 @@ export function conformHandler(deps: ConformDeps) {
 
 const MIX_SIGNATURE_FILE = path.join("proxies", "mix.sources");
 
-/** What the mixed audio proxy is made from: the conformed tracks and the boost of each. A mix made from anything else is stale. */
+/**
+ * First line of the signature: the version of the rule that picks the boosts (`shared/mic-balance`). A mix made under another rule is stale
+ * even when the files and the numbers happen to agree. Version 2: the reference level counts the frames that carry signal only.
+ */
+const MIX_BALANCE_VERSION = "balance 2";
+
+/** What the mixed audio proxy is made from: the conformed tracks and the boost of each, under the current balance rule. A mix made from anything else is stale. */
 function mixSignature(project: ProjectFile, boosts: Map<string, number>): string {
-  return project.sources
+  const lines = project.sources
     .filter((source) => source.audio !== null)
     .map((source) => `${source.audio?.file ?? ""} ${boosts.get(source.id) ?? 0}`)
-    .sort()
-    .join("\n");
+    .sort();
+  return [MIX_BALANCE_VERSION, ...lines].join("\n");
 }
 
 /**
@@ -323,12 +329,16 @@ export async function mixIsStale(project: ProjectFile, dir: string): Promise<boo
   if (!project.sources.some((source) => source.audio !== null)) return false;
   const { boosts } = await microphoneLevels(project, dir);
   const recorded = await readFile(path.join(dir, MIX_SIGNATURE_FILE), "utf8").catch(() => null);
-  if (recorded === mixSignature(project, boosts)) return false;
-  // nothing is lifted, and the mix is made from these very files or has no record at all (an older version recorded no boosts): it is what a new one would be
-  const files = (text: string): string => text.split("\n").map((line) => line.split(" ")[0]).sort().join("\n");
+  const current = mixSignature(project, boosts);
+  if (recorded === current) return false;
+  // A mix from before the balance rule had a version: it is what a new one would be only when nothing is lifted now and nothing was lifted
+  // then (no record, or an older version that recorded the files without boosts, or with a boost of 0 each).
+  if (recorded !== null && recorded.startsWith(MIX_BALANCE_VERSION)) return true;
+  const lines = (text: string): string[][] => text.split("\n").filter((line) => line !== MIX_BALANCE_VERSION).map((line) => line.split(" "));
   const unlifted = [...boosts.values()].every((boost) => boost === 0);
-  const current = files(mixSignature(project, boosts));
-  return !(unlifted && (recorded === null || files(recorded) === current));
+  const wasUnlifted = recorded === null || lines(recorded).every(([, boost]) => boost === undefined || Number(boost) === 0);
+  const files = (rows: string[][]): string => rows.map(([file]) => file).sort().join("\n");
+  return !(unlifted && wasUnlifted && (recorded === null || files(lines(recorded)) === files(lines(current))));
 }
 
 /** One mixed audio file for the browser player. Returns the duration check, or null when no source has audio. */

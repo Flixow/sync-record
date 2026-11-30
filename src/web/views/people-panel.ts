@@ -173,6 +173,9 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
         row.tags.replaceChildren(
           ...[mine ? t("roster.you") : null, entry.host ? t("roster.host") : null, inCall === "muted" ? t("roster.muted") : inCall === "in" ? t("roster.inCall") : null].flatMap((label) => (label ? [h("span", { class: "tag" }, label)] : [])),
         );
+        const alert = room.micAlerts.find((item) => item.participantId === entry.participantId);
+        row.li.dataset.mic = alert?.reason ?? "ok";
+        if (alert) row.tags.append(h("span", { class: "tag tag-warn", "data-testid": `roster-mic-${entry.participantId}` }, t("mic.alert.tag")));
         row.text.textContent = t(`take.ready.${readiness}`);
         row.text.textContent += entry.kinds.length > 0 ? ` · ${entry.kinds.map((kind) => t(`rec.track.${kind}`)).join(", ")}` : "";
         row.actions.hidden = set.actions.length === 0;

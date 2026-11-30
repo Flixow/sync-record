@@ -2,7 +2,7 @@
 // fake; the room, the uploader, the call, the take controller and the policies are the real code.
 
 import { vi } from "vitest";
-import type { EndReason, Manifest, ParticipantStatus, RosterEntry, ServerEvent, SessionSettings, SessionView, TakeView, TrackKind } from "../../src/shared/protocol.js";
+import type { CaptureEvent, EndReason, Manifest, ParticipantStatus, RosterEntry, ServerEvent, SessionSettings, SessionView, TakeView, TrackKind } from "../../src/shared/protocol.js";
 import type { LocalRecording } from "../../src/web/lib/opfs.js";
 import type { PrejoinChoice } from "../../src/web/lib/prejoin.js";
 import type { RecorderInit } from "../../src/web/lib/recorder.js";
@@ -107,6 +107,11 @@ export class FakeRecording {
   }
 }
 
+/** Ends the tracks of a recorder's stream the way an unplugged device does. */
+export function endTracks(recorder: { init: RecorderInit }): void {
+  for (const track of recorder.init.stream.getTracks()) if (track instanceof FakeTrack) track.end();
+}
+
 export class FakeRecorder implements RecorderLike {
   readonly recording: LocalRecording;
   active = true;
@@ -141,6 +146,8 @@ export class FakeRecorder implements RecorderLike {
       size,
     );
     this.recording = fake as unknown as LocalRecording;
+    // like the real recorder: a track that ends (device unplugged, permission revoked) ends the recording
+    for (const track of init.stream.getTracks()) track.addEventListener("ended", () => void this.stop("trackEnded"));
   }
   get kind(): TrackKind {
     return this.init.kind;
@@ -197,6 +204,10 @@ export class FakeCollector {
   muteAnswer: { muted: string[]; skipped?: "not_in_call" | "mic_off" } = { muted: [] };
   /** What `POST /join` (the invite link) answers; `null` refuses the invite as expired. */
   joinAnswer: { participantId: string; participantToken: string; status: ParticipantStatus } | null = { participantId: "p9-again", participantToken: "joined-token", status: "waiting" };
+  /** The microphone capture events the participant reported, in order. */
+  captureEvents: CaptureEvent[] = [];
+  /** The `micState` of the last status report. */
+  lastMicState: string | null = null;
   /** The invite token of the last `POST /join`. */
   joinedWith: string | null = null;
 
@@ -259,8 +270,14 @@ export class FakeCollector {
       const now = Date.now();
       return json({ serverRecvMs: now, serverSendMs: now });
     }
+    if (method === "POST" && path === "/capture-events") {
+      if (removedOrWaiting) return json({ error: refusal }, 403);
+      this.captureEvents.push(...(body as { events: CaptureEvent[] }).events);
+      return new Response(null, { status: 204 });
+    }
     if (path === "/status" || path === "/call-token") {
       if (removedOrWaiting) return json({ error: refusal }, 403);
+      if (path === "/status") this.lastMicState = (body as { micState?: string } | null)?.micState ?? null;
       return path === "/status" ? new Response(null, { status: 204 }) : json({ url: "wss://rtc.test", token: "t", expiresAtMs: Date.now() + 1e5, room: `sr-${this.sid}`, identity: "p1-host", host: true });
     }
     const trackMatch = /^\/tracks(?:\/([^/?]+))?(\/data|\/finalize)?/.exec(path);
@@ -404,6 +421,14 @@ export interface Harness {
   clock: { nowMs: number };
   mics: FakeStream[];
   processedMics: FakeStream[];
+  /** What the next microphone opens do: an error rejects that open, `null` lets it through; once the list is empty every open succeeds. */
+  micScript: (Error | null)[];
+  /** Ids of the microphones that are plugged in; every open of a specific id that is not listed fails with `NotFoundError`. */
+  plugged: string[];
+  /** The pauses the room asked for between attempts (they do not wait). */
+  sleeps: number[];
+  /** The browser says the set of devices changed. */
+  deviceChange: () => void;
   setEnv: (patch: Partial<RoomEnv>) => void;
 }
 
@@ -468,21 +493,34 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   const opened = { mic: 0, processedMic: 0, camera: 0, screen: 0 };
   const clock = { nowMs: 1_000_000 };
   const cameras = options.cameras ?? 1;
+  const micScript: (Error | null)[] = [];
+  const plugged = ["mic1"];
+  const sleeps: number[] = [];
+  const deviceListeners = new Set<() => void>();
 
   const env: RoomEnv = {
     now: () => clock.nowMs,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
     recordingMissing: () => options.recordingMissing ?? [],
     callMissing: () => options.callMissing ?? [],
     openEvents: () => events,
     listDevices: async () => ({
-      mics: [{ deviceId: "mic1", kind: "audioinput", label: "Built-in mic" } as MediaDeviceInfo],
+      mics: plugged.map((deviceId) => ({ deviceId, kind: "audioinput", label: `Mic ${deviceId}` }) as MediaDeviceInfo),
       cameras: Array.from({ length: cameras }, (_, index) => ({ deviceId: `cam${index}`, kind: "videoinput", label: "Camera" }) as MediaDeviceInfo),
       outputs: [{ deviceId: "out1", kind: "audiooutput", label: "Built-in speakers" } as MediaDeviceInfo],
     }),
-    onDeviceChange: () => () => undefined,
-    openMic: async () => {
+    onDeviceChange: (listener) => {
+      deviceListeners.add(listener);
+      return () => deviceListeners.delete(listener);
+    },
+    openMic: async (deviceId) => {
       opened.mic += 1;
-      const stream = new FakeStream([new FakeTrack("audio", { deviceId: "mic1", echoCancellation: options.rawMicProcessed === true, noiseSuppression: false, autoGainControl: false })]);
+      const scripted = micScript.shift();
+      if (scripted) throw scripted;
+      if (deviceId !== undefined && !plugged.includes(deviceId)) throw Object.assign(new Error("no such device"), { name: "NotFoundError" });
+      const stream = new FakeStream([new FakeTrack("audio", { deviceId: deviceId ?? plugged[0] ?? "mic1", echoCancellation: options.rawMicProcessed === true, noiseSuppression: false, autoGainControl: false })]);
       mics.push(stream);
       return asStream(stream);
     },
@@ -535,6 +573,10 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     clock,
     mics,
     processedMics,
+    micScript,
+    plugged,
+    sleeps,
+    deviceChange: () => deviceListeners.forEach((listener) => listener()),
     setEnv: (patch) => Object.assign(env, patch),
   };
 }

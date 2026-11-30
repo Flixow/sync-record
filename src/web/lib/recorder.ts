@@ -1,4 +1,5 @@
-import type { EndReason, TrackKind } from "../../shared/protocol.js";
+import type { EndReason, StartReason, TrackKind } from "../../shared/protocol.js";
+import { MuteGrace } from "./mic-recovery.js";
 import { BITRATE_BPS } from "./storage-math.js";
 import { clientNowMs } from "./clock.js";
 import { LocalRecording, newId, type RecordingMeta } from "./opfs.js";
@@ -23,6 +24,8 @@ export interface RecorderInit {
   clock: { offsetMs: number; rttMs: number };
   clockSamples: RecordingMeta["declareSamples"];
   settings: RecordingMeta["settings"];
+  /** What made this recorder start; goes to the manifest. */
+  startedBy: StartReason;
   onEnded: (recorder: TrackRecorder, reason: EndReason) => void;
   onError: (recorder: TrackRecorder, error: unknown, cause: "storage" | "encoder") => void;
 }
@@ -36,6 +39,7 @@ export class TrackRecorder {
   readonly kind: TrackKind;
   private recorder: MediaRecorder | null = null;
   private stopping: Promise<void> | null = null;
+  private muteGrace: MuteGrace | null = null;
   recording!: LocalRecording;
 
   /** The captured stream this recorder writes. The call publishes clones of its tracks, never the tracks themselves. */
@@ -73,6 +77,7 @@ export class TrackRecorder {
       kind: this.kind,
       mime,
       settings: this.init.settings,
+      startedBy: this.init.startedBy,
       startCallClientMs: 0,
       startClientMs: 0,
       offsetMs: this.init.clock.offsetMs,
@@ -107,6 +112,7 @@ export class TrackRecorder {
     for (const track of this.init.stream.getTracks()) {
       track.addEventListener("ended", () => void this.stop("trackEnded"));
     }
+    if (this.kind === "audio") this.watchMute();
 
     // The metadata must exist on disk before the first chunk can arrive.
     this.recording = await LocalRecording.create(meta);
@@ -118,6 +124,17 @@ export class TrackRecorder {
       void this.stop("error");
     };
     await this.recording.saveMeta();
+  }
+
+  /** A microphone that the system keeps muted records silence for as long as it lasts: after the grace period the recording ends, and the room opens the microphone again. */
+  private watchMute(): void {
+    const grace = new MuteGrace({ set: (fn, ms) => window.setTimeout(fn, ms), clear: (handle) => window.clearTimeout(Number(handle)) }, () => void this.stop("trackMuted"));
+    this.muteGrace = grace;
+    for (const track of this.init.stream.getAudioTracks()) {
+      track.addEventListener("mute", () => grace.mute());
+      track.addEventListener("unmute", () => grace.unmute());
+      if (track.muted) grace.mute();
+    }
   }
 
   get active(): boolean {
@@ -132,6 +149,7 @@ export class TrackRecorder {
 
   private async finish(reason: EndReason): Promise<void> {
     const stopRequestedMs = clientNowMs();
+    this.muteGrace?.cancel();
     const recorder = this.recorder;
     if (recorder && recorder.state !== "inactive") {
       await new Promise<void>((resolve) => {

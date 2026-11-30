@@ -94,6 +94,7 @@ export function callStage(room: Room, prefs: CallPrefs): CallStage {
     const { member } = tile;
     const mine = member.local;
     const host = room.roster.find((entry) => entry.participantId === member.identity)?.host === true;
+    const micAlert = room.isHost && room.micAlerts.some((alert) => alert.participantId === member.identity);
     const name = tile.kind === "screen" ? t("call.tile.screen", { name: member.name }) : member.name;
     view.el.dataset.video = String(tile.video !== null);
     view.el.dataset.speaking = String(member.speaking);
@@ -109,6 +110,7 @@ export function callStage(room: Room, prefs: CallPrefs): CallStage {
       h("span", {}, name),
       mine && tile.kind === "camera" ? h("span", { class: "tag" }, t("call.tile.you")) : null,
       host && tile.kind === "camera" ? h("span", { class: "tag" }, t("call.tile.host")) : null,
+      micAlert && tile.kind === "camera" ? h("span", { class: "tag tag-warn", "data-testid": `call-micalert-${member.identity}` }, t("mic.alert.tag")) : null,
       !member.micOn && tile.kind === "camera" ? h("span", { class: "tag call-tag-muted", "data-testid": `call-muted-${member.identity}` }, t("call.tile.muted")) : null,
     );
     return view.el;

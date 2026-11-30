@@ -46,6 +46,14 @@ describe.runIf(hasFfmpeg())("the stale preview mix notice", () => {
     expect(await stale()).toBe(false);
   });
 
+  it("is raised for a mix made under the earlier balance rule that lifted a track, which the rule now leaves alone", async () => {
+    const project = await server.app.post.store.require(SID);
+    const signature = path.join(server.dir, "post", SID, "proxies", "mix.sources");
+    const files = project.sources.flatMap((source) => (source.audio ? [source.audio.file] : []));
+    await writeFile(signature, files.map((file, index) => `${file} ${index === 0 ? 0 : 15}`).join("\n")); // no version line: made before the reference level skipped the padding
+    expect(await stale()).toBe(true);
+  });
+
   it("is raised when the mix was made from other tracks", async () => {
     const signature = path.join(server.dir, "post", SID, "proxies", "mix.sources");
     await writeFile(signature, "conformed/p1-anna-audio-0001.flac 0");
