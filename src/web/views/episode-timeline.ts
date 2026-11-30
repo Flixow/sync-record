@@ -30,6 +30,7 @@ import { LAYOUT_IDS, type LayoutId } from "../../shared/layout.js";
 import { boostLevels, boostsDb } from "../../shared/mic-balance.js";
 import type { ProjectFile } from "../../shared/project.js";
 import type { Scene } from "../../shared/scenes.js";
+import { START_NOTE_THRESHOLD_MS } from "../../shared/start-notes.js";
 import { h, setChildren } from "../lib/dom.js";
 import { historyKey } from "../lib/keys.js";
 import { isMacSecondaryClick } from "../lib/menu-model.js";
@@ -37,6 +38,7 @@ import type { ProjectApi } from "../lib/project-api.js";
 import type { SceneState } from "../lib/scene-state.js";
 import { formatClock, formatSeconds } from "../lib/time.js";
 import { t } from "../i18n/index.js";
+import { isStartOfParticipant, startNoteText } from "../lib/start-note-text.js";
 import { openMenu, type MenuEntry } from "./context-menu.js";
 import type { PreviewSource } from "./layout-preview.js";
 import type { Stage } from "./stage.js";
@@ -146,10 +148,25 @@ export function episodeTimeline(api: ProjectApi, stg: Stage, project: ProjectFil
     if (person.camera.length > 0) spanRows.push({ row: addRow("camera", `pj-tl-camera-${person.participantId}`, person.name, t("tl.lane.camera"), color, person.participantId), spans: person.camera });
     if (person.screen.length > 0) spanRows.push({ row: addRow("screen", `pj-tl-screen-${person.participantId}`, person.name, t("tl.lane.screen"), color, person.participantId), spans: person.screen });
   }
+  // the empty lead of a late participant's lanes says why it is empty; the sentence is read out once per participant (on their first lane)
+  const leads: { row: Row; el: HTMLElement; ms: number }[] = [];
+  const told = new Set<string>();
+  for (const row of rows) {
+    if (row.owner === null || row.kind === "screen") continue;
+    const note = (project.startNotes ?? []).find((candidate) => isStartOfParticipant(candidate) && candidate.participantId === row.owner);
+    if (!note) continue;
+    const own = project.sources.filter((source) => source.participantId === row.owner && (row.kind === "camera" ? source.kind === "camera" && source.hasVideo : source.kind !== "screen" && source.audio !== null));
+    const ms = Math.min(...own.map((source) => source.offsetMs));
+    if (!(ms > START_NOTE_THRESHOLD_MS)) continue;
+    const el = h("div", { class: `etl-lead etl-lead-${row.kind}`, "data-testid": `pj-tl-lead-${row.owner}-${row.kind}` }, startNoteText(note));
+    if (told.has(row.owner)) el.setAttribute("aria-hidden", "true");
+    told.add(row.owner);
+    leads.push({ row, el, ms });
+  }
   for (const row of rows) {
     content.append(row.lane);
     const label = h("div", { class: `etl-label etl-label-${row.kind}` });
-    label.style.height = `${HEIGHT[row.kind]}px`;
+    label.style.height = `${HEIGHT[row.kind] - 1}px`;
     if (row.color) label.style.setProperty("--etl-c", row.color);
     if (row.label) setChildren(label, h("span", { class: "etl-label-name" }, row.label), row.sub ? h("span", { class: "etl-label-sub" }, row.sub) : null);
     labels.append(label);
@@ -534,10 +551,25 @@ export function episodeTimeline(api: ProjectApi, stg: Stage, project: ProjectFil
     pictureRow.lane.dataset.scenes = String(blocks.length);
   }
 
+  /**
+   * The lead sentence takes the empty stretch before the lane's first recording and is hidden when that is too small to hold it (it wraps on the
+   * tall sound lane). It sits in the overlay above the lane, so the hatching of a cut lead-in does not run through the letters; it takes no pointer events.
+   */
+  function placeLeads(): void {
+    for (const { row, el, ms } of leads) {
+      if (el.parentElement !== overlay) overlay.append(el);
+      el.style.top = `${row.lane.offsetTop + 1}px`;
+      el.style.height = `${HEIGHT[row.kind] - 1}px`;
+      el.style.width = `${xOf(ms)}px`;
+      el.dataset.fit = el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight ? "no" : "yes";
+    }
+  }
+
   function layoutAll(): void {
     content.style.width = `${xOf(durationMs)}px`;
     content.dataset.pps = pps.toFixed(3);
     renderSpans();
+    placeLeads();
     renderRemoved();
     renderScenes();
     renderSelection();

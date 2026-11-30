@@ -1,6 +1,7 @@
 // The project model of post-production. One project exists per session; every edit, render and clip derives from it.
 
 import type { TrackKind } from "./protocol.js";
+import type { StartNote } from "./start-notes.js";
 
 export const PROJECT_SCHEMA_VERSION = 1;
 /** Constant frame rate every proxy and render is conformed to. */
@@ -111,6 +112,8 @@ export interface ProjectFile {
   /** Moments participants flagged while recording (key M). */
   highlights: ProjectHighlight[];
   transcript: TranscriptState;
+  /** Why recordings start later than the first one, derived from the session manifest when the project is served; never written to project.json. */
+  startNotes?: StartNote[];
 }
 
 export const EMPTY_TRANSCRIPT: TranscriptState = { status: "none", lang: null, engine: null, model: null, wordCount: 0, atMs: null, wallMs: null, error: null };

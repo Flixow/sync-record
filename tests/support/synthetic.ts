@@ -18,6 +18,8 @@ export interface SyntheticParticipant {
   /** Drift of the client clock against the server clock in ppm (what the handshake samples reveal). */
   clientClockPpm: number;
   camera: boolean;
+  /** When this participant joined, in ms after the first participant started (default: 10 s before the start). */
+  joinedAfterMs?: number;
   /** Level of the tone bursts in dB relative to full scale (default 0): a microphone recorded far too quiet. */
   gainDb?: number;
   /** Use this audio file (speech, noise, silence) instead of the tone bursts. Its length sets the track length; offset and drift still apply. */
@@ -215,7 +217,7 @@ export async function makeSyntheticSession(options: SyntheticOptions): Promise<S
       participantId: pid,
       displayName: spec.name,
       host: index === 0,
-      joinedAtServerMs: origin - 10_000,
+      joinedAtServerMs: origin + (spec.joinedAfterMs ?? -10_000),
       consent: { version: "test", atServerMs: origin - 5000 },
       userAgent: null,
       tracks,
