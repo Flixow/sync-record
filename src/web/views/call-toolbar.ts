@@ -123,7 +123,8 @@ export function callControls(room: Room, prefs: CallPrefs, setupBody: HTMLElemen
     const inCall = call !== null && (call.state === "connected" || call.state === "reconnecting");
     const callOnly = room.mode === "callOnly";
     for (const node of [muteButton, cameraButton, audioMenu.el, layoutMenu.el, leaveButton]) node.hidden = !inCall;
-    if (!inCall) for (const menu of menus) menu.close(); // a menu that was open when the call ended must not come back open
+    // A menu that was open when the call ended must not come back open; the devices popover is for before the call as well.
+    if (!inCall) for (const menu of [audioMenu, layoutMenu, moreMenu]) menu.close();
     if (call) {
       face(muteButton, call.micMuted ? "micOff" : "mic", t(call.micMuted ? "call.unmute" : "call.mute"));
       muteButton.dataset.off = String(call.micMuted);

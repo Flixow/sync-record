@@ -515,10 +515,11 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     }
     const recording_ = panelButtons.get("recording");
     if (recording_) recording_.button.dataset.live = String(room.phase === "recording");
-    // Something is still missing for the recording: the devices popover opens once by itself (it needs the person's own click on "Allow").
-    if (onStage && conversation && !setupOffered && room.phase === "setup" && room.missingToStartKeys.length > 0) {
+    // The first time the stage shows and something is missing for the recording (a host who has not allowed the microphone yet), the
+    // devices popover opens by itself: it needs the person's own click on "Allow". Never again, so it does not pop up in the middle of a session.
+    if (onStage && conversation && !setupOffered) {
       setupOffered = true;
-      controls.openSetup();
+      if (room.phase === "setup" && room.missingToStartKeys.length > 0) controls.openSetup();
     }
     if (panel.open !== null && !available[panel.open]) panel.show(null);
     syncPanelButtons();

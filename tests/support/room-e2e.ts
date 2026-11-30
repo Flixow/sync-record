@@ -250,6 +250,7 @@ export async function resumeRecordingAfterReload(page: Page, timeout = 60_000): 
       { timeout, intervals: [500], message: "the reloaded page records again" },
     )
     .toBe(true);
+  await page.keyboard.press("Escape"); // the devices popover may be open: it must not cover the page
 }
 
 /**
