@@ -4,6 +4,7 @@ import type { Range } from "../../shared/edl.js";
 import { backgroundFfmpeg, CARD_SIZE, computeTiles, DEFAULT_BACKGROUND, initialsOf, tileFfmpeg, type Background, type LayoutSource, type Tile } from "../../shared/layout.js";
 import type { Canvas } from "../../shared/safe-area.js";
 import { frameMs } from "../../shared/project.js";
+import { studioLookId, studioWindow, STUDIO_PICTURE, type StudioSegment } from "../../shared/studio-scene.js";
 import type { ProjectSource } from "../../shared/project.js";
 import type { Scene } from "../../shared/scenes.js";
 import { videoTimelineFilter } from "./conform.js";
@@ -17,6 +18,12 @@ export interface CardInput {
 export interface LayoutVideoInput {
   /** Video sources with the ffmpeg input index of their original recording. */
   inputs: { source: ProjectSource; input: number }[];
+  /**
+   * The studio recordings, with the ffmpeg input index of each (ADR 0001, D18). A scene whose `look` is "studio" shows a camera that has some of them
+   * as the camera with its studio segments laid over it: the studio picture where it exists, the raw camera everywhere else. Absent: every scene
+   * shows the raw cameras.
+   */
+  studio?: { source: StudioSegment; input: number }[];
   /** Name cards of the participants without a camera: generated at the size of their tile, no input. */
   cards?: CardInput[];
   canvas: Canvas;
@@ -85,6 +92,34 @@ export function layoutVideoGraph(input: LayoutVideoInput): { graph: string; labe
   const lines: string[] = [];
   const byId = new Map(input.inputs.map((item) => [item.source.id, item]));
   const cardNames = new Map((input.cards ?? []).map((card) => [card.id, card.name]));
+  const studioOf = (cameraId: string): { source: StudioSegment; input: number }[] => (input.studio ?? []).filter((item) => item.source.studio.cameraId === cameraId);
+  /** The id a scene's source is drawn as: the studio look of a camera when the scene asks for it and the camera has a studio recording. */
+  const drawnAs = (scene: Scene, id: string): string => (scene.look === "studio" && byId.get(id)?.source.kind === "camera" && studioOf(id).length > 0 ? studioLookId(id) : id);
+
+  const tagOf = (id: string): string => id.replace(/[^A-Za-z0-9]/g, "_");
+  const studioRawId = (id: string): string => (id.endsWith("#studio") ? id.slice(0, -"#studio".length) : id);
+  /**
+   * The studio look of a camera on the whole project timeline: the raw camera, cropped to the studio picture's shape, with each studio
+   * segment laid over it exactly while its window (`studioWindow`) lasts. Outside the windows the camera shows, so there is never a black frame,
+   * a held frame or a jump; both are conformed with the same retiming as every other source, so they stay on the camera's clock.
+   */
+  function studioLookGraph(from: string, camera: { source: ProjectSource; input: number }, segments: { source: StudioSegment; input: number }[], tag: string): string[] {
+    const picture = `${STUDIO_PICTURE.width}:${STUDIO_PICTURE.height}`;
+    const out: string[] = [];
+    out.push(`[${from}]${videoTimelineFilter(camera.source, fps, [`scale=${picture}:force_original_aspect_ratio=increase:flags=bilinear`, `crop=${picture}`], true)},tpad=stop_mode=add:stop_duration=${(input.totalMs / 1000).toFixed(6)}:color=black[look_${tag}_0]`);
+    const eps = 0.25 / fps;
+    let current = `look_${tag}_0`;
+    segments.forEach((item, index) => {
+      const window = studioWindow(item.source, fps);
+      if (!window) return;
+      out.push(`[${item.input}:v]${videoTimelineFilter(item.source, fps, [`scale=${picture}:flags=bilinear`], true)}[seg_${tag}_${index}]`);
+      const next = `look_${tag}_${index + 1}`;
+      out.push(`[${current}][seg_${tag}_${index}]overlay=eof_action=pass:repeatlast=0:enable='between(t,${(window.s / 1000 - eps).toFixed(6)},${(window.e / 1000 + eps).toFixed(6)})',setsar=1,format=yuv420p[${next}]`);
+      current = next;
+    });
+    out.push(`[${current}]null[full_${tag}]`);
+    return out;
+  }
 
   // 1. scene boundaries in frames, and which tiles each scene draws
   const bounds: number[] = [0];
@@ -96,12 +131,15 @@ export function layoutVideoGraph(input: LayoutVideoInput): { graph: string; labe
       if (cardNames.has(id)) return [{ id, kind: "card", width: CARD_SIZE.width, height: CARD_SIZE.height }];
       const source = byId.get(id)?.source;
       if (!source || source.width === null || source.height === null) return [];
+      const drawn = drawnAs(scene, id);
+      if (drawn !== id) return [{ id: drawn, kind: "camera", width: STUDIO_PICTURE.width, height: STUDIO_PICTURE.height }];
       return [{ id: source.id, kind: source.kind === "screen" ? "screen" : "camera", width: source.width, height: source.height }];
     });
     const placed = computeTiles({ layout: scene.layout, canvas, sources, ...(scene.fit ? { fit: scene.fit } : {}), background: input.background, ...(input.fullBleed ? { fullBleed: true } : {}) });
     const { tiles } = placed;
-    // a blurred background is a blurred picture of the featured source: a card has none, so the plain background stays (as in the preview)
-    const background = placed.background.kind === "blur" && cardNames.has(tiles[0]?.sourceId ?? "") ? DEFAULT_BACKGROUND : placed.background;
+    // a blurred background is a blurred picture of the featured source: a card has none and a studio look is not blurred, so the plain background stays (as in the preview)
+    const featured = tiles[0]?.sourceId ?? "";
+    const background = placed.background.kind === "blur" && (cardNames.has(featured) || studioRawId(featured) !== featured) ? DEFAULT_BACKGROUND : placed.background;
     return { index, a: bounds[index] as number, b: bounds[index + 1] as number, tiles, background };
   }).filter((scene) => scene.b > scene.a);
   if (composed.length === 0) throw new Error("no scenes to render");
@@ -113,11 +151,37 @@ export function layoutVideoGraph(input: LayoutVideoInput): { graph: string; labe
     if (scene.background.kind === "blur" && scene.tiles[0]) uses.set(scene.tiles[0].sourceId, (uses.get(scene.tiles[0].sourceId) ?? 0) + 1);
   }
   const branch = new Map<string, string[]>();
-  for (const [id, count] of uses) {
-    const item = byId.get(id);
+  // an input can be read once: a camera drawn both plain and as its studio look is split first
+  const demand = new Map<string, number>();
+  for (const id of uses.keys()) {
+    const raw = studioRawId(id);
+    demand.set(raw, (demand.get(raw) ?? 0) + 1);
+  }
+  const rawLabels = new Map<string, string[]>();
+  for (const [raw, count] of demand) {
+    const item = byId.get(raw);
     if (!item) continue;
-    const tag = id.replace(/[^A-Za-z0-9]/g, "_");
-    lines.push(`[${item.input}:v]${videoTimelineFilter(item.source, fps, [])},tpad=stop_mode=add:stop_duration=${(input.totalMs / 1000).toFixed(6)}:color=black[full_${tag}]`);
+    const tag = tagOf(raw);
+    if (count === 1) {
+      rawLabels.set(raw, [`${item.input}:v`]);
+    } else {
+      const names = Array.from({ length: count }, (_, i) => `raw_${tag}_${i}`);
+      lines.push(`[${item.input}:v]split=${count}${names.map((name) => `[${name}]`).join("")}`);
+      rawLabels.set(raw, names);
+    }
+  }
+  for (const [id, count] of uses) {
+    const raw = studioRawId(id);
+    const item = byId.get(raw);
+    if (!item) continue;
+    const tag = tagOf(id);
+    const from = rawLabels.get(raw)?.shift();
+    if (!from) throw new Error(`source ${raw} has no free input`);
+    if (id === raw) {
+      lines.push(`[${from}]${videoTimelineFilter(item.source, fps, [])},tpad=stop_mode=add:stop_duration=${(input.totalMs / 1000).toFixed(6)}:color=black[full_${tag}]`);
+    } else {
+      lines.push(...studioLookGraph(from, item, studioOf(raw), tag));
+    }
     const pieces: string[] = [];
     if (input.kept.length === 1) {
       const range = input.kept[0] as Range;

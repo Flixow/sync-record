@@ -1,6 +1,7 @@
 import { CARD_SIZE, cardSourceId, type LayoutSource } from "../../shared/layout.js";
 import { LEVEL_FLOOR_DB, type ProjectFile, type ProjectSource } from "../../shared/project.js";
-import { applyOverrides, planScenes, type ActivityTrack, type Scene, type ScenePlan } from "../../shared/scenes.js";
+import { hasStudio, type SceneLook } from "../../shared/studio-scene.js";
+import { applyOverrides, mergeScenes, planScenes, type ActivityTrack, type Scene, type ScenePlan } from "../../shared/scenes.js";
 import { microphoneLevels } from "./mic-levels.js";
 
 const isPicture = (source: ProjectSource): boolean => source.hasVideo && Boolean(source.width) && Boolean(source.height) && (source.kind === "camera" || source.kind === "screen");
@@ -108,5 +109,16 @@ export async function activityTracks(project: ProjectFile, dir: string): Promise
 export async function resolveScenes(project: ProjectFile, dir: string, plan: ScenePlan): Promise<Scene[]> {
   const tracks = await activityTracks(project, dir);
   if (tracks.length === 0) return [];
-  return applyOverrides(planScenes(tracks, project.durationMs, plan.params), plan.overrides, plan.splits);
+  const scenes = applyOverrides(planScenes(tracks, project.durationMs, plan.params), plan.overrides, plan.splits);
+  return withDefaultLook(scenes, hasStudio(project.sources), plan.splits);
+}
+
+/**
+ * A project with a studio recording shows the studio unless the plan says otherwise (ADR 0001, D18): every scene then carries its look, so the
+ * preview and the export read the same answer. A project without one keeps scenes exactly as they were, with no look at all. Neighbours that
+ * now show the same thing are one scene again, except across a hard split.
+ */
+export function withDefaultLook(scenes: Scene[], studio: boolean, splits: readonly number[] = []): Scene[] {
+  if (!studio) return mergeScenes(scenes.map(({ look: _look, ...scene }) => scene), splits);
+  return mergeScenes(scenes.map((scene): Scene => (scene.look === undefined ? { ...scene, look: "studio" satisfies SceneLook } : scene)), splits);
 }

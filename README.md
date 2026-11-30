@@ -139,6 +139,7 @@ Everything is read from the environment (see `.env.example`). Nothing is hardcod
 | `POST_HOLD_DURING_TAKE` | `on` | `on` or `off`. While any session has a take running, queued heavy post-production jobs (`conform`, `transcribe`, `render`, short and thumbnail previews) stay queued with the stage `waiting for the take to end`; jobs that already run are not touched. They start when the last running take ends or its session ends. |
 | `POSTHOG_KEY`, `POSTHOG_HOST` | empty | Optional telemetry to a PostHog instance you operate. Off unless both are set; see [Telemetry](#telemetry). |
 | `LLM_TIMEOUT_MS` | `60000` | Per-request timeout, 1000 to 600000. A timeout counts as a failure: the built-in rules answer instead. |
+| `LLM_PRICE_INPUT_USD_PER_MTOK`, `LLM_PRICE_OUTPUT_USD_PER_MTOK` | the model's price (`claude-opus-5-5`: 5 and 25, an assumption) | What you pay per million input and output tokens, in USD; both or neither. Used only for the estimate the Shorts panel shows before a priced request. A model that is not on the code's price list and has no price set shows its tokens, not a sum (a model on this machine shows that it has no per-call price). |
 | `SHORTS_TIMEOUT_MS` | `120000` | Timeout of the one request that cuts clips (the shorts agent), 1000 to 600000: its prompt holds a whole transcript and Opus may think first. A timeout falls back on the rule-based clips. |
 | `WEB_DIR` | `./dist/web` | Built web client. |
 
@@ -198,7 +199,7 @@ under the step.
    the other, with a progress bar. Nothing else is needed before the episode can be played.
 2. **Episode**: the picture that cuts to whoever is speaking, **Play the preview**, **Export video** (or audio) and the list
    of exports. The scenes and layout and the settings of the export are in folded sections.
-3. **Shorts**: up to four shorts proposed from the whole episode (one strong moment, or a compilation of excerpts in the order that works best), a rough cut to watch, **Approve**, then rendering with captions. Without a transcript the step offers to create it. See [docs/shorts.md](docs/shorts.md).
+3. **Shorts**: when the transcript is written, rules propose two or three shorts by themselves (no language model, no cost, nothing to click); the step opens with the cards. A rough cut to watch, **Approve**, then rendering with captions. **Propose again** looks for more by the rules; a separate, priced request can ask the language model for other proposals, including compilations. Without a transcript the step offers to create it. See [docs/shorts.md](docs/shorts.md).
 4. **Cover and text**: chapters, a title and description draft, and thumbnails.
 5. **Details**: the tracks with their offsets and clock differences, the working files (prepare again, delete) and the
    one-time link for another browser.
@@ -333,7 +334,7 @@ with the same renderer, captions included. **Publish** drafts chapters (checked 
 and makes thumbnails (3840x2160, or 2160x3840 for a Short, under 50 MB; see [Thumbnails](#thumbnails)). All of it works
 without a language model; the optional one is described under [Optional language model](#optional-language-model).
 
-On the project page the **Shorts** panel lists the proposals with their reasons, hook and text excerpts; a single moment can be
+On the project page the **Shorts** panel lists the proposals (made by the rules when the transcript is written and kept on the server, so they are there when the step opens and after a refresh; a discarded one stays discarded; they are made again when the transcript or the episode edit changed) with their reasons, hook and text excerpts; a single moment can be
 played as **Preview in 9:16**, any proposal can get a **rough cut** (a small vertical file made by ffmpeg that plays the excerpts in the
 short's order), every excerpt's start and end move one word at a time, **Approve** saves the short (excerpts, title, hook), and
 the approved short is rendered (vertical 1080x1920 with captions by default; a compilation plays its excerpts in its own order) and
@@ -342,7 +343,7 @@ the file is in the exports list. The **Export** panel gains burned-in captions i
 background noise); every option is off by default, and the noise model is downloaded only when you ask for it. The
 **Publish** panel shows the chapters with YouTube's rules checked and a copy button, the title and description draft, and the
 thumbnails (a strip of ranked frames, a headline with ideas, then a picture you can download). The "language model"
-boxes of Clips and Publish, and the scene-plan box of the layout editor, are ticked by default when a model is configured (`LLM_URL`, or `LLM_PROVIDER=anthropic` with a key) and do nothing without one; untick a box to use the built-in rules for that request.
+boxes of Publish and the scene-plan box of the layout editor are ticked by default when a model is configured (`LLM_URL`, or `LLM_PROVIDER=anthropic` with a key) and do nothing without one; untick a box to use the built-in rules for that request. The Shorts panel has no such box: the model is reached there only from its own button, which shows the estimated price first.
 
 ### Thumbnails
 
@@ -377,7 +378,7 @@ the former `GET .../project/thumbnails` is gone.
 ### Optional language model
 
 Off unless a model is configured: `LLM_URL` is set, or `LLM_PROVIDER=anthropic` with a key. It is then used only for the
-request whose box is ticked (all boxes start ticked; an API request that omits `llm` uses the model too, `llm: false` opts out). Five things use it, each with a built-in fallback: **assembling the shorts** (the shorts agent,
+request whose box is ticked (the boxes of Publish and the scene plan start ticked and an API request for them that omits `llm` uses the model too, `llm: false` opts out; the shorts are the exception: `POST /clips/suggest` asks the model only with `llm: true`). Five things use it, each with a built-in fallback: **assembling the shorts** (the shorts agent,
 below), retitling the chapters (start times and count never change), the title and description draft, the three
 **headline ideas** of a thumbnail, and a **scene-plan suggestion** (layout per stretch of the recording). Any failure (refused, timeout, overload, an answer that
 does not validate) returns the built-in result and a short reason; nothing is retried.
@@ -394,9 +395,12 @@ same button gives no layout changes and lists long silences as cut candidates an
 
 #### The shorts agent (shorts assembled by the model)
 
-With a model configured, the **Shorts** panel's "Let the language model assemble the shorts" box makes **Suggest shorts** ask the
-model for the shorts instead of the built-in rules (`suggestClips`, single moments only). The panel says so up front when the server
-has no model. One click is one request; nothing is called automatically. The run happens on the server (`POST /clips/suggest` starts it and answers at once, `GET /clips/suggest` reads it): the page shows progress, survives a refresh and finds the stored proposals again without asking the model; a click while a run is active gets that run back, never a second request. A failed run shows its reason (no transcript, a restart of the server, a server error, and for the model its failure class such as a refused key or a timeout) and a retry button; the server logs the outcome and the failure class, never transcript text. The model reads the transcript and proposes 2 to 4 shorts
+The built-in rules (`suggestClips`, single moments only) make the two or three proposals the step opens with, as the last step of
+the transcript job; they never call a model. With a model configured, the **Shorts** panel's separate control "Ask the model for
+other proposals" asks it for the shorts instead: it shows the estimated cost of that run (from the transcript length and the model's
+price, labelled as an estimate) and whether the transcript text leaves the server, before the click. Where no model is configured the
+control is disabled and says why. One click is one request; opening the step, a refresh, **Propose again** and the transcript job
+never call the model (see "Cost and consent" in [docs/shorts.md](docs/shorts.md)). The run happens on the server (`POST /clips/suggest` starts it and answers at once, `GET /clips/suggest` reads it): the page shows progress, survives a refresh and finds the stored proposals again without asking the model; a click while a run is active gets that run back, never a second request. A failed run shows its reason (no transcript, a restart of the server, a server error, and for the model its failure class such as a refused key or a timeout) and a retry button; the server logs the outcome and the failure class, never transcript text. The model reads the transcript and proposes 2 to 4 shorts
 (`count`, at most 4). A short is a list of 1 to 6 **segments** that play one after another in the order given: one concrete moment, or a
 compilation of excerpts from the whole episode (a hook from late in the recording first, then the story). Each short has a title, a
 hook (the opening line), a reason, a score and its segments (`startMs`, `endMs`). The code never trusts the answer: every segment is
@@ -607,6 +611,8 @@ Consequences you can rely on:
 ### Shared virtual studio (optional)
 
 The host can pick one of five studios as a session setting (the Studio button in the call toolbar); everybody picks one of five seats, and the collector keeps two people off one seat. Each person is cut out of their camera by a local model in the browser (MediaPipe selfie segmentation, WebAssembly, no network call, served from this origin) and shown over the picture of their seat, in the call and in the pre-join preview. While a studio is on, a second recording `studio.webm` (VFR, 1280 x 720) is made beside the raw `camera.webm`; the raw file is made exactly as without a studio. The manifest names the studio track with `studio: { id, seat }`. If the machine cannot keep up, the studio recording lowers its frame rate, then stops, then the studio in the call turns off for that person; the raw recording is never touched. Decision, policy change and fallback details: `docs/adr/0001-conversation-layer.md` (D17).
+
+**In the editor** a project made from a session with studio recordings shows the studio as a scene of the episode: each person as recorded in the studio, over their seat. It is the default look of such a project; "Studio" and "Plain tiles" switch the whole episode, a fragment (the scene list, the timeline selection or its context menu) or back, with undo. Where a person's studio recording is missing for part of a take (it started late, stepped down to off, changed studio or seat, or the person had none), the camera shows there and the fragment says so. The export uses the studio files where they exist and the camera everywhere else; the camera and studio recordings themselves are never changed. See ADR 0001, D18.
 
 ## Telemetry
 

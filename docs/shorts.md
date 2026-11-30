@@ -1,38 +1,61 @@
-# Shorts: the model proposes, ffmpeg cuts a rough preview, the host approves
+# Shorts: rules propose, ffmpeg cuts a rough preview, the host approves, the model only on a priced click
 
-The **Shorts** step of the project page turns a transcribed episode into two to four short vertical videos. This page is the
-contract between the pieces. Everything below is covered by tests with a recorded model answer; no test calls a paid API.
+The **Shorts** step of the project page turns a transcribed episode into short vertical videos. The rules propose two or three of
+them as soon as the transcript exists; the language model is a separate, priced request. This page is the contract between the
+pieces. Everything below is covered by tests with a local stand-in for the model; no test calls a paid API.
 
 ## Flow
 
 ```mermaid
 flowchart LR
-  T[Transcript] --> M[Model: JSON of shorts]
+  T[Transcript job done] --> R[Rules: 2-3 proposals, no model]
+  R --> F[(shorts-proposals.json)]
+  F --> P[Proposal cards: the step opens with them]
+  P -->|priced click, explicit| M[Model: JSON of shorts]
   M --> V[Validation against the transcript]
-  V --> P[Proposal cards]
+  V --> F
   P --> C[Rough cut: ffmpeg, small, no captions]
   C --> A[Approve]
-  A --> R[Render: captions, format, loudness]
-  R -.-> X[Caption/visual stage: not built yet]
+  A --> X[Render: captions, format, loudness]
 ```
 
 1. **No transcript yet.** The step shows why and offers **Create transcript** (the same preparation chain as the first step:
-   the recordings, then the transcript, with the language choice and the progress). Suggesting unlocks when it is done.
-2. **Model.** `POST /api/sessions/:sid/project/clips/suggest` with `llm: true` starts a run on the server (`src/server/post/shorts-suggest.ts`, stored in `shorts-suggest.json` next to the project) and answers at once with `{ run }`; `GET` returns the newest run (`running`, `done` with the proposals, or `failed` with `transcript_missing`, `interrupted` or `server_error`). One run per project: a second click while it is active gets the same run, so a refresh or a retry never makes a second model request. The run makes one request (`src/server/post/shorts-agent.ts`).
+   the recordings, then the transcript, with the language choice and the progress). **Propose again** unlocks when it is done.
+2. **Rules, automatically.** When the `transcribe` job succeeds, `ShortsProposals.refresh` (`src/server/post/shorts-proposals.ts`)
+   runs `suggestClips` (no model, pure computation, about 0.1 s for an hour of speech), keeps the best three (two when the third
+   scores below 0.6 times the first) and writes them to `shorts-proposals.json`. `GET /api/sessions/:sid/project/clips/proposals`
+   returns them with the discarded ones left out and the price offer of the model (below); the step opens with the cards, no click.
+   Stretches the episode edit removed are left out of the words the rules see.
+3. **Staleness.** The file carries a key `{transcript, edlRev}`: the first 16 hex digits of the SHA-1 of `transcript.json` and the
+   revision of `edl.json`. A read finds the key differing from the current one and recomputes by the rules before answering, so
+   a list made for an older transcript or an older cut is never shown as current (discards of the old list go with it). The
+   page also asks again when the Shorts step is opened and when the transcript changes.
+4. **Discard** (`POST .../clips/proposals/discard {id}`) is stored in the file's `discarded` list and survives a reload. **Propose
+   again** (`POST .../clips/suggest` without `llm: true`) runs the rules again and shows the best of the rest: discarded ones are skipped.
+5. **Model, only on a priced click.** `POST /api/sessions/:sid/project/clips/suggest` with `llm: true` starts a run on the server (`src/server/post/shorts-suggest.ts`, stored in `shorts-suggest.json` next to the project) and answers at once with `{ run }`; `GET` returns the newest run (`running`, `done`, or `failed` with `transcript_missing`, `interrupted` or `server_error`). Any other body (no `llm`, `false`, a string) never reaches the model. One run per project, checked in memory before the run file is written: two requests that arrive together get the same run. The run makes one request (`src/server/post/shorts-agent.ts`); the proposals it makes replace the rules' list in `shorts-proposals.json` (`source: "agent"`) until the transcript or the edit changes, when the rules' list comes back. A failed run's retry button runs the rules again, never the model.
    The model gets the transcript text and timings (speakers anonymised, flagged moments, the length), never audio or video.
    Stretches the episode edit removed are left out.
-3. **Validation** (`validateShorts`, `src/shared/shorts.ts`): see the README section "The shorts agent". The length is measured after the episode edit's cuts. Anything invalid is dropped
-   whole; if nothing is left, the built-in rules answer and the reason is in `llmFailure`.
-4. **Rough cut** (`short-preview` job, `src/server/post/short-preview.ts`): ffmpeg joins the segments in the short's order
+6. **Validation** (`validateShorts`, `src/shared/shorts.ts`): see the README section "The shorts agent". The length is measured after the episode edit's cuts. Anything invalid is dropped
+   whole; if nothing is left, the rules' list stays and the reason is in `llmFailure`.
+7. **Rough cut** (`short-preview` job, `src/server/post/short-preview.ts`): ffmpeg joins the segments in the short's order
    from the editing copies (480p pictures and the mixed audio) into one 540x960 H.264/AAC file (`previews/<id>.mp4`, `.m4a` for an
    audio-only project). No captions, no loudness pass, no export record. The cut follows the episode edit and the scene layout.
    The editing copies are deleted after an export under the default retention (`keep-exports`), and the rough cuts with them;
    **Prepare again** on the details step brings them back.
-5. **Approve** saves a clip project (`clips.json`): `{ id, parentSid, s, e, preset, name, hook?, segments? }`. `s`/`e` are where the
-   short lies in the recording; `segments` (two or more, in playing order) is present only for a compilation. Discarding a proposal is
-   client-side only.
-6. **Render** is the existing `render` job with `params.segments` (or `params.range` for a single moment) plus the caption style and the
+8. **Approve** saves a clip project (`clips.json`): `{ id, parentSid, s, e, preset, name, hook?, segments? }`. `s`/`e` are where the
+   short lies in the recording; `segments` (two or more, in playing order) is present only for a compilation.
+9. **Render** is the existing `render` job with `params.segments` (or `params.range` for a single moment) plus the caption style and the
    vertical preset. Captions and the sidecar `.srt`/`.vtt` follow the short's own timeline.
+
+## `shorts-proposals.json`
+
+```json
+{"schemaVersion":1,"key":{"transcript":"9f2c0a41be77d1c3","edlRev":4},"createdAtMs":1796070000000,"source":"rule","runId":null,"proposals":[],"discarded":["clip-181440-213000"]}
+```
+
+`source` is `rule` or `agent`; `runId` is the model run that made an `agent` list (or the "propose again" run), `null` for the one the
+transcript job made. `proposals` are `ClipSuggestion`s as before; edits of a card's points (word by word) are not stored: they live
+on the page until the shorts are approved.
 
 ## The model's JSON
 
@@ -55,6 +78,60 @@ licence check) and is left as the next step rather than stubbed.
 
 ## Cost and consent
 
-One model request per click on **Suggest shorts**, never automatic. The ceiling per click is about 0.34 USD with Opus 5.5 (typical 0.10 to
-0.13 USD); the owner's consent covers Opus 5.5 for all SyncRecord features. The model id `claude-opus-5-5` is from the release notes
-and has not been confirmed by a real request.
+Daniel's decision (case S-0866, "rules by themselves, the model on a click"): the proposals the step opens with are made by the rules
+and never call a model. The model is reached only by the control "Ask the model for other proposals", one request per click; it is
+off by default also where a model is configured (there is no checkbox to leave ticked). Opening the step, a refresh, **Propose again**,
+the transcript job and the retry of a failed run make no request (tests with a counting stand-in server pin this).
+
+**The estimate shown before the click** is computed by the server (`estimateRun`, `src/shared/shorts-proposals.ts`) for the run as it
+would be sent now: the prompt is built exactly as the run builds it (system text plus transcript lines, after the episode edit), its
+characters are divided by 3 (the same characters-per-token the prompt budget assumes) for the input tokens, and the output is
+taken at 2 500 tokens for the typical figure and at the answer budget (12 000 tokens, plus 4 096 of thinking headroom for `anthropic`)
+for the ceiling. The sum is input tokens times the input price plus output tokens times the output price. The page labels it an estimate,
+not a bill.
+
+**The price.** `LLM_PRICE_INPUT_USD_PER_MTOK` and `LLM_PRICE_OUTPUT_USD_PER_MTOK` set it. Without them the code knows one model:
+`claude-opus-5-5` at 5 USD in and 25 USD out per million tokens. That is an assumption, not a price list read from the provider
+(the model id itself is unconfirmed, see README); it gives about 0.17 USD typical and 0.51 USD at the ceiling for a transcript of
+21 000 input tokens. The older figure of this page (0.34 USD ceiling, 0.10 to 0.13 USD typical) was never derived, and the two do not agree:
+trust the configured price. A model that is not known and has no price set shows its input tokens and no sum; a model on this machine
+(not `anthropic`, a loopback or Docker host address) says it has no per-call price. Where no model is configured the control is disabled
+with the reason. Where the model is remote, the page says the transcript text (no audio, no video) is sent to it.
+
+The model id `claude-opus-5-5` is from the release notes and has not been confirmed by a real request.
+
+## Rule signals
+
+The rules that propose shorts without a click (`suggestClips`, `src/shared/clips.ts`) score every window of whole sentences of 20 to 90 s.
+The base score is the five measures of the first version (a question answered by someone else, energy, pace, completeness, length near 45 s),
+plus the flagged-moment bonus. S2 of case S-0866 adds six signals, in `src/shared/clip-signals.ts` (the arithmetic) and `src/shared/lexicon.ts`
+(the English and Polish word lists), and one pass over the picks. No signal is a gate: each one adds or takes off a few hundredths and never removes a window.
+
+| Signal | Kind | Weight (constant) | What it measures | Reason key |
+| --- | --- | --- | --- | --- |
+| Hook | bonus | 0.12 (`HOOK_WEIGHT`) | The first sentence of the window opens with a number or a percentage, a superlative, a negation or contrast ("nobody", "nikt", "nigdy", "wbrew", "most people think", "the truth is"), a direct address ("you", "ty", "posłuchaj"), or a story opener ("I remember", "kiedyś", "pamiętam"). Only the first 14 words are read. One kind earns half, two or more the full weight. | `hook` |
+| Topic centrality | bonus | 0.10 (`CENTRALITY_WEIGHT`) | The share of the window's content terms that are among the episode's 12 top keywords (`topKeywords`), against the episode average. At 2.5 times the average the full weight; at the average or below nothing. | `central-topic` |
+| Reaction peak | bonus | 0.05 (`REACTION_WEIGHT`) | A stretch of 0.2 to 3 s inside the window in which a speaker's track is the loudest, as loud as that speaker's own speech (within 6 dB of the median of their sentences) and carries no word of theirs: a laugh or an exclamation of the listener. Needs the level tracks of at least two speakers. Two peaks earn the full weight. | `reaction-peak` |
+| Intro and outro | penalty | 0.15 (`EDGE_WEIGHT`) | The share of the window that lies in the first or the last 3 minutes. Episodes shorter than 10 minutes have no such zones. | `intro-outro` |
+| Greeting and housekeeping | penalty | 0.12 (`HOUSEKEEPING_WEIGHT`) | Sentences with "welcome", "subscribe", "thanks for watching", "cześć", "witamy", "zasubskrybuj", a sponsor read and the like. Two sentences cost the full weight. | `housekeeping` |
+| Self-containedness | penalty | 0.06 (`VAGUE_WEIGHT`) | The first sentence has a pronoun or a demonstrative among its first 3 words ("that", "she", "on", "to"). A question is exempt. "To jest ..." and "This is ..." are false positives, hence the small weight. | `vague-start` |
+| Topic diversity | pick pass | ratio 0.6 (`AUTO_WEAK_RATIO` of `shorts-proposals.ts`) | The topics come from `segmentTopics`. At each step of the greedy pick, a window of a topic nobody was picked from yet is taken before the best window when its score is within 0.6 of the best. A second pick about a topic is therefore returned only when no other topic has a candidate that close. The scores of the picks never rise along the pick order, so `pickAutomatic`, which sorts by score, keeps the order. | `topic-repeat` (breakdown only) |
+
+Only the bonuses and the reasons of the first version appear in the `reasons` list that the panel shows as "why". The penalties and the diversity
+pass appear in the score breakdown (`suggestClips(input, { explain: true })` fills `signals` of each suggestion, which is never stored), and their
+texts are in `REASON_TEXT` in both languages for any view that wants to show them. Options `weights` (a partial override) and `diversity: false`
+exist for the tests and the bench.
+
+**How the weights were chosen.** They are reasoned defaults, not fitted: each is a fraction of the 0 to 1 scale of the base score, ordered by how
+much the signal is believed to matter (hook above centrality above reaction; the intro penalty and greeting penalty large enough to move a
+window out of the first place when everything else is equal, the pronoun penalty small because the heuristic is crude). They were tuned only so
+that the hand-built unit fixtures (`tests/unit/clip-signals.test.ts`) and the synthetic bench transcripts (`scripts/bench-clips.ts`) rank
+sensibly: a weight set to 0 must change the ranking of the fixture built for it. During tuning a few list entries were removed because they fired
+on ordinary prose of the older fixtures ("most", "only", "ever" as superlatives).
+
+**What was not judged by a human.** No person has looked at the proposals of a real episode with these signals. The repository holds no recorded
+transcript, so the bench runs on two synthetic episodes (English and Polish, 58 minutes) that were written to contain the things the signals
+look for; a sensible ranking on them shows that the wiring works, not that the proposals are good. The word lists are short and
+language-specific, the keyword count ignores meaning, a podcast whose best line is in the intro loses it, and a cough or a door on the other
+track looks like a laugh. The quality of the ranking on real speech is unmeasured. The way to measure it is to run the same picker on real episodes
+and have the host mark the proposals good or bad; until then the weights stay what they are here.

@@ -11,6 +11,7 @@ import {
   type Tile,
 } from "../../shared/layout.js";
 import { sceneAt, type Scene } from "../../shared/scenes.js";
+import { studioLookId } from "../../shared/studio-scene.js";
 import { h } from "../lib/dom.js";
 import { t } from "../i18n/index.js";
 import type { Stage } from "./stage.js";
@@ -33,6 +34,11 @@ export interface PreviewSource extends LayoutSource {
   name: string;
   /** URL of the 480p proxy on the project timeline. */
   video: string | null;
+  /**
+   * Set on the studio look of a camera (id `studioLookId(camera)`, ADR 0001, D18): the camera's proxy underneath and, over it, each studio segment's proxy
+   * while its window `s`..`e` (ms on the project timeline, `studioWindow`) lasts. Outside every window the camera shows, never a black or held picture.
+   */
+  studio?: { segments: { video: string; s: number; e: number }[] };
   /** Set for a participant without a camera: the name the card shows. The card is drawn here, there is no video. */
   card?: string;
 }
@@ -55,10 +61,17 @@ export interface LayoutPreview {
   dispose(): void;
 }
 
+interface Layers {
+  raw: HTMLVideoElement | null;
+  segments: { video: HTMLVideoElement; s: number; e: number }[];
+}
+
 interface Entry {
   source: PreviewSource;
-  /** The tile: a video of the proxy, or a plain box when the proxy is gone. */
+  /** The tile: a video of the proxy, or a plain box when the proxy is gone; for a studio look, the box that holds the camera and the studio pictures. */
   tile: HTMLElement;
+  /** A studio look only. */
+  layers: Layers | null;
   /** A second copy of the picture for a blurred background, made when one is first needed. */
   backdrop: HTMLVideoElement | null;
 }
@@ -101,6 +114,21 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
   const backdropLayer = h("div", { class: "lay-backdrop" });
   container.append(backdropLayer);
   for (const source of sources) {
+    if (source.studio !== undefined) {
+      const layers: Layers = {
+        raw: source.video ? makeVideo(source.video, "pj-lay-look-cam", "lay-look-video") : null,
+        segments: source.studio.segments.map((segment) => ({ ...segment, video: makeVideo(segment.video, "pj-lay-look-seg", "lay-look-video") })),
+      };
+      for (const segment of layers.segments) {
+        segment.video.hidden = true;
+        for (const type of ["loadeddata", "seeked", "canplay"]) segment.video.addEventListener(type, () => updateLooks(audio.currentTime * 1000));
+      }
+      const box = h("div", { class: "lay-tile lay-look", "data-testid": "pj-lay-look", "data-source": source.id, "data-via": "camera" }, h("div", { class: "lay-look-stage" }, ...[layers.raw, ...layers.segments.map((segment) => segment.video)].filter((video): video is HTMLVideoElement => video !== null)));
+      box.hidden = true;
+      container.append(box);
+      entries.set(source.id, { source, tile: box, backdrop: null, layers });
+      continue;
+    }
     const tile = source.card !== undefined
       ? makeCard(source.card)
       : source.video
@@ -109,7 +137,7 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
     tile.dataset.source = source.id;
     tile.hidden = true;
     container.append(tile);
-    entries.set(source.id, { source, tile, backdrop: null });
+    entries.set(source.id, { source, tile, backdrop: null, layers: null });
   }
 
   let appliedScene: Scene | null = null;
@@ -141,8 +169,13 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
     container.style.setProperty("--lay-bleed", `${(blur * 2).toFixed(2)}px`);
   }
 
+  /** What a scene draws for source `id`: the studio look of a camera when the scene asks for it and the camera has one, else the source itself. */
+  const entryFor = (scene: Scene, id: string): Entry | undefined => (scene.look === "studio" ? entries.get(studioLookId(id)) : undefined) ?? entries.get(id);
+  const videosOf = (entry: Entry): HTMLVideoElement[] => (entry.layers ? [...(entry.layers.raw ? [entry.layers.raw] : []), ...entry.layers.segments.map((segment) => segment.video)] : entry.tile instanceof HTMLVideoElement ? [entry.tile] : []);
+
   const backdropOf = (entry: Entry): HTMLVideoElement | null => {
-    if (!entry.source.video) return null;
+    // a studio picture is a finished scene of its own: the blurred background of a studio look stays the plain colour, as a name card's does
+    if (!entry.source.video || entry.layers) return null;
     if (!entry.backdrop) {
       entry.backdrop = makeVideo(entry.source.video, "pj-lay-bg-video", "lay-bg-video");
       entry.backdrop.hidden = true;
@@ -169,7 +202,7 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
     styleBackground();
     const shown = new Set<HTMLVideoElement>();
     const canvas = CANVASES[state.aspect];
-    const layoutSources = scene ? scene.sources.map((id) => entries.get(id)?.source).filter((source): source is PreviewSource => source !== undefined) : [];
+    const layoutSources = scene ? scene.sources.map((id) => entryFor(scene, id)?.source).filter((source): source is PreviewSource => source !== undefined) : [];
     const { tiles } = scene && layoutSources.length > 0
       ? computeTiles({ layout: scene.layout, canvas, sources: layoutSources, ...(scene.fit ? { fit: scene.fit } : {}), background: state.background })
       : { tiles: [] as Tile[] };
@@ -178,15 +211,22 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
       const entry = entries.get(tile.sourceId);
       if (!entry) return;
       placed.add(tile.sourceId);
-      Object.assign(entry.tile.style, tileCss(tile, canvas));
+      const css = tileCss(tile, canvas);
+      Object.assign(entry.tile.style, css);
+      // a studio look is a 16:9 picture (the camera is cropped to its shape first, as in the render) that the tile crops: the stage is that picture, sized and moved so the tile shows the crop
+      if (entry.layers) {
+        const stageBox = entry.tile.firstElementChild as HTMLElement;
+        const pct = (value: number): string => `${(100 * value).toFixed(4)}%`;
+        Object.assign(stageBox.style, { width: pct(tile.sourceSize.w / tile.crop.w), height: pct(tile.sourceSize.h / tile.crop.h), left: pct(-tile.crop.x / tile.crop.w), top: pct(-tile.crop.y / tile.crop.h) });
+      }
       entry.tile.style.zIndex = String(index + 1);
       entry.tile.hidden = false;
-      if (entry.tile instanceof HTMLVideoElement) shown.add(entry.tile);
+      for (const video of videosOf(entry)) shown.add(video);
     });
     for (const [id, entry] of entries) {
       if (placed.has(id)) continue;
       entry.tile.hidden = true;
-      if (entry.tile instanceof HTMLVideoElement && !entry.tile.paused) entry.tile.pause();
+      for (const video of videosOf(entry)) if (!video.paused) video.pause();
     }
     // a blurred background is the featured picture, as the renderer draws it
     const featured = state.background.kind === "blur" ? tiles[0]?.sourceId : undefined;
@@ -198,6 +238,7 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
       else if (!backdrop.paused) backdrop.pause();
     }
     container.dataset.layout = scene ? scene.layout : "";
+    container.dataset.look = scene?.look ?? "";
     container.dataset.sceneStart = scene ? String(scene.s) : "";
     container.dataset.tiles = String(tiles.length);
     return shown;
@@ -215,9 +256,9 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
         const next = state.scenes[index] as Scene;
         if (next.s > ms + WARM_AHEAD_MS) break;
         next.sources.forEach((id, order) => {
-          const entry = entries.get(id);
+          const entry = entryFor(next, id);
           if (!entry) return;
-          if (entry.tile instanceof HTMLVideoElement && !visible.has(entry.tile)) wanted.add(entry.tile);
+          for (const video of videosOf(entry)) if (!visible.has(video)) wanted.add(video);
           // the featured picture of a blurred background is a second copy of that source
           const backdrop = order === 0 && state.background.kind === "blur" ? backdropOf(entry) : null;
           if (backdrop && !visible.has(backdrop)) wanted.add(backdrop);
@@ -227,6 +268,27 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
     for (const video of warm) if (!wanted.has(video) && !visible.has(video) && !video.paused) video.pause();
     warm = wanted;
     for (const video of warm) syncOne(video, ms, false);
+  }
+
+  /**
+   * The studio look of each placed camera at `ms`: the studio picture of the segment whose window holds the instant (the later one where two
+   * do), else the camera. A studio picture that has not shown a frame yet (still seeking) is kept hidden, so the camera stands in for it and
+   * no black or stale frame appears; `data-via` says which one is on screen.
+   */
+  function updateLooks(ms: number): void {
+    for (const entry of entries.values()) {
+      const layers = entry.layers;
+      if (!layers || entry.tile.hidden) continue;
+      let top = -1;
+      layers.segments.forEach((segment, index) => {
+        if (ms >= segment.s && ms <= segment.e) top = index;
+      });
+      const ready = top >= 0 && (layers.segments[top] as Layers["segments"][number]).video.readyState >= 2 && !(layers.segments[top] as Layers["segments"][number]).video.seeking;
+      layers.segments.forEach((segment, index) => {
+        segment.video.hidden = !(ready && index === top);
+      });
+      entry.tile.dataset.via = ready ? "studio" : "camera";
+    }
   }
 
   function tick(ms: number, hard = false): void {
@@ -244,6 +306,7 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
       for (const video of visible) syncOne(video, ms, hard);
     }
     warmUp(ms);
+    updateLooks(ms);
   }
 
   const onAudio = (): void => tick(audio.currentTime * 1000);
@@ -305,13 +368,15 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
       const landed = Math.abs(audio.currentTime * 1000 - ms) < 2 ? ms : audio.currentTime * 1000;
       tick(landed, true);
       await Promise.all([...visible].map((video) => shown(video)));
+      // a studio picture that was still seeking took the camera's place until now
+      updateLooks(landed);
     },
     dispose() {
       disposed = true;
       for (const type of ["play", "pause", "seeked", "ratechange"]) audio.removeEventListener(type, onAudio);
       resize.disconnect();
       for (const entry of entries.values()) {
-        for (const video of [entry.tile, entry.backdrop]) {
+        for (const video of [...videosOf(entry), entry.backdrop]) {
           if (video instanceof HTMLVideoElement) {
             video.pause();
             video.removeAttribute("src");

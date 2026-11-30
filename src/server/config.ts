@@ -141,6 +141,15 @@ function number(env: Env, key: string, fallback: number, min: number, max: numbe
   return value;
 }
 
+/** `LLM_PRICE_INPUT_USD_PER_MTOK` and `LLM_PRICE_OUTPUT_USD_PER_MTOK`: what the host pays per million tokens; nothing when neither is set. */
+function llmPrice(env: Env): Pick<LlmSettings, "priceInUsdPerMTok" | "priceOutUsdPerMTok"> {
+  const input = text(env, "LLM_PRICE_INPUT_USD_PER_MTOK");
+  const output = text(env, "LLM_PRICE_OUTPUT_USD_PER_MTOK");
+  if (input === undefined && output === undefined) return {};
+  if (input === undefined || output === undefined) throw new Error("set both LLM_PRICE_INPUT_USD_PER_MTOK and LLM_PRICE_OUTPUT_USD_PER_MTOK, or neither");
+  return { priceInUsdPerMTok: number(env, "LLM_PRICE_INPUT_USD_PER_MTOK", 0, 0, 10_000), priceOutUsdPerMTok: number(env, "LLM_PRICE_OUTPUT_USD_PER_MTOK", 0, 0, 10_000) };
+}
+
 /**
  * The language model settings; null when no model is configured: `LLM_URL` is empty, or (`LLM_PROVIDER=anthropic`) there is no
  * key. A key comes from `LLM_API_KEY` or from the file `LLM_API_KEY_FILE` (a Docker or Kubernetes secret), never both; for
@@ -184,6 +193,8 @@ function loadLlm(env: Env): LlmSettings | null {
     shortsTimeoutMs: integer(env, "SHORTS_TIMEOUT_MS", DEFAULT_SHORTS_TIMEOUT_MS, 1000, 600_000),
     provider,
     apiKey,
+    // the price shown before a priced click: both or neither, so a half-set price cannot give a wrong total
+    ...llmPrice(env),
   };
 }
 
