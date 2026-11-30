@@ -75,23 +75,27 @@ export function audioProgramGraph(inputs: number, kept: Range[], totalMs: number
     lines.push(`[mix]atrim=start=${sec((kept[0] as Range).s)}:end=${sec((kept[0] as Range).e)},asetpts=PTS-STARTPTS[cat]`);
   } else {
     lines.push(`[mix]asplit=${kept.length}${kept.map((_, i) => `[s${i}]`).join("")}`);
+    // where each piece starts in the program (ms): the joins overlap
+    const starts: number[] = [];
+    kept.forEach((range, i) => starts.push(i === 0 ? 0 : (starts[i - 1] as number) + (kept[i - 1] as Range).e - (kept[i - 1] as Range).s - overlapMs));
     kept.forEach((range, i) => {
       const length = range.e - range.s;
       const fade = Math.min(fadeMs, length / 2);
       const f = [`atrim=start=${sec(range.s)}:end=${sec(range.e)}`, "asetpts=PTS-STARTPTS"];
-      // with crossfaded joins only the outer edges get a fade; the joins are handled by acrossfade
+      // with crossfaded joins each piece fades over the overlap at the joins and is delayed to its place, and the pieces are mixed:
+      // the same linear crossfade as acrossfade, without it (acrossfade after an asplit deadlocks ffmpeg 6.1)
       const inner = overlapMs > 0;
       if (fade > 0 && range.s > 0 && (!inner || i === 0)) f.push(`afade=t=in:st=0:d=${sec(fade)}`);
       if (fade > 0 && range.e < totalMs && (!inner || i === kept.length - 1)) f.push(`afade=t=out:st=${sec(length - fade)}:d=${sec(fade)}`);
+      if (inner) {
+        if (i > 0) f.push(`afade=t=in:st=0:d=${sec(overlapMs)}`);
+        if (i < kept.length - 1) f.push(`afade=t=out:st=${sec(length - overlapMs)}:d=${sec(overlapMs)}`);
+        if (starts[i]) f.push(`adelay=delays=${(starts[i] as number).toFixed(3)}:all=1`);
+      }
       lines.push(`[s${i}]${f.join(",")}[k${i}]`);
     });
     if (overlapMs > 0) {
-      let previous = "[k0]";
-      for (let i = 1; i < kept.length; i++) {
-        const out = i === kept.length - 1 ? "[cat]" : `[x${i}]`;
-        lines.push(`${previous}[k${i}]acrossfade=d=${sec(overlapMs)}:c1=tri:c2=tri${out}`);
-        previous = out;
-      }
+      lines.push(`${kept.map((_, i) => `[k${i}]`).join("")}amix=inputs=${kept.length}:normalize=0:duration=longest[cat]`);
     } else {
       lines.push(`${kept.map((_, i) => `[k${i}]`).join("")}concat=n=${kept.length}:v=0:a=1[cat]`);
     }
