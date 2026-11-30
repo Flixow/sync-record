@@ -8,10 +8,9 @@ afterEach(() => {
   h = null; // the browser stubs stay: uploads and timers of this room may still be winding down
 });
 
-async function joinedRoom(options: Parameters<typeof createHarness>[0] = {}, headphones: "yes" | "skipped" = "yes"): Promise<Harness> {
+async function joinedRoom(options: Parameters<typeof createHarness>[0] = {}, headphones: "yes" | "no" = "yes"): Promise<Harness> {
   h = createHarness({ callEnabled: true, ...options });
   await h.room.init();
-  h.room.setConsent(true);
   h.room.setHeadphones(headphones);
   await h.room.joinConversation();
   return h;
@@ -35,18 +34,18 @@ describe("a collector without a conversation", () => {
 });
 
 describe("joining the conversation without the recording setup", () => {
-  it("asks for the microphone itself and joins before consent or headphones are settled", async () => {
+  it("asks for the microphone itself and joins before the headphones are answered", async () => {
     h = createHarness({ callEnabled: true });
     // no permission yet: the browser's permission query says "prompt"
     vi.stubGlobal("navigator", { ...navigator, permissions: { query: async () => ({ state: "prompt" }) } });
     await h.room.init();
     expect(h.room.permission).toBe("unknown");
-    expect(h.room.consent).toBe(false);
     await h.room.joinConversation();
     expect(h.room.permission).toBe("granted");
     expect(h.room.call?.connected).toBe(true);
     expect(published(h, "microphone")).toHaveLength(1);
-    expect(h.room.missingToStart.length).toBeGreaterThan(0); // consent and headphones can still follow
+    expect(h.room.headphones).toBe("unset"); // optional: nothing is asked for before the call
+    expect(h.room.missingToStart).toEqual([]); // the microphone is all a recording needs
   });
 
   it("does not join when the microphone is refused", async () => {
@@ -75,7 +74,7 @@ describe("what the call sends for the microphone (echo policy)", () => {
   });
 
   it("without headphones: a separate processed capture of the device, unmuted; the recorded mic stays raw", async () => {
-    const harness = await joinedRoom({}, "skipped");
+    const harness = await joinedRoom({}, "no");
     await until(() => published(harness, "microphone").length === 1, "mic published");
     expect(harness.opened.processedMic).toBe(1);
     const processed = harness.processedMics[0]?.getAudioTracks()[0];
@@ -90,7 +89,7 @@ describe("what the call sends for the microphone (echo policy)", () => {
   });
 
   it("confirming headphones later switches the call to the raw clone and closes the extra capture", async () => {
-    const harness = await joinedRoom({}, "skipped");
+    const harness = await joinedRoom({}, "no");
     await until(() => published(harness, "microphone").length === 1);
     harness.room.setHeadphones("yes");
     const [raw] = harness.mics.map((stream) => stream.getAudioTracks()[0]);
@@ -99,7 +98,7 @@ describe("what the call sends for the microphone (echo policy)", () => {
   });
 
   it("when the recorded track turned out processed too: drops the extra capture, joins muted, tells the participant", async () => {
-    const harness = await joinedRoom({ rawMicProcessed: true }, "skipped");
+    const harness = await joinedRoom({ rawMicProcessed: true }, "no");
     await until(() => harness.room.notices.some((notice) => notice.text.includes("headphones")), "notice");
     expect(harness.processedMics[0]?.getAudioTracks()[0]?.readyState).toBe("ended");
     await until(() => harness.room.call?.micMuted === true, "muted");
@@ -133,7 +132,7 @@ describe("host mute", () => {
 
 describe("the \"joined muted\" banner", () => {
   it("is not shown to somebody who muted themselves: that was their own choice", async () => {
-    const harness = await joinedRoom({}, "skipped"); // no headphones confirmed, so the call has its own processed capture and joins unmuted
+    const harness = await joinedRoom({}, "no"); // no headphones confirmed, so the call has its own processed capture and joins unmuted
     expect(harness.room.call?.micMuted).toBe(false);
     await harness.room.call?.toggleMic();
     expect(harness.room.call?.micMuted).toBe(true);
@@ -141,7 +140,7 @@ describe("the \"joined muted\" banner", () => {
   });
 
   it("is shown when the echo policy joined them muted, and goes away with the first unmute", async () => {
-    const harness = await joinedRoom({ rawMicProcessed: true }, "skipped");
+    const harness = await joinedRoom({ rawMicProcessed: true }, "no");
     await until(() => harness.room.call?.micMuted === true, "muted by the policy");
     await harness.room.call?.leave();
     await harness.room.joinConversation(); // the processed recording is known now: the call joins muted

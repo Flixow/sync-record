@@ -88,8 +88,8 @@ test("a quiet microphone is lifted for the others by its owner, a voice is loude
   const hostSeat = await rooms.createSession("Hanna", "en", { browser: normalBrowser, init: [tapSpeakers] });
   const { sessionId, page: host } = hostSeat;
   const { page: quiet } = await rooms.joinAsGuest(hostSeat.invite, "Cichy", "en", { browser: quietBrowser });
-  await prepareRecorder(host, "confirm");
-  await prepareRecorder(quiet, "confirm"); // headphones: the call sends the raw recorded microphone, the route of a quiet guest
+  await prepareRecorder(host, true);
+  await prepareRecorder(quiet, true); // headphones: the call sends the raw recorded microphone, the route of a quiet guest
   await joinCall(host);
   await joinCall(quiet);
   await expectCallTiles([host, quiet], 2);

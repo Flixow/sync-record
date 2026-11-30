@@ -26,7 +26,7 @@ interface WaitingRow {
 }
 
 /**
- * Who is in the room and what the host can do about it (ADR 0001, D3, D4, D6): the seat counter, the lobby and lock switches,
+ * Who is in the room and what the host can do about it (ADR 0001, D3, D4, D6): the seat counter, the lobby, lock and auto take switches,
  * the waiting list with Admit and Deny, the people with Mute and Remove, "Mute everyone", and for a guest "Leave the session".
  * Rows are created once per person, so a press or a focus survives every update of the roster.
  */
@@ -38,6 +38,8 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
   lobbyInput.addEventListener("change", () => void room.setLobby(lobbyInput.checked));
   const lockInput = h("input", { type: "checkbox", id: "toggle-lock", role: "switch", "data-testid": "toggle-lock" });
   lockInput.addEventListener("change", () => void room.setLocked(lockInput.checked));
+  const autoTakeInput = h("input", { type: "checkbox", id: "toggle-auto-take", role: "switch", "data-testid": "toggle-auto-take" });
+  autoTakeInput.addEventListener("change", () => void room.setAutoTake(autoTakeInput.checked));
   const muteAll = h("button", { type: "button", class: "btn btn-small", "data-testid": "mute-all", onclick: () => void room.muteAll() }, t("mod.muteAll"));
   const muteAllBlock = h("div", { class: "stack" }, muteAll, h("p", { class: "hint" }, t("mod.muteAll.hint")));
   const settings = h(
@@ -45,6 +47,7 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
     { class: "stack", role: "group", "aria-label": t("mod.settings") },
     h("label", { class: "check", for: "toggle-lobby" }, lobbyInput, h("span", {}, t("mod.lobby"))),
     h("label", { class: "check", for: "toggle-lock" }, lockInput, h("span", {}, t("mod.lock"))),
+    h("label", { class: "check", for: "toggle-auto-take" }, autoTakeInput, h("span", {}, t("mod.autoTake"))),
     muteAllBlock,
   );
 
@@ -132,6 +135,7 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
     settings.hidden = !host;
     lobbyInput.checked = room.session.settings.lobby;
     lockInput.checked = room.session.settings.locked;
+    autoTakeInput.checked = room.session.settings.autoTake;
     muteAllBlock.hidden = !callEnabled; // the hint talks about a conversation: no conversation, no hint
     muteAll.hidden = !canMuteAll(host, callEnabled, entries);
 

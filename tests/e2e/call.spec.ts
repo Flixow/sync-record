@@ -5,6 +5,7 @@ import {
   expectCallTiles,
   expectRecordedTracks,
   joinCall,
+  openPanel,
   launchE2EBrowser,
   participantByName,
   prepareRecorder,
@@ -44,17 +45,16 @@ test("two participants talk in the conversation next to the recording, which is 
   const { page: host, sessionId } = hostSeat;
   const { page: guest } = guestSeat;
 
-  // ---- the conversation card is there from the start; here the setup is finished first (joining without it is the last test) ----
+  // ---- the host's conversation card is there from the start; the guest came through the pre-join screen and is in the call by itself ----
   await expect(host.getByTestId("call-join")).toBeVisible();
   await prepareRecorder(host);
   await prepareRecorder(guest);
   await expect(host.getByTestId("call-join")).toBeEnabled();
-  await expect(guest.getByTestId("call-join")).toContainText("Dołącz do rozmowy"); // Polish interface
+  await expect(guest.getByTestId("call-leave")).toHaveAttribute("aria-label", "Opuść rozmowę"); // Polish interface
 
-  // ---- both join: two tiles each, the other's camera is decoded video, sound arrives ----
+  // ---- both are in: two tiles each, the other's camera is decoded video, sound arrives ----
   await joinCall(host);
-  await expect(host.getByTestId("call-status")).toContainText(/Nobody else/);
-  await expect(host.getByTestId("call-mute")).toHaveAttribute("aria-label", "Mute"); // headphones skipped: the call has its own processed microphone, joined unmuted
+  await expect(host.getByTestId("call-mute")).toHaveAttribute("aria-label", "Mute"); // no headphones answer: the call has its own processed microphone, joined unmuted
   await joinCall(guest);
   await expectCallTiles([host, guest], 2);
   const remoteVideo = host.locator('[data-testid="call-tile-camera-p2-bartek"] video');
@@ -109,23 +109,17 @@ test("two participants talk in the conversation next to the recording, which is 
   expect(participantByName(manifest, "Hanna").tracks.find((track) => track.kind === "audio")?.endReason).toBe("takeStopped");
 });
 
-test("a guest joins the conversation from a fresh page, without finishing the recording setup", async () => {
+test("a guest who follows the link is in the conversation and ready to record with one click, nothing else to do", async () => {
   const hostSeat = await rooms.createSession("Hanna", "en");
   const { page: guest } = await rooms.joinAsGuest(hostSeat.invite, "Bartek", "en");
 
-  // nothing of the setup is done: no consent, no headphones answer, the microphone not asked for yet
-  await expect(guest.getByTestId("prepare-status")).toHaveAttribute("data-ready", "false");
-  await expect(guest.getByTestId("start-recording")).toHaveCount(0); // recording starts only with a take
-  await expect(guest.getByTestId("call-join")).toBeEnabled();
-
-  await guest.getByTestId("join-conversation").click(); // the label of the button: the click lands on the button
+  // the pre-join screen did everything: the call is joined, the microphone is open, no consent and no headphones question anywhere
   await expect(guest.getByTestId("call-leave")).toBeVisible({ timeout: 30_000 });
   await expect(cameraTiles(guest)).toHaveCount(1);
   await expect(guest.getByTestId("call-error")).toBeHidden();
-
-  // joining did not finish the setup for them: recording is still not possible
-  await expect(guest.getByTestId("prepare-status")).toHaveAttribute("data-ready", "false");
-  await expect(guest.getByTestId("start-recording")).toHaveCount(0);
+  await openPanel(guest, "setup");
+  await expect(guest.getByTestId("prepare-status")).toHaveAttribute("data-ready", "true");
+  for (const gone of ["consent", "hp-confirm", "hp-skip", "start-recording"]) await expect(guest.getByTestId(gone)).toHaveCount(0); // recording starts only with a take
   await expect(guest.getByTestId("rec-badge")).toBeHidden();
   expect(rooms.uncaughtErrors).toEqual([]);
 });

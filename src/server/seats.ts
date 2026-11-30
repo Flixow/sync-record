@@ -36,7 +36,7 @@ export type JoinDecision = { status: "active" | "waiting" } | { refused: "sessio
  * lifetime cap on joins, then the lobby (a waiting person holds no seat, so a full house does not stop them from waiting),
  * else a seat or `session_full`. Callers free abandoned seats before asking.
  */
-export function decideJoin(participants: readonly Seated[], settings: SessionSettings): JoinDecision {
+export function decideJoin(participants: readonly Seated[], settings: Pick<SessionSettings, "lobby" | "locked">): JoinDecision {
   if (settings.locked) return { refused: "session_locked" };
   if (participants.length >= MAX_JOINS_PER_SESSION) return { refused: "join_limit" };
   if (settings.lobby) return waitingCount(participants) >= MAX_WAITING ? { refused: "lobby_full" } : { status: "waiting" };

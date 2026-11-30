@@ -33,7 +33,7 @@ describe("what the conversation sends for a guest who confirmed headphones", () 
     const getUserMedia = stubGetUserMedia();
     await openProcessedMic();
     expect(getUserMedia).toHaveBeenCalledWith({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
-    expect(planMic({ mode: "recorded", headphones: "skipped", recordedProcessed: false }).route).toBe("processed");
+    expect(planMic({ mode: "recorded", headphones: "no", recordedProcessed: false }).route).toBe("processed");
   });
 });
 

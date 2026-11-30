@@ -7,6 +7,7 @@ import {
   type CallTokenResponse,
   type DeclareTrackRequest,
   type FinalizeRequest,
+  type JoinInfoResponse,
   type SettingsResponse,
   type StatusRequest,
   type TakeResponse,
@@ -199,6 +200,13 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
       return;
     }
 
+    if (method === "GET" && rest.length === 1 && rest[0] === "join-info") {
+      claims(req, url, "invite", sid);
+      const info: JoinInfoResponse = await collector.joinInfo(sid);
+      json(res, 200, info);
+      return;
+    }
+
     if (method === "POST" && rest.length === 1 && rest[0] === "claim") {
       const claim = claims(req, url, "claim", sid);
       json(res, 200, await collector.redeemClaim(sid, claim));
@@ -233,7 +241,7 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
       host(req, url, sid);
       const body = await readJson(req, SMALL_BODY_BYTES);
       const patch: UpdateSettingsRequest = {};
-      for (const key of ["lobby", "locked"] as const) {
+      for (const key of ["lobby", "locked", "autoTake"] as const) {
         if (body[key] === undefined) continue;
         if (typeof body[key] !== "boolean") throw new HttpError(400, "invalid_field", { field: key });
         patch[key] = body[key];

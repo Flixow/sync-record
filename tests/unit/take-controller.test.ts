@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { TakeView } from "../../src/shared/protocol.js";
-import { TakeController, sameTake, takeNotice, type TakeFacts } from "../../src/web/lib/take-controller.js";
+import type { SessionSettings, TakeView } from "../../src/shared/protocol.js";
+import { TakeController, autoTakeDue, sameTake, takeNotice, type TakeFacts } from "../../src/web/lib/take-controller.js";
 
 const recording = (number: number, startedAtServerMs = 1000 * number): TakeView => ({ number, state: "recording", takeId: `take-${number}`, startedAtServerMs, endedAtServerMs: null });
 const idle = (number: number): TakeView => ({ number, state: "idle", takeId: null, startedAtServerMs: null, endedAtServerMs: number > 0 ? 5000 : null });
@@ -76,7 +76,7 @@ describe("take event handling matrix", () => {
 describe("take notice", () => {
   const base = { mode: "recorded", status: "active", ended: false, ready: false, recording: false } as const;
   it("tells a not-ready participant since when the take runs and what is missing", () => {
-    expect(takeNotice(recording(4, 123_000), base, ["consent"])).toEqual({ takeNumber: 4, sinceServerMs: 123_000, missing: ["consent"] });
+    expect(takeNotice(recording(4, 123_000), base, ["mic"])).toEqual({ takeNumber: 4, sinceServerMs: 123_000, missing: ["mic"] });
   });
   it("tells a ready one who stopped by hand that only Start is left (nothing missing)", () => {
     expect(takeNotice(recording(4), { ...base, ready: true }, [])).toMatchObject({ missing: [] });
@@ -95,5 +95,28 @@ describe("sameTake", () => {
     expect(sameTake(recording(1), recording(1))).toBe(true);
     expect(sameTake(recording(1), idle(1))).toBe(false);
     expect(sameTake(recording(1), recording(2))).toBe(false);
+  });
+});
+
+describe("auto take", () => {
+  const on: SessionSettings = { lobby: false, locked: false, autoTake: true };
+  const due = (over: { settings?: SessionSettings; take?: TakeView; seatsUsed?: number } = {}): boolean => autoTakeDue({ settings: on, take: idle(0), seatsUsed: 2, ...over });
+
+  it("is due when the host wants it, no take ever ran and a second person has a seat", () => {
+    expect(due()).toBe(true);
+    expect(due({ seatsUsed: 3 })).toBe(true);
+  });
+
+  it("waits for the second person", () => {
+    expect(due({ seatsUsed: 1 })).toBe(false);
+  });
+
+  it("is off when the host turned it off", () => {
+    expect(due({ settings: { ...on, autoTake: false } })).toBe(false);
+  });
+
+  it("never starts a second take: a running take or a stopped one means the host is in charge", () => {
+    expect(due({ take: recording(1) })).toBe(false);
+    expect(due({ take: idle(1) })).toBe(false);
   });
 });

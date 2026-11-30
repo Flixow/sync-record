@@ -189,19 +189,17 @@ function baseURL(): string {
 // ---- the recording setup, the conversation, the take ----
 
 /**
- * Microphone allowed, headphones step answered (skipped, or confirmed: then the call may share the recorder's raw microphone), consent
- * given: the setup says this device is ready to record.
+ * Microphone allowed (the host's page asks for it; a guest's pre-join screen has done so already) and, with `headphones`, the optional
+ * headphones toggle ticked (then the call may share the recorder's raw microphone): the setup says this device is ready to record.
  */
-export async function prepareRecorder(page: Page, headphones: "skip" | "confirm" = "skip"): Promise<void> {
+export async function prepareRecorder(page: Page, headphones = false): Promise<void> {
   await openPanel(page, "setup");
   const allow = page.getByTestId("allow-media");
   const mic = page.getByTestId("mic-select");
   await expect(allow.or(mic)).toBeVisible();
   await allow.click({ timeout: 2000 }).catch(() => undefined); // gone by itself when the browser had already granted access
   await expect(mic).toBeVisible();
-  if (headphones === "skip") await page.getByTestId("hp-skip").click();
-  else await page.getByTestId("hp-confirm").check();
-  await page.getByTestId("consent").check();
+  if (headphones) await page.getByTestId("hp-toggle").check();
   await expect(page.getByTestId("prepare-status")).toHaveAttribute("data-ready", "true");
 }
 
@@ -230,6 +228,29 @@ export async function openPanel(page: Page, panel: Panel): Promise<Locator> {
   return body;
 }
 
+/**
+ * A page that was reloaded in the middle of a take records the rest of it by itself once its microphone is open. A browser that
+ * remembers the permission opens it at once; one that does not shows the allow button of the setup panel, which this presses.
+ */
+export async function resumeRecordingAfterReload(page: Page, timeout = 60_000): Promise<void> {
+  const badge = page.getByTestId("rec-badge");
+  const setupButton = page.getByTestId("panel-setup");
+  const allow = page.getByTestId("allow-media");
+  await expect
+    .poll(
+      async () => {
+        if (await badge.isVisible()) return true;
+        if (await setupButton.isVisible()) {
+          if (!(await page.getByTestId("drawer-setup").isVisible())) await setupButton.click();
+          if (await allow.isVisible()) await allow.click({ timeout: 2000 }).catch(() => undefined);
+        }
+        return false;
+      },
+      { timeout, intervals: [500], message: "the reloaded page records again" },
+    )
+    .toBe(true);
+}
+
 /** Opens the "more" menu of the toolbar (the host's "End session" is in it) and returns it. */
 export async function openMoreMenu(page: Page): Promise<Locator> {
   const menu = page.getByTestId("more-menu");
@@ -248,10 +269,25 @@ export async function openSoundMenu(page: Page): Promise<Locator> {
 
 export const cameraTiles = (page: Page) => page.locator('[data-testid^="call-tile-camera-"]');
 
-/** Joins the conversation and waits until the leave button shows. */
+/**
+ * Joins the conversation and waits until the leave button shows. A guest who came through the pre-join screen joins by itself: the
+ * button is pressed only when it is still the one on the page.
+ */
 export async function joinCall(page: Page): Promise<void> {
-  await page.getByTestId("call-join").click();
-  await expect(page.getByTestId("call-leave")).toBeVisible();
+  await expectConversationCard(page);
+  const leave = page.getByTestId("call-leave");
+  if (!(await leave.isVisible())) await page.getByTestId("call-join").click({ timeout: 2000 }).catch(() => undefined); // gone by itself while we looked
+  await expect(leave).toBeVisible();
+}
+
+/**
+ * The conversation card shows its join button or, once the person is in, its leave button. A guest joins by itself, so which of the two
+ * is on the page at a given moment is a matter of timing; both elements always exist, only one is visible.
+ */
+export async function expectConversationCard(page: Page, timeout = 20_000): Promise<void> {
+  const join = page.getByTestId("call-join");
+  const leave = page.getByTestId("call-leave");
+  await expect.poll(async () => (await join.isVisible()) || (await leave.isVisible()), { timeout, message: "the conversation card shows join or leave" }).toBe(true);
 }
 
 /** Every page shows `count` camera tiles (own and remote) and the first one carries decoded video. */
@@ -283,14 +319,6 @@ export async function startTakeTimed(host: Page, recording: readonly Page[], lab
     slowest = Math.max(slowest, noteTakeStart(`${label}, ${page === host ? "host" : "guest"}`, clicked));
   }
   return slowest;
-}
-
-/** A person who joined a take that is already running: the banner's own "Start recording" puts them into it. */
-export async function joinRunningTake(page: Page, label: string): Promise<number> {
-  const clicked = Date.now();
-  await page.getByTestId("take-banner-start").click();
-  await expect(page.getByTestId("rec-badge")).toBeVisible({ timeout: 60_000 });
-  return noteTakeStart(label, clicked);
 }
 
 /** Every recording on this device has been uploaded completely (the rows of "Recordings on this device"). */

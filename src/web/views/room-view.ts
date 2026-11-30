@@ -15,12 +15,12 @@ import { inviteExpiresAtMs, formatInviteExpiry } from "../lib/invite-expiry.js";
 import { callControls } from "./call-toolbar.js";
 import { callStage } from "./call-stage.js";
 import { drawer, type PanelId } from "./drawer.js";
+import { devicePanel } from "./device-panel.js";
 import { icon, type IconName } from "./icons.js";
 import { banner, card, header } from "./layout.js";
 import { lobbyBanner } from "./lobby-banner.js";
 import { callOnlyNotice, membershipCard } from "./membership-view.js";
 import { peoplePanel } from "./people-panel.js";
-import { selectOptions } from "./select-options.js";
 import { takeBar } from "./take-bar.js";
 
 /** "Screen", and "Screen #2" for the second share of this take. */
@@ -44,28 +44,8 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   // ---- persistent controls --------------------------------------------------
   const button = (testId: string, classes: string, onclick: () => void): HTMLButtonElement =>
     h("button", { type: "button", class: classes, "data-testid": testId, onclick });
-  const checkbox = (id: string, onchange: (checked: boolean) => void): HTMLInputElement => {
-    const input = h("input", { type: "checkbox", id, "data-testid": id });
-    input.addEventListener("change", () => onchange(input.checked));
-    return input;
-  };
-
-  const micSelect = h("select", { id: "mic-select", "data-testid": "mic-select" });
-  micSelect.addEventListener("change", () => void room.selectMic(micSelect.value));
-  const camSelect = h("select", { id: "cam-select", "data-testid": "cam-select" });
-  camSelect.addEventListener("change", () => void room.selectCamera(camSelect.value));
-  const camCheck = checkbox("want-camera", (checked) => void room.setWantCamera(checked));
-  const hpCheck = checkbox("hp-confirm", (checked) => room.setHeadphones(checked ? "yes" : "unset"));
-  const consentCheck = checkbox("consent", (checked) => room.setConsent(checked));
-  const meterFill = h("div", { class: "meter-fill" });
-  const meter = h("div", { class: "meter", role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "0" }, meterFill);
-  const preview = h("video", { class: "preview", playsinline: true, autoplay: true, "data-testid": "camera-preview" });
-  preview.muted = true;
-
-  const allowButton = button("allow-media", "btn btn-primary", () => void room.requestPermissions());
   const hpTestButton = button("hp-test", "btn btn-small", () => void room.runBleedTest());
-  const hpSkipButton = button("hp-skip", "btn btn-small btn-ghost", () => room.setHeadphones("skipped"));
-  const hpUndoButton = button("hp-undo", "btn btn-small", () => room.setHeadphones("unset"));
+  const devices = devicePanel(room);
   // The take's Stop is the host's "Stop take"; this one ends only this person's own recording and the take goes on, so it is quiet.
   const stopButton = button("stop-recording", "btn btn-ghost", () => {
     if (confirm(t("rec.stopConfirm"))) void room.stopMine("stopped");
@@ -88,7 +68,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   // ---- containers -----------------------------------------------------------
   const banners = h("div", { class: "banners" });
   const devicesBody = h("div", { class: "stack" });
-  const hpBody = h("div", { class: "stack" });
+  const hpTestBody = h("div", { class: "stack" });
   const storageBody = h("div", { class: "stack" });
   const recordingBody = h("div", { class: "stack" });
   const trackList = h("ul", { class: "plain-list" });
@@ -99,29 +79,14 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const localBody = h("ul", { class: "plain-list local-list", "data-testid": "local-recordings" });
   const inviteBody = h("div", { class: "stack" });
 
-  const consentBlock = h(
-    "div",
-    { class: "stack" },
-    h(
-      "ul",
-      { class: "consent-list" },
-      h("li", {}, t("consent.what")),
-      h("li", {}, t("consent.where", { host: location.host })),
-      h("li", {}, t("consent.visible")),
-      h("li", {}, t("consent.local")),
-    ),
-    h("label", { class: "check", for: "consent" }, consentCheck, h("span", {}, t("consent.check"))),
-  );
-
   const prepareStatus = h("p", { class: "prepare-status", role: "status", "data-testid": "prepare-status" });
   const setupCard = card(
     t("setup.title"),
     h("p", { class: "hint" }, t("setup.lead")),
     prepareStatus,
     h("section", { class: "step" }, h("h3", {}, t("setup.devices.title")), devicesBody),
-    h("section", { class: "step" }, h("h3", {}, t("hp.title")), hpBody),
+    h("section", { class: "step" }, h("h3", {}, t("hp.title")), hpTestBody),
     h("section", { class: "step" }, h("h3", {}, t("st.title")), storageBody),
-    h("section", { class: "step" }, h("h3", {}, t("consent.title")), consentBlock),
   );
   setupCard.classList.add("card-secondary");
   setupCard.dataset.testid = "prepare-card";
@@ -160,9 +125,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   for (const [element, slot] of slots) element.dataset.slot = slot;
 
   // static texts of persistent buttons
-  allowButton.textContent = t("setup.allow");
-  hpSkipButton.textContent = t("hp.skip");
-  hpUndoButton.textContent = t("hp.undo");
   stopButton.textContent = t("rec.stop");
   beepButton.textContent = t("rec.beep");
   highlightButton.textContent = t("rec.highlight");
@@ -172,7 +134,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   refreshButton.textContent = t("res.refresh");
   copyButton.textContent = t("room.invite.copy");
   retryLockButton.textContent = t("room.lock.retry");
-  meter.setAttribute("aria-label", t("setup.level"));
 
   // ---- static layout --------------------------------------------------------
   const micText = h("strong");
@@ -261,55 +222,23 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   let setupOffered = false;
 
   // ---- update helpers -------------------------------------------------------
+  /** The one device panel sits in the lobby card while the person waits, and in the setup card once they have a seat. */
   function updateDevices(): void {
-    if (room.permission !== "granted") {
-      setChildren(
-        devicesBody,
-        room.permission === "denied" ? banner("error", t("setup.denied"), "permission-denied") : h("p", { class: "hint" }, t("setup.allowHint")),
-        room.deviceError ? banner("error", room.deviceError) : null,
-        room.permission === "denied" ? null : allowButton,
-      );
-      return;
-    }
-    selectOptions(micSelect, room.devices.mics, room.micId, t("setup.mic"));
-    selectOptions(camSelect, room.devices.cameras, room.camId, t("setup.camera"));
-    camCheck.checked = room.wantCamera;
-    if (preview.srcObject !== room.previewCamera) preview.srcObject = room.previewCamera;
-    const hasCamera = room.devices.cameras.length > 0;
-    setChildren(
-      devicesBody,
-      room.deviceError ? banner("error", room.deviceError) : null,
-      h("label", { for: "mic-select" }, t("setup.mic")),
-      micSelect,
-      meter,
-      h("label", { class: "check", for: "want-camera" }, camCheck, h("span", {}, t("setup.recordCamera"))),
-      hasCamera ? h("label", { for: "cam-select" }, t("setup.camera")) : h("p", { class: "hint" }, t("setup.noCameraFound")),
-      hasCamera ? camSelect : null,
-      room.wantCamera && hasCamera ? preview : null,
-    );
+    const slot = room.session.status === "waiting" ? membership.deviceSlot : devicesBody;
+    if (devices.el.parentElement !== slot) slot.append(devices.el);
+    devices.update();
   }
 
-  function updateHeadphones(): void {
-    hpCheck.checked = room.headphones === "yes";
+  function updateHeadphoneTest(): void {
     hpTestButton.textContent = room.bleedBusy ? t("hp.testing") : t("hp.test");
     hpTestButton.disabled = room.bleedBusy || room.permission !== "granted";
     const bleedKind = room.bleed?.verdict === "bleed" ? "warn" : "info";
     setChildren(
-      hpBody,
-      h("p", {}, t("hp.body")),
-      room.headphones === "skipped"
-        ? h("div", { class: "stack" }, banner("warn", t("hp.skipped"), "hp-skipped"), hpUndoButton)
-        : h(
-            "div",
-            { class: "stack" },
-            h("label", { class: "check", for: "hp-confirm" }, hpCheck, h("span", {}, t("hp.confirm"))),
-            h("p", { class: "hint", "data-testid": "hp-guess" }, t(room.guess.guess === "likely" && !room.headphonesAuto ? "hp.guess.found" : `hp.guess.${room.guess.guess}`, { device: room.guess.matched ?? "" })),
-            h("div", { class: "row" }, hpTestButton, hpSkipButton),
-            room.permission !== "granted" ? h("p", { class: "hint" }, t("hp.testNeedsMic")) : null,
-            room.bleed
-              ? banner(bleedKind, room.bleed.verdict === "bleed" ? t("hp.bleed", { db: Math.round(room.bleed.riseDb) }) : t("hp.quiet"), "hp-bleed-result")
-              : null,
-          ),
+      hpTestBody,
+      h("p", { class: "hint" }, t("hp.body")),
+      hpTestButton,
+      room.permission !== "granted" ? h("p", { class: "hint" }, t("hp.testNeedsMic")) : null,
+      room.bleed ? banner(bleedKind, room.bleed.verdict === "bleed" ? t("hp.bleed", { db: Math.round(room.bleed.riseDb) }) : t("hp.quiet"), "hp-bleed-result") : null,
     );
   }
 
@@ -484,7 +413,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     uploadLine.hidden = line === null;
     uploadLine.dataset.mode = line ?? "full";
     if (line) uploadLine.textContent = t(line === "trickle" ? "upload.trickle" : "upload.paused");
-    echoNote.hidden = !(room.mode === "recorded" && room.headphones === "skipped" && room.call?.connected === true && !echoDismissed);
+    echoNote.hidden = !(room.mode === "recorded" && room.headphones !== "yes" && room.call?.connected === true && !echoDismissed);
   }
 
   function update(): void {
@@ -545,6 +474,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     }
 
     if (outside) membership.update();
+    if (screen === "lobby") updateDevices();
     if (!inRoom) {
       if (!localCard.hidden) updateLocal();
       return;
@@ -603,20 +533,9 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     prepareStatus.dataset.ready = String(missing.length === 0);
     prepareStatus.textContent = missing.length === 0 ? t("setup.status.ready") : t("setup.status.missing", { list: missing.join(", ") });
     updateDevices();
-    updateHeadphones();
+    updateHeadphoneTest();
     updateStorage();
   }
-
-  let meterAriaAt = 0;
-  const stopLevel = room.onLevel((level) => {
-    const percent = Math.round(level * 100);
-    meterFill.style.width = `${percent}%`;
-    const now = performance.now();
-    if (now - meterAriaAt >= 250) {
-      meterAriaAt = now;
-      meter.setAttribute("aria-valuenow", String(percent));
-    }
-  });
 
   const heading = h("h1", { class: "page-title", "data-testid": "session-id" }, t("room.session", { id: room.sid.slice(0, 8) }));
   // The page of cards: the lobby and the other screens of somebody who is not in the room, and the results after the session.
@@ -628,7 +547,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const ticker = window.setInterval(() => {
     if (!el.isConnected) {
       window.clearInterval(ticker);
-      stopLevel();
+      devices.dispose();
       unsubscribePrefs();
       controls.dispose();
       stage.dispose();

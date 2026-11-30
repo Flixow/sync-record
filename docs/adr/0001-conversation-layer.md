@@ -57,8 +57,8 @@ recording(n) --session end--> idle (take n gets endedAtMs)
 
 Client behaviour (contract for `Room`):
 
-1. Participants **pre-consent** in the conversation: consent, headphones/bleed confirmation and the storage check are done *before* the take, in the setup card, exactly as today. A participant who is `ready` (mic allowed, consent ticked, headphones confirmed or explicitly skipped) **starts recording automatically** on the `take` event with state `recording`, for every take. The take is one click for the host. There is no "Start recording" button outside a running take: in setup a ready participant sees "You are ready: your recording starts by itself when the host starts a take".
-2. A participant who is not ready (a late join of a running take) or who stopped their own recording mid-take sees a banner "A take is running. You are not recording" (no ticking time: the take card holds the one clock) with the list of what is missing and a **Start recording** button (a late start; late join of a running take is a normal path, not an error). The host's roster shows who is not recording.
+1. Participants **ready** in the conversation: the pre-join screen (guests) or the setup card (host) opens the microphone and, optionally, the camera; there is no consent step and no headphones step (D10). A participant who is `ready` (`missingToStart` is only the microphone) **starts recording automatically** on the `take` event with state `recording`, for every take. The take is one click for the host. There is no "Start recording" button outside a running take: in setup a ready participant sees "You are ready: your recording starts by itself when the host starts a take".
+2. A participant who is not ready (no microphone) or who stopped their own recording mid-take sees the banner below; a guest who comes through the pre-join screen while a take runs starts by itself as soon as they are in. A participant who stopped their own recording mid-take sees a banner "A take is running. You are not recording" (no ticking time: the take card holds the one clock) with the list of what is missing and a **Start recording** button (a late start; late join of a running take is a normal path, not an error). The host's roster shows who is not recording.
 3. The take stops for everyone on `take` event `idle` (`EndReason: takeStopped`). The session and the call go on; the participant returns to the setup state with devices re-opened. A participant can still stop their own recording while a take runs, with the secondary button "Stop my recording only" (with confirmation: it stops only that person's tracks, the take goes on), and start again with the banner's Start recording.
 4. The screen picker needs each person's own click (browser rule). A participant who is sharing in the call when a take starts is recorded from that same share (D8); one who is not sees "Share screen" as before.
 5. `End session for everyone` stays a separate, final host action. It also stops a running take. It lives in the host controls of the Takes card as a secondary button with a confirmation; a host on a call-only device also gets the take controls and End session.
@@ -79,7 +79,7 @@ All host-only (`host_only` otherwise). Routes in "API" below.
 
 Two entry paths on the room page, both reach the call with one click:
 
-- **Recorded participant** (Chromium desktop, the existing support check passes): "Join the conversation" asks for the microphone (and camera) itself; consent, headphones and storage can be completed afterwards, before a take. The call uses the setup preview tracks (clones), as before.
+- **Recorded participant** (Chromium desktop, the existing support check passes): the pre-join screen asks for the microphone (and camera) on landing and shows the picture and the level; one click joins, and the call is joined by itself once the person has a seat (a guest in the lobby joins when admitted). Devices stay open in the lobby. The call uses the setup preview tracks (clones), as before.
 - **Call-only participant** (the recording support check fails: Safari, Firefox, phone, no OPFS): the room page no longer refuses them. They get the conversation card only, with their own `getUserMedia` capture **with echo cancellation, noise suppression and auto gain on** (there is no recording to protect), and a notice that this device cannot be recorded and to open the link in Chrome or Edge on a computer to be recorded. They occupy a seat, are marked `call only` in the roster (`RosterEntry.callOnly`), and cannot start a take. The host sees a hint naming the call-only participants who will not be recorded. The page still checks `RTCPeerConnection`; without it the old "not supported" screen stays.
 
 ### D8. Screen share is decoupled from takes (one picker, one capture)
@@ -89,8 +89,8 @@ Two entry paths on the room page, both reach the call with one click:
 ### D9. Echo and level policy (O10)
 
 - Recording mic stays **raw** (`echoCancellation:false`, `noiseSuppression:false`, `autoGainControl:false`): the master recording is never processed.
-- **Headphones confirmed** → the call publishes a clone of the raw track (as in PR #6).
-- **No headphones** (setup answer "skip") → the call publishes a *separate* capture of the same device with echo cancellation, noise suppression and auto gain **on**, so remote voices do not re-enter the call. Chromium may share or ignore constraints between two captures of one device; the client therefore checks `track.getSettings().echoCancellation` of the **recorded** track after both captures exist. If the recorded track turned out processed, the processed call capture is dropped, the participant is joined muted and told to use headphones. The recorded track's actual settings already go into the manifest.
+- **Headphones toggle ticked** (optional, pre-set from the device names, never required) → the call publishes a clone of the raw track (as in PR #6).
+- **Toggle not ticked or unanswered** → the call publishes a *separate* capture of the same device with echo cancellation, noise suppression and auto gain **on**, so remote voices do not re-enter the call. Chromium may share or ignore constraints between two captures of one device; the client therefore checks `track.getSettings().echoCancellation` of the **recorded** track after both captures exist. If the recorded track turned out processed, the processed call capture is dropped, the participant is joined muted and told to use headphones. The recorded track's actual settings already go into the manifest.
 - **Live quiet-mic warning**: a level monitor (`src/web/lib/level-policy.ts`, pure, tested) watches the recorded mic during the conversation and the take. States: `silent` (below -60 dBFS for 6 s while the call mic is unmuted), `quiet` (speech present but peaks below -32 dBFS over 8 s), `clipping` (peaks above -1 dBFS in 3 of the last 10 s), else `ok`. The room page shows one short, dismissible warning per state change. It never changes the recording.
 
 ### D10. Upload vs call bandwidth (O4)
@@ -141,6 +141,16 @@ preflight showed otherwise: a native `livekit.service` already holds 7880 (loopb
   plans only the LiveKit step: TURN domain = the RTC host, TURN/TLS unrestricted on 5349, the hook's certificate files, no DNS, ACME
   or nginx change; the old plan against a stream listener is a dry-run `CONFLICT`. The 443 relay of this host needs no card 8.
 
+### D15. Guest join track: link, name, one click (amends D3 and D7)
+
+Daniel's decision (D-8bdd65a592): the guest's path is the invite link, a name, one click, the browser's permission prompt, and the call. The app shows no consent box and no recording notice; the invite link informs the guest and joining through it is the recording basis. The manifest keeps `consentVersion`, now `CONSENT_VERSION = "2026-12-link-notice"`.
+
+- **Ready means the microphone.** `missingToStart` is `["mic"]` at most. The headphones answer is an optional toggle (`yes | no | unset`, pre-set from the device names, the person's choice wins); `unset` and `no` route the call through the processed microphone as the old "skipped" did. The speaker-bleed test stays an optional action in the setup card.
+- **Pre-join screen** (`prejoin-view.ts`, state in `lib/prejoin.ts`): name, camera preview, microphone and camera select, a level meter, the headphones toggle and one button, "Join" or "Ask to join" (from `GET /join-info`). The page asks for the devices on landing, so the picture and the meter work before the click. The streams are released on join; the choice (device ids, camera on or off, headphones) is handed to the `Room` in memory, which opens the devices again. A guest in the lobby sees the same device panel (`lobby-devices`) and the devices stay open until admission.
+- **Auto join.** A guest who came through the pre-join screen joins the call by itself once they have a seat, and a guest who waited in the lobby when admitted. A page reloaded later does not (no handoff): the click stays, which also keeps the browser's autoplay rules out of the picture. A ready guest who comes in while a take runs starts recording by itself (`syncTakeStart`); `attempted` marking keeps a manual stop final. A page reloaded in the middle of a take with the microphone already allowed resumes recording by itself (a new segment): nothing in the app gates it any more.
+- **Auto take.** `settings.autoTake` (default **on**, env `AUTO_TAKE_DEFAULT=off`; a session saved without the setting is normalised to off) is carried out by the host's `Room`: when it is on, no take ever ran (`take.number === 0`) and a second person has a seat, it calls `startTake()` once (`autoTakeDue` in `take-controller.ts`). It counts seats, not call members, so it does not depend on LiveKit. The host switches it in the people panel (`setAutoTake`). A host who is not on the page starts nothing: the first take then waits for the host's click.
+- **Not touched:** the recorders, the call path and the clock handshake (D1 to D2 stand), the setup card layout (J4) and the call UI.
+
 ## Architecture
 
 ```mermaid
@@ -164,12 +174,13 @@ Existing routes are unchanged except where noted. All under `/api/sessions/:sid`
 
 | Route | Who | Notes |
 | --- | --- | --- |
+| `GET /join-info` | invite token | `{lobby}`: whether a join will wait for the host (the pre-join button says "Ask to join"); 409 `session_ended` |
 | `POST /join` | invite token | creates `waiting` (lobby) or `active`; 409 `session_locked`, `session_full`, `join_limit`, `lobby_full`; rate limited. Always a new participant (also for someone who left the lobby, was denied or was removed earlier: new id, new token) |
 | `GET /` | any participant incl. waiting/removed | `SessionView` (`you`, `settings`, `take`, `seatsUsed`) |
 | `GET /events` | any participant incl. waiting | new events `settings`, `take`, `you`; roster built per recipient |
 | `POST /call-token` | `active` only | 403 `not_admitted` / `removed`; rate limited |
 | `POST /leave` | participant | status `left`, seat freed |
-| `PATCH /settings` | host | `{lobby?, locked?}` → `{settings}` |
+| `PATCH /settings` | host | `{lobby?, locked?, autoTake?}` → `{settings}` |
 | `POST /take/start`, `POST /take/stop` | host | → `{take}` |
 | `POST /participants/:pid/admit` / `deny` / `remove` | host | → `{participantId, status, seatsUsed}` |
 | `POST /participants/:pid/mute`, `POST /participants/mute-all` | host | → `{muted: [pid]}`; a single mute that changes nothing answers `{muted: [], skipped?: "not_in_call" \| "mic_off"}`; 503 `call_disabled`; 502 `call_unavailable` (mute-all lists what was muted before the failure); 409 `cannot_target_host`, `not_active` |
@@ -206,7 +217,7 @@ What the view builds on (`src/web/lib/room.ts`; the view only reads fields and c
 
 **Takes.** The host calls `startTake()` / `stopTake()`. On a `take` event `recording` a *ready* participant (`missingToStart` empty) starts recording by itself, exactly once per take number (duplicates and the replay after an event stream reconnect never start it twice, and never restart a take that was stopped by hand); a not-ready one gets `room.takeNotice = { takeNumber, sinceServerMs, missing: string[] }` (`missing: []` = only Start is left) and Start works as a late start (`start()` works at any time and never needs the screen picker). On `idle` every recorder of the take ends with `takeStopped`, `phase` returns to `setup`, the devices are re-opened and the call stays connected. `stopMine()` is the participant's own Stop (the view asks for confirmation first). Take decisions and starts run one at a time, so a stop can never overtake a start that is still opening devices. The pure rules are in `take-controller.ts`.
 
-**Host actions** (all return a promise; a refusal becomes a notice): `startTake`, `stopTake`, `setLobby(bool)`, `setLocked(bool)`, `admit(pid)`, `deny(pid)`, `removeParticipant(pid)`, `muteParticipant(pid)`, `muteAll()`, `endSession(force?)`. Participant: `leaveSession()` (only when `canLeave`: nothing records and nothing is uploading), `joinConversation()` (asks for the mic and camera itself, then joins the call; consent, headphones and storage can follow).
+**Host actions** (all return a promise; a refusal becomes a notice): `startTake`, `stopTake`, `setLobby(bool)`, `setLocked(bool)`, `setAutoTake(bool)`, `admit(pid)`, `deny(pid)`, `removeParticipant(pid)`, `muteParticipant(pid)`, `muteAll()`, `endSession(force?)`. Participant: `leaveSession()` (only when `canLeave`: nothing records and nothing is uploading), `joinConversation()` (asks for the mic and camera itself if the pre-join screen has not, then joins the call; a guest who came through the pre-join screen, or who waited in the lobby, is joined by itself).
 
 **Screen.** `screenStream` (null when not sharing), `shareScreen()` (needs the click; allowed while the call is connected or a recorder runs), `stopSharing()`, `screenControls` = `{ share, stop }`. The call publishes a clone; while this participant records, a screen recorder reads another clone (one segment per take and per share), so ending a take never ends a share. The browser's own "Stop sharing" ends the share and the segment.
 

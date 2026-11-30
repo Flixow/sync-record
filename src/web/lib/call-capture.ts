@@ -3,8 +3,8 @@
 /** `recorded`: this participant records locally; `callOnly`: the device cannot record, the call is all there is. */
 export type MicMode = "recorded" | "callOnly";
 
-/** The setup answer about headphones. */
-export type HeadphonesAnswer = "unset" | "yes" | "skipped";
+/** The answer about headphones: `unset` until the person (or the device-name guess) says, `no` when they said they wear none. */
+export type HeadphonesAnswer = "unset" | "yes" | "no";
 
 /** Which track the call sends: a clone of the raw recorded microphone, or a separate capture with the browser's echo handling on. */
 export type MicRoute = "raw-clone" | "processed";

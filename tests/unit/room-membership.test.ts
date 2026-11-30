@@ -145,12 +145,12 @@ describe("events of a new stream", () => {
     h = createHarness({ callEnabled: true });
     await h.room.init();
 
-    h.events.emit({ type: "settings", settings: { lobby: false, locked: true } });
+    h.events.emit({ type: "settings", settings: { lobby: false, locked: true, autoTake: false } });
     h.events.emit({ type: "take", take: recordingTake(2) });
     h.events.emit({ type: "you", status: "active" }); // the status it already has: nothing to do
     await settle();
 
-    expect(h.room.session.settings).toEqual({ lobby: false, locked: true });
+    expect(h.room.session.settings).toEqual({ lobby: false, locked: true, autoTake: false });
     expect(h.room.session.take.number).toBe(2);
     expect(h.room.session.take.state).toBe("recording");
     expect(h.room.isActive).toBe(true);
@@ -249,7 +249,6 @@ describe("a device that is not recorded", () => {
     await h.room.init();
     expect(h.room.mode).toBe("callOnly");
     h.room.setHeadphones("yes");
-    h.room.setConsent(true);
     await settle();
 
     const bodies = h.collector.requests.filter((request) => request.method === "POST" && request.path === "/status").map((request) => request.body);

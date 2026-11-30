@@ -9,13 +9,13 @@ describe("planMic: which microphone the call sends", () => {
 
   const cases: Case[] = [
     // A call-only device has no recording to protect: always the processed capture, never muted, never nagged.
-    ...(["unset", "yes", "skipped"] as const).flatMap((headphones) =>
+    ...(["unset", "yes", "no"] as const).flatMap((headphones) =>
       ([null, false, true] as const).map((recordedProcessed): Case => ({ name: `callOnly, headphones ${headphones}, recorded ${String(recordedProcessed)}`, mode: "callOnly", headphones, recordedProcessed, plan: processed })),
     ),
     // Headphones confirmed: the clone of the raw recording is safe, whatever the browser did to the recorded track.
     ...([null, false, true] as const).map((recordedProcessed): Case => ({ name: `recorded, headphones yes, recorded ${String(recordedProcessed)}`, mode: "recorded", headphones: "yes", recordedProcessed, plan: rawClone })),
     // No headphones: a separate processed capture, unless the browser shared its processing with the recorded track.
-    ...(["unset", "skipped"] as const).flatMap((headphones): Case[] => [
+    ...(["unset", "no"] as const).flatMap((headphones): Case[] => [
       { name: `recorded, headphones ${headphones}, recorded settings not known yet`, mode: "recorded", headphones, recordedProcessed: null, plan: processed },
       { name: `recorded, headphones ${headphones}, recorded track raw`, mode: "recorded", headphones, recordedProcessed: false, plan: processed },
       { name: `recorded, headphones ${headphones}, recorded track processed`, mode: "recorded", headphones, recordedProcessed: true, plan: sharedProcessing },
@@ -27,7 +27,7 @@ describe("planMic: which microphone the call sends", () => {
   });
 
   it("does not join muted or warn before the recorded settings are known (null is not true)", () => {
-    const plan = planMic({ mode: "recorded", headphones: "skipped", recordedProcessed: null });
+    const plan = planMic({ mode: "recorded", headphones: "no", recordedProcessed: null });
     expect(plan.joinMuted).toBe(false);
     expect(plan.notice).toBeNull();
   });

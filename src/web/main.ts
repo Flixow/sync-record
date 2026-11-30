@@ -2,12 +2,13 @@ import "./styles.css";
 import { ApiError, SessionApi, forgetCredentials, loadCredentials, saveCredentials, type StoredCredentials } from "./lib/api.js";
 import { inviteOpensJoinForm } from "./lib/invite-reentry.js";
 import { LocalRecording } from "./lib/opfs.js";
+import { takeHandedOffChoice } from "./lib/prejoin.js";
 import { ProjectApi } from "./lib/project-api.js";
 import { Room } from "./lib/room.js";
 import { initLang, onLangChange, t } from "./i18n/index.js";
 import { claimView, noAccessView } from "./views/access.js";
 import { homeView } from "./views/home.js";
-import { joinView } from "./views/join.js";
+import { prejoinView } from "./views/prejoin-view.js";
 import { projectView } from "./views/project-view.js";
 import { roomView } from "./views/room-view.js";
 
@@ -20,6 +21,7 @@ let room: Room | null = null;
 let roomUnsubscribe: (() => void) | null = null;
 let rendering = 0;
 let disposeProject: (() => void) | null = null;
+let disposePrejoin: (() => void) | null = null;
 let focusHeading = false;
 
 function navigate(path: string): void {
@@ -93,6 +95,8 @@ async function render(): Promise<void> {
   const ticket = (rendering += 1);
   disposeProject?.();
   disposeProject = null;
+  disposePrejoin?.();
+  disposePrejoin = null;
   const projectMatch = /^\/project\/([a-z0-9-]+)\/?$/.exec(location.pathname);
   if (projectMatch?.[1]) {
     await renderProject(projectMatch[1], ticket);
@@ -123,7 +127,9 @@ async function render(): Promise<void> {
   if (!credentials) {
     disposeRoom();
     const fragment = location.hash.startsWith("#") ? location.hash.slice(1) : "";
-    show(joinView(sid, fragment || null, navigate));
+    const join = prejoinView(sid, fragment || null, navigate);
+    disposePrejoin = join.dispose;
+    show(join.el);
     return;
   }
   // The invite token only lives in the fragment until it is exchanged; remove it from the address bar.
@@ -131,7 +137,7 @@ async function render(): Promise<void> {
 
   if (!room || room.sid !== sid) {
     disposeRoom();
-    room = new Room(sid, credentials);
+    room = new Room(sid, credentials, undefined, takeHandedOffChoice(sid));
     void room.init();
   }
   const view = roomView(room);

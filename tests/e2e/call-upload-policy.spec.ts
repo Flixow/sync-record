@@ -62,9 +62,13 @@ test("during a take with the call connected the upload trickles below the record
   const { page: bartek } = await rooms.joinAsGuest(hostSeat.invite, "Bartek", "en", { browser: busyBrowser });
   const { page: celina } = await rooms.joinAsGuest(hostSeat.invite, "Celina", "en", { browser: busyBrowser });
   for (const page of [host, bartek, celina]) await prepareRecorder(page);
-  // Bartek is in the call; Celina records the same noise but stays out of it, so her upload is not held back (the control)
+  // Bartek is in the call; Celina records the same noise but stays out of it, so her upload is not held back (the control). A guest
+  // joins the call by itself, so she leaves it again.
   await joinCall(host);
   await joinCall(bartek);
+  await joinCall(celina);
+  await celina.getByTestId("call-leave").click();
+  await expect(celina.getByTestId("call-join")).toBeVisible();
   await expectCallTiles([host, bartek], 2);
 
   await startTake(host);

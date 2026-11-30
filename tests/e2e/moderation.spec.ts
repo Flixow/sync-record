@@ -8,6 +8,7 @@ import {
   expectCallTiles,
   expectRecordedTracks,
   expectRecording,
+  expectConversationCard,
   joinCall,
   launchE2EBrowser,
   openPanel,
@@ -68,6 +69,7 @@ test("the lobby: a waiting guest can neither record nor call, the host admits on
   // ---- the host admits him: he gets the conversation and joins it ----
   await host.getByTestId(`admit-${bartekId}`).click();
   await expect(bartek.getByTestId("call-leave")).toBeVisible({ timeout: 30_000 }); // admission from the lobby joins the conversation by itself
+  await openPanel(bartek, "setup"); // nothing is missing, so the setup panel does not open by itself
   await expect(bartek.getByTestId("prepare-card")).toBeVisible();
   await expect(bartek.getByTestId("membership-title")).toBeHidden();
   await expect(host.getByTestId(`waiting-${bartekId}`)).toHaveCount(0);
@@ -99,7 +101,7 @@ test("the lock: nobody new gets in, even with the invite link; a guest who is in
   const hostSeat = await rooms.createSession("Hanna");
   const { page: host } = hostSeat;
   const { page: bartek } = await rooms.joinAsGuest(hostSeat.invite, "Bartek");
-  await expect(bartek.getByTestId("call-join")).toBeVisible();
+  await expectConversationCard(bartek);
 
   await openPanel(host, "people");
   await host.getByTestId("toggle-lock").check();
@@ -112,7 +114,8 @@ test("the lock: nobody new gets in, even with the invite link; a guest who is in
 
   // ... while the guest who is in comes back from a reload with the conversation (their own token is not an invite)
   await bartek.reload();
-  await expect(bartek.getByTestId("call-join")).toBeVisible({ timeout: 30_000 });
+  await expectConversationCard(bartek, 30_000);
+  await openPanel(bartek, "setup"); // nothing is missing, so the setup panel does not open by itself
   await expect(bartek.getByTestId("prepare-card")).toBeVisible();
   await expect(bartek.getByTestId("membership-title")).toBeHidden();
 
@@ -121,7 +124,7 @@ test("the lock: nobody new gets in, even with the invite link; a guest who is in
   await expect(host.getByTestId("toggle-lock")).not.toBeChecked();
   await late.page.getByTestId("join-submit").click();
   await expect(late.page.getByTestId("session-id")).toBeVisible({ timeout: 30_000 });
-  await expect(late.page.getByTestId("call-join")).toBeVisible();
+  await expectConversationCard(late.page);
   expect(rooms.uncaughtErrors).toEqual([]);
 });
 
@@ -133,7 +136,7 @@ test("four seats: a fifth person is refused, and comes in when the host removes 
   const dawid = await rooms.joinAsGuest(hostSeat.invite, "Dawid");
   await openPanel(host, "people");
   await expect(host.getByTestId("seats")).toContainText("4 of 4 seats");
-  for (const guest of [bartek, celina, dawid]) await expect(guest.page.getByTestId("call-join")).toBeVisible();
+  for (const guest of [bartek, celina, dawid]) await expectConversationCard(guest.page);
 
   const fifth = await rooms.tryJoin(hostSeat.invite, "Ewa");
   await expect(fifth.page.getByTestId("join-error")).toContainText("The room is full (4 seats)", { timeout: 30_000 });
@@ -146,7 +149,7 @@ test("four seats: a fifth person is refused, and comes in when the host removes 
   await expect(dawid.page.getByTestId("membership-title")).toHaveText("You were removed from this session", { timeout: 30_000 });
   await fifth.page.getByTestId("join-submit").click();
   await expect(fifth.page.getByTestId("session-id")).toBeVisible({ timeout: 30_000 });
-  await expect(fifth.page.getByTestId("call-join")).toBeVisible();
+  await expectConversationCard(fifth.page);
   await expect(host.getByTestId("seats")).toContainText("4 of 4 seats");
   await expect(host.getByTestId(`roster-${pidOf(5, "Ewa")}`)).toBeVisible();
   await expect(host.getByTestId(`roster-${dawidId}`)).toHaveCount(0);

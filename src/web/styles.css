@@ -217,7 +217,7 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, input[ty
 .banner[data-testid="finished-done"]::after { content: ""; position: absolute; left: 0.9rem; right: 0.9rem; bottom: -1px; height: 3px; border-radius: 3px; background: linear-gradient(90deg, #c026d3, #ec4899, #f97316); }
 
 .room-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
-.consent-list { margin: 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.92rem; color: var(--muted); }
+.prejoin { max-width: 560px; }
 .preview { width: 100%; max-width: 360px; border-radius: var(--r-base); background: #0b1220; aspect-ratio: 16 / 9; object-fit: cover; }
 .meter { height: 8px; border-radius: 99px; background: rgb(15 23 42 / 10%); overflow: hidden; }
 .meter-fill { height: 100%; width: 0; background: var(--brand); transition: width 80ms linear; }

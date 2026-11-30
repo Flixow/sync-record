@@ -4,6 +4,7 @@
 import { vi } from "vitest";
 import type { EndReason, Manifest, ParticipantStatus, RosterEntry, ServerEvent, SessionSettings, SessionView, TakeView, TrackKind } from "../../src/shared/protocol.js";
 import type { LocalRecording } from "../../src/web/lib/opfs.js";
+import type { PrejoinChoice } from "../../src/web/lib/prejoin.js";
 import type { RecorderInit } from "../../src/web/lib/recorder.js";
 import type { PeakSource } from "../../src/web/lib/level-monitor.js";
 import { Room } from "../../src/web/lib/room.js";
@@ -175,10 +176,12 @@ export class FakeCollector {
   /** Whether this participant ever held a seat (the lobby leaver and the denied did not). */
   admitted = true;
   callEnabled = false;
+  /** Whether the participant of this page is the host. */
+  host = true;
   /** What the collector tells an ACTIVE participant about the room; everybody else gets an empty roster and a seat count of 0 (ADR D3). */
   roster: RosterEntry[] = [];
   seatsUsed = 1;
-  settings: SessionSettings = { lobby: true, locked: false };
+  settings: SessionSettings = { lobby: true, locked: false, autoTake: false };
   /** The manifest the host reads for the uploads of the others. */
   manifest: Manifest | null = null;
   /** What `POST /rejoin` answers when the participant may come back: a new token. */
@@ -205,7 +208,7 @@ export class FakeCollector {
       ended: this.ended,
       maxParticipants: 4,
       seatsUsed: this.status === "active" ? this.seatsUsed : 0,
-      you: { participantId: "p1-host", host: true, status: this.status, admitted: this.admitted },
+      you: { participantId: "p1-host", host: this.host, status: this.status, admitted: this.admitted },
       settings: this.settings,
       take: this.take,
       roster: this.status === "active" ? this.roster : [],
@@ -229,6 +232,10 @@ export class FakeCollector {
     const refusal = this.status === "removed" ? "removed" : this.status === "left" ? "left" : "not_admitted";
 
     if (method === "GET" && path === "/") return json(this.view());
+    if (method === "POST" && path === "/take/start") {
+      this.take = { number: this.take.number + 1, state: "recording", takeId: `take-${this.take.number + 1}`, startedAtServerMs: 50_000, endedAtServerMs: null };
+      return json({ take: this.take });
+    }
     if (path === "/leave") {
       this.status = "left";
       return new Response(null, { status: 204 });
@@ -411,6 +418,12 @@ export interface HarnessOptions {
   cameras?: number;
   /** The browser applied echo cancellation to the recorded (raw) microphone too. */
   rawMicProcessed?: boolean;
+  /** This page is a guest (default: the host). */
+  guest?: boolean;
+  /** Host settings the collector starts with. */
+  settings?: Partial<SessionSettings>;
+  /** The person came through the pre-join screen with this choice. */
+  entry?: PrejoinChoice;
 }
 
 /** Stubs the browser globals the room touches. Call `unstubHarness()` in `afterEach`. */
@@ -440,6 +453,8 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   const collector = new FakeCollector(sid);
   collector.callEnabled = options.callEnabled ?? false;
   collector.status = options.status ?? "active";
+  collector.host = options.guest !== true;
+  collector.settings = { ...collector.settings, ...options.settings };
   if (options.take) collector.take = options.take;
   stubBrowser(collector);
 
@@ -507,7 +522,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     loadLiveKit: async () => livekit.module(),
   };
 
-  const room = new Room(sid, { participantId: "p1-host", participantToken: "token", name: "Host", host: true }, env);
+  const room = new Room(sid, { participantId: "p1-host", participantToken: "token", name: "Host", host: options.guest !== true }, env, options.entry ?? null);
   return {
     room,
     collector,

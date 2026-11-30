@@ -8,7 +8,11 @@ export const MAX_WAITING = 8;
 /** Joins ever accepted by one session, rejoins from a cleared browser included: bounds what a leaked invite link can do. */
 export const MAX_JOINS_PER_SESSION = 24;
 export const MANIFEST_SCHEMA_VERSION = 1;
-export const CONSENT_VERSION = "2026-11-v1";
+/**
+ * The basis of a recording, stored in the manifest per participant. There is no consent click in the app: the guest is told by the
+ * invite link, and joining after reading it is the basis ("link notice").
+ */
+export const CONSENT_VERSION = "2026-12-link-notice";
 
 export const TRACK_KINDS = ["audio", "camera", "screen"] as const;
 export type TrackKind = (typeof TRACK_KINDS)[number];
@@ -63,6 +67,8 @@ export interface SessionSettings {
   lobby: boolean;
   /** No new joins at all (existing participants can still come back). */
   locked: boolean;
+  /** The host's client starts the first take by itself as soon as a second person is in the call. */
+  autoTake: boolean;
 }
 
 /**
@@ -114,6 +120,10 @@ export interface CreateSessionResponse {
 }
 export interface JoinRequest {
   name: string;
+}
+/** What somebody who holds an invite link may know before they join: whether they will wait in a lobby. */
+export interface JoinInfoResponse {
+  lobby: boolean;
 }
 export interface JoinResponse {
   sessionId: string;
@@ -224,6 +234,7 @@ export type ServerEvent =
 export interface UpdateSettingsRequest {
   lobby?: boolean;
   locked?: boolean;
+  autoTake?: boolean;
 }
 export interface SettingsResponse {
   settings: SessionSettings;

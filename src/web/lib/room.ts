@@ -16,20 +16,21 @@ import {
 import { ApiError, SessionApi, publicApi, saveCredentials, type MembershipCode, type StoredCredentials } from "./api.js";
 import { describeError } from "./api-errors.js";
 import { Call, type CallSource, type CallTrackWish } from "./call.js";
-import { CallCapture, isProcessed, planMic, type MicPlan } from "./call-capture.js";
+import { CallCapture, isProcessed, planMic, type HeadphonesAnswer, type MicPlan } from "./call-capture.js";
 import { ClockSync, clientNowMs } from "./clock.js";
 import { measureBleed, type DeviceLists } from "./devices.js";
-import { guessHeadphones, type BleedVerdict, type HeadphoneGuess } from "./headphones.js";
+import { followGuess, guessHeadphones, type BleedVerdict, type HeadphoneGuess } from "./headphones.js";
 import { LevelMonitor } from "./level-monitor.js";
 import type { LevelState } from "./level-policy.js";
 import type { LocalRecording } from "./opfs.js";
+import type { DeviceSource, PrejoinChoice } from "./prejoin.js";
 import { browserEnv, type EventStreamLike, type RecorderLike, type RoomEnv } from "./room-env.js";
 import { ScreenCapture } from "./screen-capture.js";
 import { screenControls, takeContinues, type ScreenControls } from "./screen-share.js";
 import { muteAllNotice, muteNotice } from "./mute-notice.js";
 import { minutesLeft, storageLevel, type StorageLevel } from "./storage-math.js";
 import { decideCaptureMode } from "./support.js";
-import { TakeController, sameTake, takeNotice, type TakeFacts, type TakeNotice } from "./take-controller.js";
+import { TakeController, autoTakeDue, sameTake, takeNotice, type TakeFacts, type TakeNotice } from "./take-controller.js";
 import { uploadMode, type UploadMode } from "./upload-policy.js";
 import { uploadsFromManifest, type ParticipantUpload } from "./upload-view-model.js";
 import { Uploader } from "./uploader.js";
@@ -38,7 +39,7 @@ import { t } from "../i18n/index.js";
 /** `finished` means the session has ended. Between takes the room is in `setup`, with the conversation going on. */
 export type Phase = "setup" | "recording" | "finished";
 export type Permission = "unknown" | "granted" | "denied";
-export type Headphones = "unset" | "yes" | "skipped";
+export type Headphones = HeadphonesAnswer;
 /** `recorded`: this device records. `callOnly`: it only takes part in the conversation. `unsupported`: it can do neither. */
 export type RoomMode = "recorded" | "callOnly" | "unsupported";
 
@@ -68,8 +69,8 @@ export interface SessionMirror {
   admitted: boolean;
 }
 
-/** One step of "Prepare your recording" that must be done before the recording starts by itself. */
-export type SetupStep = "mic" | "consent" | "headphones";
+/** The one step that must be done before the recording starts by itself: the microphone is allowed and open. */
+export type SetupStep = "mic";
 
 /** A warning about the recorded microphone; `ok` is never shown. */
 export type MicWarning = Exclude<LevelState, "ok">;
@@ -80,11 +81,11 @@ const LOCK_PREFIX = "syncrecord:session:";
 const IDLE_TAKE: TakeView = { number: 0, state: "idle", takeId: null, startedAtServerMs: null, endedAtServerMs: null };
 
 /**
- * All logic of one participant in one session: the conversation, devices, consent, recording, takes, crash recovery, uploads,
+ * All logic of one participant in one session: the conversation, devices, recording, takes, crash recovery, uploads,
  * presence and the host's controls. The DOM only reads `state` and calls the methods; `subscribe` fires after every change.
  * The public contract is documented in docs/adr/0001-conversation-layer.md ("Room client contract").
  */
-export class Room {
+export class Room implements DeviceSource {
   readonly api: SessionApi;
   readonly uploader: Uploader;
   readonly clock: ClockSync;
@@ -101,7 +102,7 @@ export class Room {
   recordingMissing: string[];
   session: SessionMirror = {
     loaded: false,
-    settings: { lobby: true, locked: false },
+    settings: { lobby: true, locked: false, autoTake: false },
     take: IDLE_TAKE,
     seatsUsed: 0,
     maxParticipants: 0,
@@ -125,7 +126,6 @@ export class Room {
   guess: { guess: HeadphoneGuess; matched: string | null } = { guess: "unknown", matched: null };
   bleed: { verdict: BleedVerdict; riseDb: number } | null = null;
   bleedBusy = false;
-  consent = false;
   storage: StorageInfo | null = null;
   persisted: boolean | null = null;
   liveStorage: { level: StorageLevel; free: number; minutes: number } | null = null;
@@ -165,6 +165,14 @@ export class Room {
   private offDeviceChange: (() => void) | null = null;
   private callEnabled = false;
   private activated = false;
+  /** The devices are open (or being opened) for this stay in the room, with a seat or in the lobby. */
+  private devicesStarted = false;
+  /** The person came through the pre-join screen: the conversation is joined without another click. */
+  private entered: boolean;
+  /** The host's client asked for the automatic first take (once per page; the server's take number says whether one ever ran). */
+  private autoTakeAsked = false;
+  /** A start for a take that runs is queued because the participant just became ready. */
+  private takeStartQueued = false;
 
   // takes
   private readonly takes = new TakeController();
@@ -185,12 +193,24 @@ export class Room {
   private processedLatch = false;
   private lastUploadMode: UploadMode = "full";
 
+  /**
+   * `entry` is what the person chose on the pre-join screen: the room starts from the same devices and headphones answer, and
+   * joins the conversation by itself as soon as it has a seat (right away, or when the host lets them in).
+   */
   constructor(
     readonly sid: string,
     readonly creds: StoredCredentials,
     env: RoomEnv = browserEnv(),
+    entry: PrejoinChoice | null = null,
   ) {
     this.env = env;
+    this.entered = entry !== null;
+    if (entry) {
+      this.micId = entry.micId;
+      this.camId = entry.camId;
+      this.wantCamera = entry.wantCamera;
+      this.headphones = entry.headphones;
+    }
     const missingForRecording = env.recordingMissing();
     const missingForCall = env.callMissing();
     this.mode = decideCaptureMode(missingForRecording, missingForCall) ?? "unsupported";
@@ -248,6 +268,8 @@ export class Room {
     this.syncCallCapture();
     this.syncLevelMonitor();
     this.syncUploadMode();
+    this.syncTakeStart();
+    this.syncAutoTake();
     void this.call?.sync(); // the recording path may have a new track (device change, take started, screen share on or off)
   }
 
@@ -281,14 +303,10 @@ export class Room {
     return this.recorders.filter((recorder) => recorder.active).map((recorder) => recorder.kind);
   }
 
-  /** What is still missing before this participant records by themselves (the steps of "Prepare your recording"), in the order of the page. */
+  /** What is still missing before this participant records by themselves: only the microphone. */
   get missingToStartKeys(): SetupStep[] {
     if (this.mode !== "recorded") return [];
-    const missing: SetupStep[] = [];
-    if (this.permission !== "granted" || !this.micStream) missing.push("mic");
-    if (!this.consent) missing.push("consent");
-    if (this.headphones === "unset") missing.push("headphones");
-    return missing;
+    return this.permission !== "granted" || !this.micStream ? ["mic"] : [];
   }
 
   /** The same, as words for the person. A device that is not recorded is never ready: its only "missing" is that notice. */
@@ -404,8 +422,11 @@ export class Room {
     if (this.mode === "unsupported") return this.notify();
     this.connectEvents();
     if (this.session.status === "active") await this.initActive();
+    else if (this.session.status === "waiting") await this.initDevices(); // the lobby is the time to check the camera and microphone
     else if (this.session.status === "removed" || this.session.status === "left") await this.recoverRecordings(); // what was recorded still uploads
     this.notify();
+    // Through the pre-join screen with a seat at once (no lobby): the one click was "Join", so the conversation starts now.
+    if (this.entered && this.session.status === "active") void this.joinConversation();
   }
 
   /** Reads the session. False when the room cannot go on (the token is not accepted, or the session is gone). */
@@ -459,18 +480,31 @@ export class Room {
       await this.recoverRecordings();
       await this.refreshStorage();
     }
+    await this.initDevices();
+    if (this.ended) this.phase = "finished";
+    this.notify();
+    if (this.ended && this.isHost) void this.pollResults();
+    this.applyTake(this.session.take, true);
+  }
+
+  /**
+   * Lists the devices and, when the browser already allows the microphone, opens the previews. Needs no seat: somebody in the lobby
+   * checks their camera and microphone while they wait. Runs once per stay; leaving the room releases the devices and re-arms it.
+   */
+  private async initDevices(): Promise<void> {
+    if (this.devicesStarted) return;
+    this.devicesStarted = true;
     this.offDeviceChange = this.env.onDeviceChange(() => void this.refreshDevices());
     await this.refreshDevices();
+    // Somebody who just allowed the devices on the pre-join screen is not asked to do it again: the browser either remembers the answer
+    // (and says nothing) or asks once more. Anybody else gets the devices only when the browser already allows them.
+    if (this.entered) return this.requestPermissions();
     try {
       const status = await navigator.permissions.query({ name: "microphone" as PermissionName });
       if (status.state === "granted") await this.requestPermissions();
     } catch {
       // permission query is optional
     }
-    if (this.ended) this.phase = "finished";
-    this.notify();
-    if (this.ended && this.isHost) void this.pollResults();
-    this.applyTake(this.session.take, true); // a take that runs already (late join, reload) is handled like one that just started
   }
 
   private enableCall(): void {
@@ -649,13 +683,15 @@ export class Room {
   private async applyStatus(status: ParticipantStatus): Promise<void> {
     const before = this.session.status;
     if (before === status) return;
+    const taking = status === "active" && (before === "waiting" || before === "left");
+    // The take this page knows is from before the seat: it is read again below, and nothing may start from the old one meanwhile.
+    if (taking) this.activated = false;
     this.session.status = status;
     this.notify();
-    if (status === "active" && (before === "waiting" || before === "left")) {
-      // Admitted (or back after leaving): only now the participant gets a seat, a clock, devices and the call.
-      this.offDeviceChange?.();
-      this.offDeviceChange = null;
-      this.activated = false;
+    if (taking) {
+      // Admitted (or back after leaving): only now the participant gets a seat, a clock and the call. The devices of somebody who
+      // waited in the lobby are open already; those of somebody who left were released.
+      if (before === "left") this.rearmDevices();
       this.lastPresence = ""; // the collector forgot the presence when the participant left
       await this.loadSession();
       await this.initActive();
@@ -690,7 +726,7 @@ export class Room {
   /**
    * The participant is not in the session any more. Their recorders stop (`removed`: the host's decision; `left`: their own),
    * the conversation and the screen end, and the devices are released. What was recorded KEEPS uploading: the data was recorded
-   * with consent and the collector still accepts the data and the end of tracks it already knows.
+   * under the link notice and the collector still accepts the data and the end of tracks it already knows.
    */
   private async leaveForGood(status: "removed" | "left"): Promise<void> {
     // A removal is final: the collector has closed the stream and would refuse a new one, so do not report "offline" for it.
@@ -702,7 +738,15 @@ export class Room {
     this.levelMonitor.stop();
     this.monitored = null;
     this.releasePreview();
+    this.rearmDevices();
     this.clock.stopPeriodic();
+  }
+
+  /** The devices were released: the next stay in the room lists and opens them again. */
+  private rearmDevices(): void {
+    this.offDeviceChange?.();
+    this.offDeviceChange = null;
+    this.devicesStarted = false;
   }
 
   // ---- takes -------------------------------------------------------------
@@ -736,14 +780,39 @@ export class Room {
     this.syncUploadMode();
     if (!changed && !force) return;
     if (this.isHost && this.session.loaded) void this.pollUploads();
-    this.enqueue(async () => {
-      await this.reopening;
-      const decision = this.takes.decide(this.session.take, this.takeFacts());
-      if (decision.adopt) this.runTake = this.session.take.number;
-      if (decision.stop) await this.stopRecorders("takeStopped");
-      if (decision.start) await this.runStart();
-    });
+    this.enqueue(() => this.followTake());
     this.notify();
+  }
+
+  /** What the controller says to do for the take as it is now: adopt, stop or start recorders. Runs in the queue. */
+  private async followTake(): Promise<void> {
+    await this.reopening;
+    const decision = this.takes.decide(this.session.take, this.takeFacts());
+    if (decision.adopt) this.runTake = this.session.take.number;
+    if (decision.stop) await this.stopRecorders("takeStopped");
+    if (decision.start) await this.runStart();
+  }
+
+  /**
+   * A take is running and this participant became ready (the microphone opened after the take began, as happens to somebody who
+   * joins a running take): they start recording by themselves, without a "Start recording" click.
+   */
+  private syncTakeStart(): void {
+    const take = this.session.take;
+    if (!this.activated || this.takeStartQueued || take.state !== "recording" || this.takes.hasAttempted(take.number)) return;
+    if (this.mode !== "recorded" || !this.isActive || this.ended || this.starting || this.recordingKinds.length > 0 || this.missingToStart.length > 0) return;
+    this.takeStartQueued = true;
+    void this.enqueue(() => this.followTake()).finally(() => {
+      this.takeStartQueued = false;
+    });
+  }
+
+  /** Host with "start the take by itself" on: the first take starts as soon as a second person has a seat. */
+  private syncAutoTake(): void {
+    if (this.autoTakeAsked || !this.isHost || !this.session.loaded || this.ended || !this.isActive) return;
+    if (!autoTakeDue({ settings: this.session.settings, take: this.session.take, seatsUsed: this.session.seatsUsed })) return;
+    this.autoTakeAsked = true;
+    void this.startTake();
   }
 
   private enqueue(work: () => Promise<void>): Promise<void> {
@@ -794,14 +863,9 @@ export class Room {
     }
     // Re-run on every device change: the guess depends on what is plugged in.
     this.guess = guessHeadphones([...this.devices.mics, ...this.devices.outputs].map((d) => ({ kind: d.kind, label: d.label })));
-    if (this.headphones === "unset" && this.guess.guess === "likely") {
-      this.headphones = "yes";
-      this.headphonesAuto = true;
-    } else if (this.headphonesAuto && this.headphones === "yes" && this.guess.guess !== "likely") {
-      // The device that made us tick the box is gone (unplugged): hand the decision back to the user.
-      this.headphones = "unset";
-      this.headphonesAuto = false;
-    }
+    const next = followGuess({ headphones: this.headphones, auto: this.headphonesAuto }, this.guess.guess);
+    this.headphones = next.headphones;
+    this.headphonesAuto = next.auto;
     if (!this.devices.mics.some((d) => d.deviceId === this.micId)) this.micId = "";
     if (!this.devices.cameras.some((d) => d.deviceId === this.camId)) this.camId = "";
     this.notify();
@@ -878,10 +942,7 @@ export class Room {
 
   // ---- the conversation without the recording setup -----------------------------
 
-  /**
-   * "Join the conversation": asks for the microphone (and camera when wanted) itself and joins the call. Consent, headphones
-   * and the storage check can follow, before a take.
-   */
+  /** "Join the conversation": asks for the microphone (and camera when wanted) itself and joins the call. */
   async joinConversation(): Promise<void> {
     const call = this.call;
     if (!call || call.state !== "off" || !this.isActive || this.ended) return;
@@ -914,11 +975,6 @@ export class Room {
       this.bleedBusy = false;
       this.notify();
     }
-  }
-
-  setConsent(value: boolean): void {
-    this.consent = value;
-    this.notify();
   }
 
   // ---- storage -----------------------------------------------------------
@@ -1333,8 +1389,7 @@ export class Room {
       return;
     }
     this.events?.close();
-    this.offDeviceChange?.();
-    this.offDeviceChange = null;
+    this.rearmDevices();
     this.activated = false;
     this.lastPresence = "";
     if (!(await this.loadSession())) return;
@@ -1369,6 +1424,12 @@ export class Room {
 
   async setLobby(lobby: boolean): Promise<void> {
     const response = await this.hostAction(() => this.api.updateSettings({ lobby }));
+    if (response) this.session.settings = response.settings;
+    this.notify();
+  }
+
+  async setAutoTake(autoTake: boolean): Promise<void> {
+    const response = await this.hostAction(() => this.api.updateSettings({ autoTake }));
     if (response) this.session.settings = response.settings;
     this.notify();
   }

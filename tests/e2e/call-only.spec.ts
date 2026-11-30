@@ -6,6 +6,7 @@ import {
   expectRecordedTracks,
   expectRecording,
   expectVideoFlowing,
+  expectConversationCard,
   joinCall,
   openPanel,
   keepMicCaptures,
@@ -54,19 +55,17 @@ test("a guest who cannot record joins the conversation only: visible as call onl
 
   // ---- the page is not refused: the conversation card and the notice, nothing of the recording ----
   await expect(bartek.getByTestId("call-only-notice")).toBeVisible();
-  await expect(bartek.getByTestId("call-join")).toBeVisible();
-  await expect(bartek.getByTestId("join-conversation")).toBeVisible();
+  await expectConversationCard(bartek); // he joins by himself (pre-join screen); the card is the join button or, once in, the leave button
   for (const hidden of ["unsupported", "prepare-card", "take-card", "start-recording", "rec-badge", "people-panel", "local-recordings"]) {
     await expect(bartek.getByTestId(hidden), `${hidden} on a device that is not recorded`).toBeHidden();
   }
 
-  // ---- the host is ready and in the conversation; the guest joins with one click (the microphone is asked for there) ----
+  // ---- the host is ready and in the conversation; the guest came in through the pre-join screen and joined by itself ----
   // The host has headphones, so the call shares the recorder's raw microphone. Without them the call sends a processed capture, and all
   // the participants of these specs sit in one Chrome with the same fake beep: the echo canceller of one side hears the other's beep as
   // its own echo and, a while into the call, removes it, so a check late in the call would hear silence that no person would have.
-  await prepareRecorder(host, "confirm");
+  await prepareRecorder(host, true);
   await joinCall(host);
-  await bartek.getByTestId("join-conversation").click();
   await expect(bartek.getByTestId("call-leave")).toBeVisible({ timeout: 30_000 });
   await expect(bartek.getByTestId("call-only-notice")).toBeVisible();
   await expect(bartek.getByTestId("call-grid").locator('[data-testid^="call-tile-camera-"]')).toHaveCount(2);

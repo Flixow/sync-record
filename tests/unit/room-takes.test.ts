@@ -8,12 +8,10 @@ afterEach(() => {
   h = null; // the browser stubs stay: uploads and timers of this room may still be winding down
 });
 
-/** A room that is ready to record: mic allowed (the permission query says granted), consent given, headphones confirmed. */
+/** A room that is ready to record: the microphone is allowed (the permission query says granted), and that is all a recording needs. */
 async function readyRoom(options: Parameters<typeof createHarness>[0] = {}): Promise<Harness> {
   h = createHarness(options);
   await h.room.init();
-  h.room.setConsent(true);
-  h.room.setHeadphones("yes");
   return h;
 }
 
@@ -64,8 +62,10 @@ describe("a take that starts while the participant is ready", () => {
 });
 
 describe("a take that starts while the participant is not ready", () => {
-  it("shows since when it runs and what is missing, records nothing, and a late start works once ready", async () => {
+  it("shows since when it runs and what is missing, records nothing, and starts by itself once the microphone opens", async () => {
     h = createHarness();
+    // the browser has not been asked for the microphone yet
+    vi.stubGlobal("navigator", { ...navigator, permissions: { query: async () => ({ state: "prompt" }) } });
     await h.room.init();
     h.events.emit({ type: "take", take: recordingTake(3, 777) });
     await settle();
@@ -73,29 +73,26 @@ describe("a take that starts while the participant is not ready", () => {
     const notice = h.room.takeNotice;
     expect(notice?.takeNumber).toBe(3);
     expect(notice?.sinceServerMs).toBe(777);
-    expect(notice?.missing).toHaveLength(2); // consent and headphones: the mic is allowed
+    expect(notice?.missing).toHaveLength(1); // only the microphone
     expect(h.room.phase).toBe("setup");
 
-    // becoming ready does not start by itself ...
-    h.room.setConsent(true);
-    h.room.setHeadphones("skipped");
-    await settle();
-    expect(h.recorders).toHaveLength(0);
-    // ... the Start button does
-    await h.room.start();
-    expect(h.room.phase).toBe("recording");
+    // the person allows the microphone: the running take starts for them without another click
+    await h.room.requestPermissions();
+    await until(() => h?.room.phase === "recording", "recording");
     expect(h.collector.count("POST", "/tracks")).toBe(2);
+    expect(h.room.takeNotice).toBeNull();
   });
 
   it("a participant who joins late and is ready starts at once from the take in the session view", async () => {
     h = createHarness({ take: recordingTake(2) });
-    // the permission query says granted, consent comes with a click: ready only after init, so use the live path
+    // the permission query says granted: ready after init, and the take of the view starts by itself
     await h.room.init();
-    expect(h.recorders).toHaveLength(0);
-    h.room.setConsent(true);
-    h.room.setHeadphones("yes");
-    h.events.emit({ type: "take", take: recordingTake(3) }); // the next take starts: ready now
-    await until(() => h?.room.phase === "recording");
+    await until(() => h?.room.phase === "recording", "recording");
+    expect(h.room.session.take.number).toBe(2);
+    h.events.emit({ type: "take", take: idleTake(2) });
+    await until(() => h?.room.phase === "setup", "stopped");
+    h.events.emit({ type: "take", take: recordingTake(3) }); // the next take starts: ready, so it starts again
+    await until(() => h?.room.phase === "recording", "recording again");
     expect(h.room.session.take.number).toBe(3);
   });
 });
@@ -161,7 +158,6 @@ describe("a device that is not recorded (call only)", () => {
     expect(harness.opened.mic).toBe(0);
     expect(harness.opened.processedMic).toBeGreaterThan(0);
 
-    harness.room.setConsent(true);
     harness.room.setHeadphones("yes");
     harness.events.emit({ type: "take", take: recordingTake(1) });
     await settle();
@@ -196,13 +192,16 @@ describe("a device that is not recorded (call only)", () => {
 });
 
 describe("a participant waiting in the lobby", () => {
-  it("gets the lobby state and the event stream only, and everything else starts when the host admits them", async () => {
+  it("checks the devices while it waits, takes no seat, and the clock and the call start by themselves when the host admits them", async () => {
     const harness = createHarness({ status: "waiting", callEnabled: true });
     h = harness;
     await harness.room.init();
     expect(harness.room.session.status).toBe("waiting");
+    // no clock, no presence, no call: only the devices are open, so the person can check their camera and microphone while they wait
     expect(harness.collector.requests.map((request) => `${request.method} ${request.path}`)).toEqual(["GET /"]);
-    expect(harness.opened.mic).toBe(0);
+    expect(harness.room.permission).toBe("granted");
+    const opened = harness.opened.mic;
+    expect(opened).toBeGreaterThan(0);
     expect(harness.room.call).toBeNull();
     // a take that starts meanwhile is none of their business
     harness.events.emit({ type: "take", take: recordingTake(1) });
@@ -211,9 +210,9 @@ describe("a participant waiting in the lobby", () => {
 
     harness.collector.status = "active";
     harness.events.emit({ type: "you", status: "active" });
-    await until(() => harness.room.call !== null && harness.room.permission === "granted", "admitted");
+    await until(() => harness.room.call?.connected === true, "admitted and in the call");
     expect(harness.collector.count("POST", "/clock")).toBeGreaterThan(0);
-    expect(harness.opened.mic).toBeGreaterThan(0);
+    expect(harness.opened.mic).toBe(opened); // the lobby's devices carry on: nothing is opened a second time
   });
 });
 
@@ -334,8 +333,6 @@ describe("nothing is recorded outside a take", () => {
     const harness = createHarness();
     await harness.room.init();
     await harness.room.requestPermissions();
-    harness.room.setConsent(true);
-    harness.room.setHeadphones("yes");
     expect(harness.room.missingToStart).toEqual([]);
 
     await harness.room.start();
@@ -345,12 +342,14 @@ describe("nothing is recorded outside a take", () => {
     harness.room.dispose();
   });
 
-  it("names the setup steps that are missing, in the order of the page, for the banner that takes people to them", async () => {
+  it("asks for nothing but the microphone: no consent and no headphones answer stand in the way", async () => {
     const harness = createHarness();
+    vi.stubGlobal("navigator", { ...navigator, permissions: { query: async () => ({ state: "prompt" }) } });
     await harness.room.init();
-    expect(harness.room.missingToStartKeys).toEqual(["consent", "headphones"]);
-    harness.room.setConsent(true);
-    expect(harness.room.missingToStartKeys).toEqual(["headphones"]);
+    expect(harness.room.missingToStartKeys).toEqual(["mic"]);
+    await harness.room.requestPermissions();
+    expect(harness.room.headphones).toBe("unset");
+    expect(harness.room.missingToStartKeys).toEqual([]);
     harness.room.dispose();
   });
 });

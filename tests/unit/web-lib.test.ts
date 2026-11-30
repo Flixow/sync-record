@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { bestSample, computeSample } from "../../src/web/lib/clock.js";
-import { analyseBleed, guessHeadphones, BLEED_THRESHOLD_DB } from "../../src/web/lib/headphones.js";
+import { analyseBleed, followGuess, guessHeadphones, BLEED_THRESHOLD_DB } from "../../src/web/lib/headphones.js";
 import { formatNumber } from "../../src/web/lib/number.js";
 import { bytesPerSecond, formatBytes, formatDuration, minutesLeft, plannedBytes, storageLevel } from "../../src/web/lib/storage-math.js";
 
@@ -20,6 +20,20 @@ describe("clock handshake", () => {
     ];
     expect(bestSample(samples)?.offsetMs).toBe(101);
     expect(bestSample([])).toBeNull();
+  });
+});
+
+describe("following the headphone guess", () => {
+  it("pre-sets an answer nobody gave and takes it back when the device that made it is gone", () => {
+    const likely = followGuess({ headphones: "unset", auto: false }, "likely");
+    expect(likely).toEqual({ headphones: "yes", auto: true });
+    expect(followGuess(likely, "likely")).toEqual(likely);
+    expect(followGuess(likely, "unlikely")).toEqual({ headphones: "unset", auto: false });
+  });
+
+  it("never overrules the person: an answer they gave stays, either way", () => {
+    expect(followGuess({ headphones: "no", auto: false }, "likely")).toEqual({ headphones: "no", auto: false });
+    expect(followGuess({ headphones: "yes", auto: false }, "unlikely")).toEqual({ headphones: "yes", auto: false });
   });
 });
 
