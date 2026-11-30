@@ -52,8 +52,8 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
   micSelect.addEventListener("change", () => void room.selectMic(micSelect.value));
   const camSelect = h("select", { id: "toolbar-cam-select", "data-testid": "toolbar-cam-select" });
   camSelect.addEventListener("change", () => void room.selectCamera(camSelect.value));
-  const micChevron = h("button", { type: "button", class: "tb-chevron", "data-testid": "call-mic-menu", "aria-haspopup": "true", "aria-expanded": "false", onclick: () => micMenu.toggle(micChevron) }, icon("chevronUp"));
-  const camChevron = h("button", { type: "button", class: "tb-chevron", "data-testid": "call-camera-menu", "aria-haspopup": "true", "aria-expanded": "false", onclick: () => camMenu.toggle(camChevron) }, icon("chevronUp"));
+  const micChevron = h("button", { type: "button", class: "tb-chevron", "data-testid": "call-mic-menu", "aria-haspopup": "dialog", "aria-expanded": "false", onclick: () => micMenu.toggle(micChevron) }, icon("chevronUp"));
+  const camChevron = h("button", { type: "button", class: "tb-chevron", "data-testid": "call-camera-menu", "aria-haspopup": "dialog", "aria-expanded": "false", onclick: () => camMenu.toggle(camChevron) }, icon("chevronUp"));
   micChevron.setAttribute("aria-label", t("call.menu.mic"));
   camChevron.setAttribute("aria-label", t("call.menu.camera"));
   const camMissing = h("p", { class: "hint" }, t("setup.noCameraFound"));
@@ -61,7 +61,7 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
   const camMenu = popover(t("call.menu.camera"), h("div", { class: "stack" }, h("label", { for: "toolbar-cam-select" }, t("setup.camera")), camSelect, camMissing), h("span", { class: "tb-split" }, cameraButton, camChevron));
 
   const layoutButton = iconButton("call-layout", "", () => layoutMenu.toggle(layoutButton));
-  layoutButton.setAttribute("aria-haspopup", "true");
+  layoutButton.setAttribute("aria-haspopup", "dialog");
   layoutButton.setAttribute("aria-expanded", "false");
   const modeItems = new Map<LayoutMode, HTMLButtonElement>();
   for (const mode of LAYOUT_MODES) {
@@ -70,7 +70,6 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
       {
         type: "button",
         class: "menu-item",
-        role: "menuitemradio",
         "data-testid": `layout-${mode}`,
         onclick: () => {
           prefs.setMode(mode);
@@ -82,16 +81,16 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
     );
     modeItems.set(mode, item);
   }
-  const unpinItem = h("button", { type: "button", class: "menu-item", role: "menuitem", "data-testid": "layout-unpin", onclick: () => {
+  const unpinItem = h("button", { type: "button", class: "menu-item", "data-testid": "layout-unpin", onclick: () => {
     if (prefs.pinned !== null) prefs.togglePin(prefs.pinned);
     layoutMenu.close();
   } }, icon("pin"), h("span", {}, t("call.unpinAll")));
-  const layoutMenu = popover(t("call.layout.title"), h("div", { class: "menu", role: "menu" }, ...modeItems.values(), unpinItem), layoutButton);
+  const layoutMenu = popover(t("call.layout.title"), h("div", { class: "menu" }, ...modeItems.values(), unpinItem), layoutButton);
 
   // Sound settings (microphone gain and listening volumes) live in a popover of their own, next to the layout menu.
   const audio = callAudioPanel(() => room.call);
   const audioButton = iconButton("call-audio-menu", "", () => audioMenu.toggle(audioButton));
-  audioButton.setAttribute("aria-haspopup", "true");
+  audioButton.setAttribute("aria-haspopup", "dialog");
   audioButton.setAttribute("aria-expanded", "false");
   face(audioButton, "volume", t("call.audio.title"));
   const audioMenu = popover(t("call.audio.title"), h("div", { class: "popover-wide" }, audio.el), audioButton);
@@ -100,11 +99,12 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
   const infoShare = h("p", { class: "hint", "data-testid": "screen-share-state" });
   const infoShareHint = h("p", { class: "hint" }, t("rec.screen.hint"));
   const moreButton = iconButton("call-more", "", () => moreMenu.toggle(moreButton));
-  moreButton.setAttribute("aria-haspopup", "true");
+  moreButton.setAttribute("aria-haspopup", "dialog");
   moreButton.setAttribute("aria-expanded", "false");
   face(moreButton, "more", t("call.more"));
   const moreMenu = popover(t("call.more"), h("div", { class: "stack", "data-testid": "more-menu" }, infoCall, infoShare, infoShareHint, ...moreItems), moreButton);
 
+  const menus = [micMenu, camMenu, audioMenu, layoutMenu, moreMenu];
   const el = h("div", { class: "tb-group", role: "group", "aria-label": t("call.group") }, micMenu.el, camMenu.el, shareButton, audioMenu.el, layoutMenu.el, moreMenu.el, leaveButton);
   face(leaveButton, "leave", t("call.leave"));
 
@@ -112,8 +112,11 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.repeat) return;
     const key = event.key.toLowerCase();
     if (key !== "d" && key !== "e") return;
+    // Typing in a field is never a shortcut (on a Mac Ctrl+D and Ctrl+E edit the text).
+    if (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return;
     const call = room.call;
     if (!call?.connected) return;
+    if (key === "e" && !call.hasCamera) return;
     event.preventDefault();
     void (key === "d" ? call.toggleMic() : call.toggleCamera());
   };
@@ -124,12 +127,11 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
     const inCall = call !== null && (call.state === "connected" || call.state === "reconnecting");
     const callOnly = room.mode === "callOnly";
     for (const node of [micMenu.el, camMenu.el, audioMenu.el, layoutMenu.el, leaveButton]) node.hidden = !inCall;
+    if (!inCall) for (const menu of menus) menu.close(); // a menu that was open when the call ended must not come back open
     if (call) {
       face(muteButton, call.micMuted ? "micOff" : "mic", t(call.micMuted ? "call.unmute" : "call.mute"));
-      muteButton.setAttribute("aria-pressed", String(call.micMuted));
       muteButton.dataset.off = String(call.micMuted);
       face(cameraButton, call.cameraMuted ? "cameraOff" : "camera", t(call.cameraMuted ? "call.cameraOn" : "call.cameraOff"));
-      cameraButton.setAttribute("aria-pressed", String(call.cameraMuted));
       cameraButton.dataset.off = String(call.cameraMuted);
       cameraButton.disabled = !call.hasCamera;
     }
@@ -150,7 +152,6 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
     shareButton.disabled = !controls.share && !controls.stop;
     shareButton.dataset.testid = controls.stop ? "stop-sharing" : "share-screen";
     shareButton.dataset.on = String(controls.stop);
-    shareButton.setAttribute("aria-pressed", String(controls.stop));
     const shareText = t(controls.stop ? (callOnly ? "share.on.callOnly" : "share.on") : controls.share ? (callOnly ? "share.off.callOnly" : "share.off") : "share.needJoin");
     face(shareButton, "present", t(controls.stop ? "rec.screen.stop" : "rec.screen.share"));
     shareButton.title = `${t(controls.stop ? "rec.screen.stop" : "rec.screen.share")}: ${shareText}`;
@@ -160,13 +161,16 @@ export function callControls(room: Room, prefs: CallPrefs, moreItems: readonly N
 
     audio.update(inCall);
     face(layoutButton, MODE_ICON[prefs.mode], `${t("call.layout.title")}: ${t(`call.layout.${prefs.mode}`)}`);
-    for (const [mode, item] of modeItems) item.setAttribute("aria-checked", String(prefs.mode === mode));
+    for (const [mode, item] of modeItems) item.setAttribute("aria-pressed", String(prefs.mode === mode));
     unpinItem.hidden = prefs.pinned === null;
   }
 
   return {
     el,
     update,
-    dispose: () => document.removeEventListener("keydown", onKey),
+    dispose: () => {
+      document.removeEventListener("keydown", onKey);
+      for (const menu of menus) menu.close();
+    },
   };
 }

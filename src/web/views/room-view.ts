@@ -143,6 +143,11 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   callOffBanner.append(callOffTitle, callOffBody);
   const stage = callStage(room, prefs);
   const controls = callControls(room, prefs, [take.endButton]);
+  // A choice of layout or a pin shows at once, without waiting for the next change of the room.
+  const unsubscribePrefs = prefs.subscribe(() => {
+    stage.update();
+    controls.update();
+  });
   // On a narrow screen the page of cards becomes one list; each part names its place in it (see `.room-grid` in styles.css).
   const slots: [HTMLElement, string][] = [
     [membership.el, "membership"],
@@ -624,6 +629,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     if (!el.isConnected) {
       window.clearInterval(ticker);
       stopLevel();
+      unsubscribePrefs();
       controls.dispose();
       stage.dispose();
       return;

@@ -95,7 +95,6 @@ export const en = {
   "call.cameraOff": "Camera off",
   "call.cameraOn": "Camera on",
   "call.noCamera": "No camera picture is being sent. Tick \u201cRecord my camera\u201d under \u201cPrepare your recording\u201d to send one.",
-  "call.state.connected": "You are in the conversation.",
   "call.state.reconnecting": "Connection lost, reconnecting...",
   "call.joinedMuted": "You joined muted. Confirm headphones under \u201cPrepare your recording\u201d to avoid echo, then unmute.",
   "call.alone": "Nobody else is here yet.",
@@ -168,7 +167,6 @@ export const en = {
   "upload.trickle": "Uploading slowly so your conversation stays smooth. Your recording is safe on this computer and uploads fully after the take.",
   "upload.paused": "Upload paused while your connection is weak. You are still recording; the upload resumes by itself.",
 
-  "take.title": "Takes",
   "take.start": "Start take",
   "take.stop": "Stop take",
   "take.stopConfirm": "Stop the take for everyone? The conversation goes on.",

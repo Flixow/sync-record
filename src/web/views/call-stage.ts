@@ -148,6 +148,9 @@ export function callStage(room: Room, prefs: CallPrefs): CallStage {
     });
   }
 
+  /** The pictures this page has shown at some time. */
+  const seen = new Set<string>();
+
   function update(): void {
     const call = room.call;
     if (!call) return;
@@ -179,6 +182,12 @@ export function callStage(room: Room, prefs: CallPrefs): CallStage {
 
     const wanted = inCall ? callTiles(call.members) : [];
     const keep = new Set(wanted.map((tile) => tile.key));
+    // A pin on a picture that was there and is gone (a share that ended, somebody who left) ends with it; it must not come back on its own.
+    for (const key of keep) seen.add(key);
+    if (inCall && prefs.pinned !== null && seen.has(prefs.pinned) && !keep.has(prefs.pinned)) {
+      prefs.togglePin(prefs.pinned); // the change of the pin updates the stage again
+      return;
+    }
     for (const [key, view] of tiles) {
       if (keep.has(key)) continue;
       view.attached?.detach(view.video);

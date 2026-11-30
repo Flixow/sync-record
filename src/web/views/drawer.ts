@@ -33,14 +33,30 @@ export function drawer(): Drawer {
   }
   const el = h("aside", { class: "drawer", "data-testid": "drawer", hidden: true, "aria-label": t("panel.group") }, h("header", { class: "drawer-head" }, title, close), ...bodies.values());
 
+  /** What had the focus when a panel opened: it gets it back when the panel closes. */
+  let returnFocus: HTMLElement | null = null;
+
   function show(id: PanelId | null): void {
     if (id === current) return;
+    if (id !== null && current === null && document.activeElement instanceof HTMLElement) returnFocus = document.activeElement;
+    const hadFocus = el.contains(document.activeElement);
     current = id;
     el.hidden = id === null;
     for (const [panel, body] of bodies) body.hidden = panel !== id;
     if (id !== null) title.textContent = t(TITLES[id]);
+    if (id === null && hadFocus) {
+      const back = returnFocus;
+      returnFocus = null;
+      if (back?.isConnected) back.focus();
+    }
     for (const listener of listeners) listener();
   }
+  el.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && current !== null) {
+      event.stopPropagation();
+      show(null);
+    }
+  });
 
   return {
     el,

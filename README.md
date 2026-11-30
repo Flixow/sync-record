@@ -448,7 +448,7 @@ toggle them), screen sharing (shared with everyone, recorded only during takes; 
 screen capture, as on phones), the layout menu, a "more" menu (with **End session** for the host), leave, and buttons that open
 a drawer on the right: **People** (the invite link, the roster, the lobby and lock for the host), **Recording** (the take, the
 track list, the local copies) and **Setup** (the recording setup). The layout is the viewer's own choice and is remembered in the
-browser: **Auto** (equal tiles, and a screen share becomes the big picture with the people in a strip, as in Meet), **Grid**
+browser: **Automatic** (equal tiles, and a screen share becomes the big picture with the people in a strip, as in Meet), **Tiles**
 (equal tiles always), **Speaker** (the person who speaks, with a delay so a cough does not switch it) and **Sidebar**. Each tile
 has a pin button; a pinned tile is always the big one. The layout only arranges what is shown: it does not touch the recorders.
 A guest the host lets in from the lobby joins the conversation automatically. Recording is a second step, the **Setup** panel.
