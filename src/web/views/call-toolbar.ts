@@ -101,7 +101,7 @@ export function callControls(room: Room, prefs: CallPrefs, setupBody: HTMLElemen
   const moreMenu = popover(t("call.more"), h("div", { class: "stack", "data-testid": "more-menu" }, infoCall, infoShare, infoShareHint, ...moreItems), moreButton);
 
   const menus = [setupMenu, audioMenu, layoutMenu, moreMenu];
-  const el = h("div", { class: "tb-group", role: "group", "aria-label": t("call.group") }, setupMenu.el, muteButton, cameraButton, shareButton, audioMenu.el, layoutMenu.el, moreMenu.el, leaveButton);
+  const el = h("div", { class: "tb-group glass", role: "group", "aria-label": t("call.group") }, setupMenu.el, muteButton, cameraButton, shareButton, audioMenu.el, layoutMenu.el, moreMenu.el, leaveButton);
   face(leaveButton, "leave", t("call.leave"));
 
   const onKey = (event: KeyboardEvent): void => {

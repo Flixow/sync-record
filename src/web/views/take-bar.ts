@@ -67,9 +67,9 @@ export function takeBar(room: Room, openSetup: () => void): TakeBar {
   const statusLine = h("p", { class: "take-status", role: "status", "data-testid": "take-status" });
   const timer = h("span", { class: "timer take-timer", "data-testid": "take-timer" });
   const ownLine = h("p", { class: "take-own", role: "status", "data-testid": "take-own" });
-  const status = h("div", { class: "take-chip" }, h("div", { class: "take-head" }, statusLine, timer), ownLine);
-  const hostHint = h("p", { class: "stage-chip", "data-testid": "take-hint" });
-  const callOnlyHint = h("p", { class: "stage-chip", "data-testid": "take-call-only" });
+  const status = h("div", { class: "take-chip glass" }, h("div", { class: "take-head" }, statusLine, timer), ownLine);
+  const hostHint = h("p", { class: "stage-chip glass", "data-testid": "take-hint" });
+  const callOnlyHint = h("p", { class: "stage-chip glass", "data-testid": "take-call-only" });
   const longWarning = h("div", { class: "banner banner-warn", role: "status", "data-testid": "take-long" });
   const takeNone = h("p", { class: "hint" }, t("take.none"));
 

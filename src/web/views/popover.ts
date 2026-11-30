@@ -17,7 +17,8 @@ export interface Popover {
  * popover opens. `anchors` are the controls that open it; the first one is marked `aria-expanded` while it is open.
  */
 export function popover(label: string, panel: HTMLElement, ...anchors: Node[]): Popover {
-  panel.classList.add("popover");
+  panel.classList.add("popover", "glass");
+  panel.replaceChildren(h("div", { class: "popover-scroll" }, ...panel.childNodes));
   panel.setAttribute("role", "group");
   panel.setAttribute("aria-label", label);
   panel.hidden = true;

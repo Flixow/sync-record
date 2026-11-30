@@ -40,13 +40,13 @@ export function callStage(room: Room, prefs: CallPrefs): CallStage {
   const joinButton = h("button", { type: "button", class: "btn btn-primary btn-large", "data-testid": "call-join", onclick: () => void room.joinConversation() }, joinLabel);
   const joinHint = h("p", { class: "stage-join-hint" });
   const joinMessages = h("div", { class: "banners" });
-  const joinPanel = h("div", { class: "stage-join" }, h("h2", {}, t("call.title")), joinHint, joinButton, joinMessages);
+  const joinPanel = h("div", { class: "stage-join glass" }, h("h2", {}, t("call.title")), joinHint, joinButton, joinMessages);
 
-  const status = h("p", { class: "stage-status", role: "status", "data-testid": "call-status" });
+  const status = h("p", { class: "stage-status glass", role: "status", "data-testid": "call-status" });
   const messages = h("div", { class: "stage-messages" });
   const soundButton = h("button", { type: "button", class: "btn btn-small", "data-testid": "call-sound", onclick: () => void room.call?.enableAudio() }, t("call.sound"));
   const presenterStop = h("button", { type: "button", class: "btn btn-small", "data-testid": "presenter-stop", onclick: () => void room.stopSharing() }, t("call.presenter.stop"));
-  const presenterBar = h("div", { class: "presenter-bar", role: "status", "data-testid": "presenter-bar" }, icon("present"), h("span", {}, t("call.presenter.title")), presenterStop);
+  const presenterBar = h("div", { class: "presenter-bar glass", role: "status", "data-testid": "presenter-bar" }, icon("present"), h("span", {}, t("call.presenter.title")), presenterStop);
   const grid = h("div", { class: "call-grid", role: "list", "aria-label": t("call.grid"), "data-testid": "call-grid" });
   const el = h("div", { class: "call-stage" }, joinPanel, grid, presenterBar);
 
@@ -62,8 +62,8 @@ export function callStage(room: Room, prefs: CallPrefs): CallStage {
     video.muted = true; // the sound of a remote participant comes from the call's own audio elements
     const initial = h("strong");
     const avatarNote = h("small");
-    const caption = h("figcaption", { class: "call-caption" });
-    const pin = h("button", { type: "button", class: "call-tile-pin", "data-testid": `call-pin-${tile.key.replace(":", "-")}`, onclick: () => prefs.togglePin(tile.key) }, icon("pin"));
+    const caption = h("figcaption", { class: "call-caption glass" });
+    const pin = h("button", { type: "button", class: "call-tile-pin glass", "data-testid": `call-pin-${tile.key.replace(":", "-")}`, onclick: () => prefs.togglePin(tile.key) }, icon("pin"));
     const view: TileView = {
       el: h(
         "figure",
@@ -174,9 +174,9 @@ export function callStage(room: Room, prefs: CallPrefs): CallStage {
       // Only when the echo policy joined this person muted: muting yourself is your own choice and needs no explanation.
       inCall && call.micMuted && call.micJoinedMuted && room.mode === "recorded" ? banner("info", t("call.joinedMuted"), "call-joined-muted") : null,
       // A toggle in the conversation never touches the recording: while one runs, say so next to the control.
-      inCall && call.micMuted && recordingKinds.includes("audio") ? h("p", { class: "stage-chip", "data-testid": "call-mic-recorded" }, t("call.stillRecorded.mic")) : null,
-      inCall && call.cameraMuted && call.hasCamera && recordingKinds.includes("camera") ? h("p", { class: "stage-chip", "data-testid": "call-camera-recorded" }, t("call.stillRecorded.camera")) : null,
-      inCall && !call.hasCamera && room.permission === "granted" && room.mode === "recorded" ? h("p", { class: "stage-chip" }, t("call.noCamera")) : null,
+      inCall && call.micMuted && recordingKinds.includes("audio") ? h("p", { class: "stage-chip glass", "data-testid": "call-mic-recorded" }, t("call.stillRecorded.mic")) : null,
+      inCall && call.cameraMuted && call.hasCamera && recordingKinds.includes("camera") ? h("p", { class: "stage-chip glass", "data-testid": "call-camera-recorded" }, t("call.stillRecorded.camera")) : null,
+      inCall && !call.hasCamera && room.permission === "granted" && room.mode === "recorded" ? h("p", { class: "stage-chip glass" }, t("call.noCamera")) : null,
       inCall && call.audioBlocked ? h("div", { class: "banner banner-warn" }, h("p", {}, t("call.soundBlocked")), soundButton) : null,
     );
 
