@@ -25,13 +25,22 @@ export const FAKE_MEDIA_ARGS = [
 ];
 
 /**
+ * Launch options shared by every browser this file starts: the installed Chrome with `E2E_BROWSER_CHANNEL`, and a visible window with
+ * `E2E_HEADED=1` (on a computer with a screen and a graphics card the headed browser is the one that draws like a user's; headless Chrome
+ * there may throttle timers, which falsifies a load measurement).
+ */
+export function launchOptions(args: readonly string[] = FAKE_MEDIA_ARGS): { channel: string | undefined; headless?: false; args: string[] } {
+  return { channel: process.env.E2E_BROWSER_CHANNEL || undefined, ...(process.env.E2E_HEADED === "1" ? { headless: false as const } : {}), args: [...args] };
+}
+
+/**
  * The browser of a spec: attached with `E2E_CDP_URL` (it must have been started with FAKE_MEDIA_ARGS), else a Chromium launched
  * here, or an installed Chrome with `E2E_BROWSER_CHANNEL=chrome`.
  */
 export function launchE2EBrowser(): Promise<Browser> {
   return process.env.E2E_CDP_URL
     ? chromium.connectOverCDP(process.env.E2E_CDP_URL)
-    : chromium.launch({ channel: process.env.E2E_BROWSER_CHANNEL || undefined, args: FAKE_MEDIA_ARGS });
+    : chromium.launch(launchOptions());
 }
 
 /**
@@ -47,7 +56,7 @@ async function launchToneBrowser(dir: string, peakDb: number, cdpUrl: string | u
   const wav = path.join(dir, `mic-${Math.abs(peakDb)}db.wav`);
   // `sine` has a peak of -18 dBFS
   execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=10:sample_rate=48000", "-af", `volume=${peakDb + 18}dB`, "-ac", "1", "-c:a", "pcm_s16le", wav]);
-  return chromium.launch({ channel: process.env.E2E_BROWSER_CHANNEL || undefined, args: [...FAKE_MEDIA_ARGS, `--use-file-for-fake-audio-capture=${wav}`] });
+  return chromium.launch(launchOptions([...FAKE_MEDIA_ARGS, `--use-file-for-fake-audio-capture=${wav}`]));
 }
 
 /** A browser whose microphone is far too quiet (`E2E_QUIET_CDP_URL`: a Chrome with `--use-file-for-fake-audio-capture=<wav>`, see the README). */
@@ -66,7 +75,7 @@ export async function launchBusyCameraBrowser(dir: string): Promise<Browser> {
   if (process.env.E2E_BUSY_CDP_URL) return chromium.connectOverCDP(process.env.E2E_BUSY_CDP_URL);
   const y4m = path.join(dir, "noisy-camera.y4m");
   execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=320x240:r=15,noise=alls=100:allf=t+u", "-t", "4", "-pix_fmt", "yuv420p", y4m]);
-  return chromium.launch({ channel: process.env.E2E_BROWSER_CHANNEL || undefined, args: [...FAKE_MEDIA_ARGS, `--use-file-for-fake-video-capture=${y4m}`] });
+  return chromium.launch(launchOptions([...FAKE_MEDIA_ARGS, `--use-file-for-fake-video-capture=${y4m}`]));
 }
 
 /** Deletes the collector's throw-away data directory, unless `E2E_KEEP_DATA` is set. */
@@ -118,6 +127,7 @@ export class RoomHarness {
   async newContext(lang: Lang = "en", options: SeatOptions = {}): Promise<BrowserContext> {
     const context = await (options.browser ?? this.browser).newContext({ baseURL: options.origin ?? baseURL(), viewport: { width: 1280, height: 1100 } });
     await context.addInitScript((value) => localStorage.setItem("syncrecord.lang", value), lang);
+    if (process.env.E2E_SYNTH_MIC === "1") await context.addInitScript(synthMicScript);
     for (const script of options.init ?? []) await context.addInitScript(script);
     await context.tracing.start({ screenshots: true, snapshots: true });
     this.contexts.push(context);
@@ -179,6 +189,54 @@ export class RoomHarness {
       }),
     );
     this.contexts.length = 0;
+  }
+}
+
+/**
+ * `E2E_SYNTH_MIC=1`: the microphone is a 220 Hz tone made in the page (a WebAudio oscillator into a MediaStream destination); the camera stays Chrome's
+ * fake camera. For a computer whose operating system blocks Chrome's fake microphone (macOS without a microphone grant: `getUserMedia({ audio })`
+ * never answers, so the guest's join button stays disabled). Runs in every page before the app.
+ */
+function synthMicScript(): void {
+  const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia = async (constraints?: MediaStreamConstraints): Promise<MediaStream> => {
+    const stream = constraints?.video ? await real({ video: constraints.video }) : new MediaStream();
+    if (constraints?.audio) {
+      const context = new AudioContext({ sampleRate: 48_000 });
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      const destination = context.createMediaStreamDestination();
+      oscillator.frequency.value = 220;
+      gain.gain.value = 0.2;
+      oscillator.connect(gain).connect(destination);
+      oscillator.start();
+      for (const track of destination.stream.getAudioTracks()) stream.addTrack(track);
+    }
+    return stream;
+  };
+}
+
+/**
+ * What graphics the browser really uses, from `SystemInfo.getInfo` of the browser's own DevTools session: the renderer string
+ * (`ANGLE (Apple, ANGLE Metal Renderer ...)` is a graphics card, `SwiftShader` or `llvmpipe` is the processor drawing), the GL
+ * implementation and the browser version. Logged as one `GPU {json}` line, so a run proves which graphics it measured.
+ */
+export async function logGraphicsRenderer(browser: Browser): Promise<{ renderer: string; gl: string; devices: string[]; version: string }> {
+  const cdp = await browser.newBrowserCDPSession();
+  try {
+    const info = (await cdp.send("SystemInfo.getInfo" as never)) as unknown as {
+      gpu: { devices?: { vendorString?: string; deviceString?: string }[]; auxAttributes?: { glRenderer?: string; glImplementationParts?: string } };
+    };
+    const found = {
+      renderer: info.gpu.auxAttributes?.glRenderer ?? "unknown",
+      gl: info.gpu.auxAttributes?.glImplementationParts ?? "unknown",
+      devices: (info.gpu.devices ?? []).map((device) => `${device.vendorString ?? "?"} ${device.deviceString ?? "?"}`),
+      version: browser.version(),
+    };
+    console.log("GPU " + JSON.stringify(found));
+    return found;
+  } finally {
+    await cdp.detach().catch(() => undefined);
   }
 }
 
