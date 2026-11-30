@@ -5,7 +5,7 @@ import {
   expectCallTiles,
   expectRecordedTracks,
   joinCall,
-  openPanel,
+  openSetup,
   launchE2EBrowser,
   participantByName,
   prepareRecorder,
@@ -117,7 +117,7 @@ test("a guest who follows the link is in the conversation and ready to record wi
   await expect(guest.getByTestId("call-leave")).toBeVisible({ timeout: 30_000 });
   await expect(cameraTiles(guest)).toHaveCount(1);
   await expect(guest.getByTestId("call-error")).toBeHidden();
-  await openPanel(guest, "setup");
+  await openSetup(guest);
   await expect(guest.getByTestId("prepare-status")).toHaveAttribute("data-ready", "true");
   for (const gone of ["consent", "hp-confirm", "hp-skip", "start-recording"]) await expect(guest.getByTestId(gone)).toHaveCount(0); // recording starts only with a take
   await expect(guest.getByTestId("rec-badge")).toBeHidden();

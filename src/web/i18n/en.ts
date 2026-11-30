@@ -135,8 +135,7 @@ export const en = {
   "share.needJoin": "Join the conversation to share your screen.",
   "call.toolbar": "Conversation toolbar",
   "call.more": "More",
-  "call.menu.mic": "Microphone settings",
-  "call.menu.camera": "Camera settings",
+  "call.devices": "Devices and recording setup",
   "call.pin": "Pin {name}",
   "call.unpin": "Unpin {name}",
   "call.unpinAll": "Unpin",
@@ -152,7 +151,6 @@ export const en = {
   "panel.people": "People",
   "panel.people.waiting": "People, {count} waiting",
   "panel.recording": "Recording",
-  "panel.setup": "Prepare your recording",
 
   "callOnly.title": "This device is not recorded",
   "callOnly.body": "You take part in the conversation, but this browser cannot record. Your voice and picture stay out of the recording. To be recorded, open the invite link in Chrome or Edge on a computer.",

@@ -56,7 +56,7 @@ test("a guest who cannot record joins the conversation only: visible as call onl
   // ---- the page is not refused: the conversation card and the notice, nothing of the recording ----
   await expect(bartek.getByTestId("call-only-notice")).toBeVisible();
   await expectConversationCard(bartek); // he joins by himself (pre-join screen); the card is the join button or, once in, the leave button
-  for (const hidden of ["unsupported", "prepare-card", "take-card", "start-recording", "rec-badge", "people-panel", "local-recordings"]) {
+  for (const hidden of ["unsupported", "call-devices", "take-card", "start-recording", "rec-badge", "people-panel", "local-recordings"]) {
     await expect(bartek.getByTestId(hidden), `${hidden} on a device that is not recorded`).toBeHidden();
   }
 

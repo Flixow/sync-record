@@ -6,7 +6,7 @@ import { selectOptions } from "./select-options.js";
 
 /**
  * Camera picture, microphone and camera choice, the level meter and the optional headphones toggle: the device check of the pre-join
- * screen, of the lobby and of the room's setup card. The controls are created once and re-attached on every update, so focus and
+ * screen, of the lobby and of the room's devices popover. The controls are created once and re-attached on every update, so focus and
  * an open dropdown survive the frequent updates; the level has its own cheap channel.
  */
 export function devicePanel(source: DeviceSource): { el: HTMLElement; update: () => void; dispose: () => void } {

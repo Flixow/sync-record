@@ -193,7 +193,7 @@ function baseURL(): string {
  * headphones toggle ticked (then the call may share the recorder's raw microphone): the setup says this device is ready to record.
  */
 export async function prepareRecorder(page: Page, headphones = false): Promise<void> {
-  await openPanel(page, "setup");
+  await openSetup(page);
   const allow = page.getByTestId("allow-media");
   const mic = page.getByTestId("mic-select");
   await expect(allow.or(mic)).toBeVisible();
@@ -201,6 +201,8 @@ export async function prepareRecorder(page: Page, headphones = false): Promise<v
   await expect(mic).toBeVisible();
   if (headphones) await page.getByTestId("hp-toggle").check();
   await expect(page.getByTestId("prepare-status")).toHaveAttribute("data-ready", "true");
+  await page.keyboard.press("Escape"); // the popover is done; it must not cover the stage
+  await expect(page.getByTestId("device-setup")).toBeHidden();
 }
 
 /**
@@ -212,16 +214,15 @@ export async function shareScreen(page: Page): Promise<void> {
   await expect(page.getByTestId("stop-sharing")).toBeEnabled();
 }
 
-export type Panel = "people" | "recording" | "setup";
+export type Panel = "people" | "recording";
 
 /**
- * Opens a panel of the stage's drawer (people, recording, setup): a click on its toolbar button, unless it is open already.
+ * Opens a panel of the stage's drawer (people, recording): a click on its toolbar button, unless it is open already.
  * Returns the panel, whose content is only visible while it is open.
  */
 export async function openPanel(page: Page, panel: Panel): Promise<Locator> {
   const body = page.getByTestId(`drawer-${panel}`);
   const button = page.getByTestId(`panel-${panel}`);
-  // The button shows and the setup panel opens by itself in the same update: wait for the button, then look.
   await expect(button).toBeVisible();
   if (!(await body.isVisible())) await button.click();
   await expect(body).toBeVisible();
@@ -230,18 +231,18 @@ export async function openPanel(page: Page, panel: Panel): Promise<Locator> {
 
 /**
  * A page that was reloaded in the middle of a take records the rest of it by itself once its microphone is open. A browser that
- * remembers the permission opens it at once; one that does not shows the allow button of the setup panel, which this presses.
+ * remembers the permission opens it at once; one that does not shows the allow button of the devices popover, which this presses.
  */
 export async function resumeRecordingAfterReload(page: Page, timeout = 60_000): Promise<void> {
   const badge = page.getByTestId("rec-badge");
-  const setupButton = page.getByTestId("panel-setup");
+  const setupButton = page.getByTestId("call-devices");
   const allow = page.getByTestId("allow-media");
   await expect
     .poll(
       async () => {
         if (await badge.isVisible()) return true;
         if (await setupButton.isVisible()) {
-          if (!(await page.getByTestId("drawer-setup").isVisible())) await setupButton.click();
+          if (!(await page.getByTestId("device-setup").isVisible())) await setupButton.click();
           if (await allow.isVisible()) await allow.click({ timeout: 2000 }).catch(() => undefined);
         }
         return false;
@@ -249,6 +250,20 @@ export async function resumeRecordingAfterReload(page: Page, timeout = 60_000): 
       { timeout, intervals: [500], message: "the reloaded page records again" },
     )
     .toBe(true);
+  await page.keyboard.press("Escape"); // the devices popover may be open: it must not cover the page
+}
+
+/**
+ * Opens the devices popover of the toolbar (microphone and camera choice, level, headphones, what is still missing): a click on its
+ * button, unless it is open already (it opens by itself once while something is missing). Returns the popover's content.
+ */
+export async function openSetup(page: Page): Promise<Locator> {
+  const body = page.getByTestId("device-setup");
+  const button = page.getByTestId("call-devices");
+  await expect(button).toBeVisible();
+  if (!(await body.isVisible())) await button.click();
+  await expect(body).toBeVisible();
+  return body;
 }
 
 /** Opens the "more" menu of the toolbar (the host's "End session" is in it) and returns it. */
@@ -276,6 +291,8 @@ export const cameraTiles = (page: Page) => page.locator('[data-testid^="call-til
 export async function joinCall(page: Page): Promise<void> {
   await expectConversationCard(page);
   const leave = page.getByTestId("call-leave");
+  // The devices popover opens by itself on a page that has no microphone yet (a reload); it covers the middle of the stage.
+  if (await page.getByTestId("device-setup").isVisible()) await page.keyboard.press("Escape");
   if (!(await leave.isVisible())) await page.getByTestId("call-join").click({ timeout: 2000 }).catch(() => undefined); // gone by itself while we looked
   await expect(leave).toBeVisible();
 }
@@ -505,13 +522,13 @@ export async function expectRecording(pages: readonly Page[]): Promise<void> {
 }
 
 /**
- * After a take stopped: nobody records, nobody sees a "finished" screen or the end of the session, the setup card is back, the
+ * After a take stopped: nobody records, nobody sees a "finished" screen or the end of the session, the devices button is back, the
  * conversation is still connected with `members` camera tiles each.
  */
 export async function expectBackInConversation(pages: readonly Page[], members: number): Promise<void> {
   for (const page of pages) {
     await expect(page.getByTestId("rec-badge")).toBeHidden({ timeout: 30_000 });
-    await expect(page.getByTestId("panel-setup")).toBeVisible();
+    await expect(page.getByTestId("call-devices")).toBeVisible();
     await expect(page.getByTestId("finished-done")).toHaveCount(0);
     await expect(page.getByTestId("session-ended")).toHaveCount(0);
     await expect(page.getByTestId("call-leave")).toBeVisible();

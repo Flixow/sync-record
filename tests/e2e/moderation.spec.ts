@@ -12,6 +12,7 @@ import {
   joinCall,
   launchE2EBrowser,
   openPanel,
+  openSetup,
   participantByName,
   pidOf,
   prepareRecorder,
@@ -57,7 +58,7 @@ test("the lobby: a waiting guest can neither record nor call, the host admits on
   const { page: bartek } = bartekSeat;
   const bartekId = pidOf(2, "Bartek");
   await expect(bartek.getByTestId("membership-title")).toHaveText("Waiting to be let in");
-  for (const hidden of ["call-join", "call-grid", "prepare-card", "start-recording", "take-card", "people-panel"]) {
+  for (const hidden of ["call-join", "call-grid", "device-setup", "start-recording", "take-card", "people-panel"]) {
     await expect(bartek.getByTestId(hidden), `${hidden} for somebody in the lobby`).toBeHidden();
   }
   await expect(host.getByTestId(`waiting-${bartekId}`)).toBeVisible();
@@ -69,8 +70,8 @@ test("the lobby: a waiting guest can neither record nor call, the host admits on
   // ---- the host admits him: he gets the conversation and joins it ----
   await host.getByTestId(`admit-${bartekId}`).click();
   await expect(bartek.getByTestId("call-leave")).toBeVisible({ timeout: 30_000 }); // admission from the lobby joins the conversation by itself
-  await openPanel(bartek, "setup"); // nothing is missing, so the setup panel does not open by itself
-  await expect(bartek.getByTestId("prepare-card")).toBeVisible();
+  await openSetup(bartek); // nothing is missing, so the setup popover does not open by itself
+  await expect(bartek.getByTestId("device-setup")).toBeVisible();
   await expect(bartek.getByTestId("membership-title")).toBeHidden();
   await expect(host.getByTestId(`waiting-${bartekId}`)).toHaveCount(0);
   await expect(host.getByTestId(`roster-${bartekId}`)).toBeVisible();
@@ -89,7 +90,7 @@ test("the lobby: a waiting guest can neither record nor call, the host admits on
   await host.getByTestId(`deny-${celinaId}`).click();
   await expect(celina.getByTestId("membership-title")).toHaveText("The host did not let you in", { timeout: 30_000 });
   await expect(celina.getByTestId("call-join")).toBeHidden();
-  await expect(celina.getByTestId("prepare-card")).toBeHidden();
+  await expect(celina.getByTestId("device-setup")).toBeHidden();
   await expect(host.getByTestId(`waiting-${celinaId}`)).toHaveCount(0);
   await expect(host.getByTestId("waiting-empty")).toBeVisible();
   const { participantToken: deniedToken } = await credentialsOf(celina, sessionId);
@@ -115,8 +116,8 @@ test("the lock: nobody new gets in, even with the invite link; a guest who is in
   // ... while the guest who is in comes back from a reload with the conversation (their own token is not an invite)
   await bartek.reload();
   await expectConversationCard(bartek, 30_000);
-  await openPanel(bartek, "setup"); // nothing is missing, so the setup panel does not open by itself
-  await expect(bartek.getByTestId("prepare-card")).toBeVisible();
+  await openSetup(bartek); // nothing is missing, so the setup popover does not open by itself
+  await expect(bartek.getByTestId("device-setup")).toBeVisible();
   await expect(bartek.getByTestId("membership-title")).toBeHidden();
 
   // unlocked, the same link works for the second holder (the refusal was not remembered against them)
@@ -186,7 +187,7 @@ test("removal: the call ends, what was recorded is kept and uploaded, and the re
   await expect(bartek.getByTestId("call-leave")).toBeHidden();
   await expect(bartek.getByTestId("call-grid")).toBeHidden();
   await expect(bartek.getByTestId("rec-badge")).toBeHidden();
-  await expect(bartek.getByTestId("prepare-card")).toBeHidden();
+  await expect(bartek.getByTestId("device-setup")).toBeHidden();
   await expect(bartek.getByTestId("start-recording")).toBeHidden();
   await expect(bartek.getByTestId("membership-upload")).toContainText("Your recording so far is uploaded", { timeout: 90_000 }); // the data survives the removal
   await expect(host.getByTestId(`roster-${bartekId}`)).toHaveCount(0);

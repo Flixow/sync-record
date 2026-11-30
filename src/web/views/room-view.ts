@@ -80,16 +80,16 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const inviteBody = h("div", { class: "stack" });
 
   const prepareStatus = h("p", { class: "prepare-status", role: "status", "data-testid": "prepare-status" });
-  const setupCard = card(
-    t("setup.title"),
+  // The device setup is a popover of the toolbar: what is still missing, the devices, the headphones and the disk.
+  const setupBody = h(
+    "div",
+    { class: "stack", "data-testid": "device-setup" },
     h("p", { class: "hint" }, t("setup.lead")),
     prepareStatus,
     h("section", { class: "step" }, h("h3", {}, t("setup.devices.title")), devicesBody),
     h("section", { class: "step" }, h("h3", {}, t("hp.title")), hpTestBody),
     h("section", { class: "step" }, h("h3", {}, t("st.title")), storageBody),
   );
-  setupCard.classList.add("card-secondary");
-  setupCard.dataset.testid = "prepare-card";
   const recordingCard = card(t("rec.title"), recordingBody);
   const finishedCard = card(t("fin.title"), finishedBody);
   const resultsCard = card(t("res.title"), h("p", { class: "hint" }, t("res.body")), resultsList);
@@ -99,7 +99,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const lobbyAlert = lobbyBanner(room);
   const prefs = new CallPrefs(room.sid);
   const panel = drawer();
-  const take = takeBar(room, () => panel.show("setup"));
+  const take = takeBar(room, () => controls.openSetup());
   const membership = membershipCard(room);
   const callOnlyBanner = callOnlyNotice();
   const callOffBanner = h("div", { class: "banner banner-warn", role: "status", "data-testid": "call-off-notice" });
@@ -107,7 +107,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const callOffBody = h("p", {});
   callOffBanner.append(callOffTitle, callOffBody);
   const stage = callStage(room, prefs);
-  const controls = callControls(room, prefs, [take.endButton]);
+  const controls = callControls(room, prefs, setupBody, [take.endButton]);
   // A choice of layout or a pin shows at once, without waiting for the next change of the room.
   const unsubscribePrefs = prefs.subscribe(() => {
     stage.update();
@@ -184,10 +184,9 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const toasts = h("div", { class: "stage-toasts" }, lobbyAlert.el, callOnlyBanner, take.alerts, stage.messages, clapSlot, liveStorageSlot, notes);
   const stageMain = h("div", { class: "stage-main" }, stageTop, stageView, toasts);
 
-  const PANELS: [PanelId, IconName, "panel.people" | "panel.recording" | "panel.setup"][] = [
+  const PANELS: [PanelId, IconName, "panel.people" | "panel.recording"][] = [
     ["people", "people", "panel.people"],
     ["recording", "record", "panel.recording"],
-    ["setup", "setup", "panel.setup"],
   ];
   const panelButtons = new Map<PanelId, { button: HTMLButtonElement; badge: HTMLElement }>();
   for (const [id, iconName, label] of PANELS) {
@@ -205,7 +204,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   );
   const stageEl = h("section", { class: "stage", "data-testid": "stage", "aria-label": t("call.title") }, stageMain, panel.el, toolbar);
   stageEl.hidden = true;
-  const available: Record<PanelId, boolean> = { people: false, recording: false, setup: false };
+  const available: Record<PanelId, boolean> = { people: false, recording: false };
   function syncPanelButtons(): void {
     for (const [id, item] of panelButtons) {
       item.button.hidden = !available[id];
@@ -222,7 +221,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   let setupOffered = false;
 
   // ---- update helpers -------------------------------------------------------
-  /** The one device panel sits in the lobby card while the person waits, and in the setup card once they have a seat. */
+  /** The one device panel sits in the lobby card while the person waits, and in the devices popover of the toolbar once they have a seat. */
   function updateDevices(): void {
     const slot = room.session.status === "waiting" ? membership.deviceSlot : devicesBody;
     if (devices.el.parentElement !== slot) slot.append(devices.el);
@@ -448,7 +447,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     callOffTitle.textContent = t("call.off.title");
     callOffBody.textContent = t(room.isHost ? "call.off.host" : "call.off.guest");
     notes.hidden = !conversation;
-    setupCard.hidden = !(conversation && room.phase === "setup");
     recordingCard.hidden = !(conversation && room.phase === "recording");
     finishedCard.hidden = !(conversation && room.phase === "finished");
     resultsCard.hidden = !(inRoom && room.isHost && room.ended);
@@ -468,7 +466,6 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     if (onStage) {
       place(panel.body("people"), [inviteCard, people.el]);
       place(panel.body("recording"), [take.details, recordingCard, localCard]);
-      place(panel.body("setup"), [setupCard]);
     } else {
       place(sideCol, [inviteCard, people.el, localCard]);
     }
@@ -486,11 +483,10 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     if (!lobbyAlert.el.hidden) lobbyAlert.update();
     if (conversation) {
       updateNotes();
-      if (room.phase === "setup") {
-        updatePrepare();
-      } else if (room.phase === "recording") {
+      if (room.mode === "recorded") updatePrepare(); // the devices popover works in every phase: the devices can be changed between takes
+      if (room.phase === "recording") {
         updateRecording();
-      } else {
+      } else if (room.phase === "finished") {
         updateFinished();
       }
     }
@@ -502,12 +498,11 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     document.title = lobbyAlert.title(`${t("room.session", { id: room.sid.slice(0, 8) })} · ${t("brand.name")}`);
   }
 
-  /** The toolbar's panel buttons, the REC badge, and the drawer: which panel exists now, and the setup panel once, while something is still missing. */
+  /** The toolbar's panel buttons, the REC badge, and the drawer: which panel exists now, and the devices popover once, while something is still missing. */
   function updateStage(conversation: boolean, onStage: boolean): void {
     recBadge.hidden = room.phase !== "recording";
     available.people = onStage && !people.el.hidden;
     available.recording = onStage && (conversation || take.visible);
-    available.setup = onStage && !setupCard.hidden;
     const roster = room.roster;
     const waiting = room.isHost ? roster.filter((entry) => entry.status === "waiting").length : 0;
     const present = roster.filter((entry) => entry.status === "active").length;
@@ -520,9 +515,11 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     }
     const recording_ = panelButtons.get("recording");
     if (recording_) recording_.button.dataset.live = String(room.phase === "recording");
-    if (onStage && conversation && !setupOffered && room.phase === "setup" && room.missingToStartKeys.length > 0) {
+    // The first time the stage shows and something is missing for the recording (a host who has not allowed the microphone yet), the
+    // devices popover opens by itself: it needs the person's own click on "Allow". Never again, so it does not pop up in the middle of a session.
+    if (onStage && conversation && !setupOffered) {
       setupOffered = true;
-      panel.show("setup");
+      if (room.phase === "setup" && room.missingToStartKeys.length > 0) controls.openSetup();
     }
     if (panel.open !== null && !available[panel.open]) panel.show(null);
     syncPanelButtons();
