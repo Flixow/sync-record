@@ -11,8 +11,26 @@ export const MIC_ALERT_GRACE_MS = 8_000;
 export interface MicAlert {
   participantId: string;
   name: string;
-  /** `retrying`: their client is reconnecting the microphone. `failed`: it could not, they have to act. `notRecording`: no microphone recording, no explanation (yet). */
-  reason: MicState | "notRecording";
+  /**
+   * What is wrong, from what the participant's client says (`retrying`: reconnecting the microphone; `failed`: could not, they have to act)
+   * or, when it says nothing, from its state in the roster: `waiting` (not ready: the microphone is not open, usually waiting for the
+   * permission), `ready` (could record, has not started), `stopped` (stopped recording by hand or the recording ended), `cameraOnly` (the camera
+   * records, the microphone does not).
+   */
+  reason: AlertReason;
+  /** Client clock instant the host first saw this participant not recording in this take. */
+  sinceMs: number;
+}
+
+export type AlertReason = MicState | "waiting" | "ready" | "stopped" | "cameraOnly";
+
+/** What a participant is doing, from the roster entry of somebody who records no microphone. */
+function reasonOf(entry: RosterEntry): AlertReason {
+  if (entry.micState) return entry.micState;
+  if (entry.state === "ready") return "ready";
+  if (entry.state === "stopped") return "stopped";
+  if (entry.state === "recording") return "cameraOnly";
+  return "waiting";
 }
 
 export class MicWatch {
@@ -32,8 +50,7 @@ export class MicWatch {
       seen.add(entry.participantId);
       const first = this.since.get(entry.participantId) ?? nowMs;
       this.since.set(entry.participantId, first);
-      if (entry.micState) alerts.push({ participantId: entry.participantId, name: entry.name, reason: entry.micState });
-      else if (nowMs - first >= MIC_ALERT_GRACE_MS) alerts.push({ participantId: entry.participantId, name: entry.name, reason: "notRecording" });
+      if (entry.micState || nowMs - first >= MIC_ALERT_GRACE_MS) alerts.push({ participantId: entry.participantId, name: entry.name, reason: reasonOf(entry), sinceMs: first });
     }
     for (const id of [...this.since.keys()]) if (!seen.has(id)) this.since.delete(id);
     return alerts;

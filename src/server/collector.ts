@@ -200,6 +200,7 @@ export class Collector {
     }
     if ("refused" in decision) throw new HttpError(409, decision.refused);
     const participant = this.addParticipant(runtime, name, false, decision.status, userAgent);
+    this.log(sid, `join ${participant.id} ${participant.status}`);
     await this.persist(runtime);
     this.broadcastRoster(runtime);
     return { sessionId: sid, participantId: participant.id, participantToken: this.participantToken(sid, participant), status: participant.status };
@@ -291,13 +292,16 @@ export class Collector {
     const runtime = await this.load(sid);
     this.hostOf(runtime, hostPid);
     startTake(runtime.record, this.now());
+    this.log(sid, `take ${runningTake(runtime.record)?.number ?? "?"} start`);
     return this.takeChanged(runtime);
   }
 
   async stopTake(sid: string, hostPid: string): Promise<TakeView> {
     const runtime = await this.load(sid);
     this.hostOf(runtime, hostPid);
+    const running = runningTake(runtime.record)?.number;
     stopTake(runtime.record, this.now());
+    this.log(sid, `take ${running ?? "?"} stop`);
     return this.takeChanged(runtime);
   }
 
@@ -311,6 +315,8 @@ export class Collector {
     if (!hasFreeSeat(runtime.record.participants)) throw new HttpError(409, "session_full");
     target.status = "active";
     delete target.admitted;
+    target.admittedAtMs = this.now();
+    this.log(sid, `admit ${target.id}`);
     this.seen(runtime, target.id);
     await this.persist(runtime);
     this.sendTo(runtime, target.id, { type: "you", status: "active" });
@@ -445,6 +451,8 @@ export class Collector {
     const runtime = await this.load(sid);
     const participant = this.seated(runtime, pid);
     const before = runtime.presence.get(pid)?.state;
+    const beforeMic = runtime.presence.get(pid)?.micState;
+    if (before !== request.state || beforeMic !== request.micState) this.log(sid, `presence ${pid} ${request.state}${request.micState ? ` mic ${request.micState}` : ""}`);
     runtime.presence.set(pid, { state: request.state, kinds: request.kinds, callOnly: request.callOnly === true, ...(request.micState ? { micState: request.micState } : {}) });
     if (request.consentVersion !== undefined && participant.consent === null) {
       participant.consent = { version: request.consentVersion, atMs: this.now() };
@@ -551,6 +559,7 @@ export class Collector {
       rttMs: request.rttMs,
       clockSamples: request.clockSamples,
       ...(request.startedBy ? { startedBy: request.startedBy } : {}),
+      ...(request.take === undefined ? {} : { take: request.take }),
       declaredAtMs: this.now(),
       finalized: null,
       output: null,
@@ -600,7 +609,10 @@ export class Collector {
     const state = await this.trackRuntime(sid, track);
     await state.queue;
     if (!track.finalized) {
-      if (state.received !== request.totalBytes) throw new HttpError(409, "incomplete", { received: state.received });
+      if (state.received !== request.totalBytes) {
+        this.log(sid, `finalize ${track.id} refused: ${state.received} of ${request.totalBytes} bytes received`);
+        throw new HttpError(409, "incomplete", { received: state.received });
+      }
       this.markFinalized(track, request);
       await this.persist(runtime);
     }
@@ -706,6 +718,11 @@ export class Collector {
     runtime.record.participants.push(participant);
     runtime.lastSeen.set(participant.id, at);
     return participant;
+  }
+
+  /** One line per event the collector decides (take, join, admit, presence, finalize problems): what happened in a session is readable from the log. */
+  private log(sid: string, line: string): void {
+    console.info(`[session ${sid}] ${line}`);
   }
 
   private seen(runtime: SessionRuntime, pid: string): void {
@@ -858,6 +875,7 @@ export class Collector {
       totalBytes: request.totalBytes,
       chunkCount: request.chunkCount,
       endClientMs: request.endClientMs,
+      ...(request.lastSampleClientMs === undefined || request.lastSampleClientMs === null ? {} : { lastSampleClientMs: request.lastSampleClientMs }),
       endReason: request.endReason,
       clockSamples: request.clockSamples,
       markers: request.markers,
@@ -940,6 +958,7 @@ export class Collector {
       track.output = { status: "ok", file, bytes: result.bytes, durationSec: result.durationSec };
     } catch (error) {
       this.onRemuxFailed?.();
+      this.log(sid, `finalize ${track.id} remux failed: ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
       track.output = { status: "failed", file, bytes: 0, durationSec: null, error: error instanceof Error ? error.message.slice(0, 300) : "remux failed" };
     } finally {
       this.remuxing.delete(track.id);

@@ -436,7 +436,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   function updateMicAlerts(): void {
     const alerts = room.isHost ? room.micAlerts : [];
     micAlertEl.hidden = alerts.length === 0;
-    setChildren(alertList, ...alerts.map((alert) => h("li", { "data-testid": `mic-alert-${alert.participantId}`, "data-reason": alert.reason }, t(`mic.alert.${alert.reason}`, { name: alert.name }))));
+    setChildren(alertList, ...alerts.map((alert) => h("li", { "data-testid": `mic-alert-${alert.participantId}`, "data-reason": alert.reason }, t(`mic.alert.${alert.reason}`, { name: alert.name, since: new Date(alert.sinceMs).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }) }))));
   }
 
   function updateNotes(): void {

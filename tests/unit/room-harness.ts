@@ -130,6 +130,8 @@ export class FakeRecorder implements RecorderLike {
         kind: init.kind,
         mime: "video/webm",
         settings: init.settings,
+        startedBy: init.startedBy,
+        ...(init.take === undefined ? {} : { take: init.take }),
         startCallClientMs: 1,
         startClientMs: 1,
         offsetMs: init.clock.offsetMs,
@@ -194,7 +196,7 @@ export class FakeCollector {
   /** What `POST /rejoin` answers when the participant may come back: a new token. */
   rejoinToken = "rejoined-token";
   /** The tracks the collector holds: bytes received and whether they were finalized (with their end reason). */
-  readonly tracks = new Map<string, { received: number; finalized: boolean; endReason: EndReason | null; kind: TrackKind }>();
+  readonly tracks = new Map<string, { received: number; finalized: boolean; endReason: EndReason | null; kind: TrackKind; take?: number }>();
   readonly requests: ServerRequest[] = [];
   /** Answers every upload with an error (a collector that is out of reach), for pacing tests. */
   failUploads = false;
@@ -286,7 +288,7 @@ export class FakeCollector {
       if (path === "/tracks" && method === "POST") {
         if (this.status === "removed") return json({ error: "removed" }, 403);
         if (this.status === "waiting") return json({ error: "not_admitted" }, 403);
-        this.tracks.set(trackId, { received: 0, finalized: false, endReason: null, kind: (body as { kind: TrackKind }).kind });
+        this.tracks.set(trackId, { received: 0, finalized: false, endReason: null, kind: (body as { kind: TrackKind }).kind, take: (body as { take?: number }).take });
         return json({ trackId, received: 0, finalized: false });
       }
       const track = this.tracks.get(trackId);

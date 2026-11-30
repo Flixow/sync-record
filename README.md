@@ -160,14 +160,16 @@ segment with its own start time. Raw uploaded parts stay under `session/<id>/raw
 
 `manifest.json` lists the participants (name, recording-basis version and time, browser) and for each track: the file, the
 codec settings, the start time on the client clock and on the server clock, the clock offset with its uncertainty and
-all samples taken during the recording, the sync markers, why the track ended (`stopped`, `trackEnded`, `sessionEnded`,
+all samples taken during the recording, the sync markers, why the track ended (`stopped`, `trackEnded`, `trackMuted`, `stalled`, `sessionEnded`,
 `crash`, `forced`) and the duration measured after remux. Server time is `clientTimeMs + offsetMs`; the client clock is
 `performance.timeOrigin + performance.now()`.
 
 When a microphone track ends or stays muted during a take, the client opens it again and records the rest as the next
-numbered segment (see [ADR 0002](docs/adr/0002-microphone-recovery.md)). The gap between the segments keeps its length.
-Each track also has `startedBy` (`take`, `manual`, `recovery`, `share`), and each participant a `capture` list: when the
-microphone was lost, each attempt to open it again and its result (no audio, no personal data).
+numbered segment (see [ADR 0003](docs/adr/0003-microphone-recovery.md)). The gap between the segments keeps its length.
+Each track also has `startedBy` (`take`, `manual`, `recovery`, `share`), `take` and `lastSampleClientMs` (the last data that
+arrived, beside the wall end), and each participant `admittedAtServerMs` and a `capture` list: permission result, start
+decision of the take, microphone mute, end, stall and device changes, and each attempt to open the microphone again with its
+result (no audio, no personal data).
 
 Drift between microphones and variable frame rate are **not** corrected in the collector. The manifest carries what
 the post-production step needs to do that.

@@ -22,6 +22,8 @@ async function recordingRoom(options: Parameters<typeof createHarness>[0] = {}):
 
 const audio = (harness: Harness): FakeRecorder[] => harness.recorders.filter((recorder) => recorder.kind === "audio");
 const activeAudio = (harness: Harness): FakeRecorder[] => audio(harness).filter((recorder) => recorder.active);
+/** The steps of keeping the microphone recorded; the other evidence (permission, device changes, track events) is checked separately. */
+const recoverySteps = (harness: Harness) => harness.collector.captureEvents.filter((event) => event.event === "lost" || event.event === "reacquire");
 const reacquires = (harness: Harness) => harness.collector.captureEvents.filter((event) => event.event === "reacquire");
 
 describe("the microphone track ends in the middle of a take", () => {
@@ -40,7 +42,12 @@ describe("the microphone track ends in the middle of a take", () => {
     expect(audio(harness)[1]?.init.settings).toBeDefined();
     expect(harness.room.micLoss).toBeNull();
     expect(harness.room.phase).toBe("recording");
-    expect(harness.collector.captureEvents.map((event) => [event.event, event.trigger, event.attempt, event.device, event.result])).toEqual([
+    // the evidence around it: the permission, the start decision of the take, how the track ended, and the take each segment belongs to
+    const kinds = harness.collector.captureEvents.map((event) => event.event);
+    expect(kinds).toEqual(expect.arrayContaining(["permission", "autoStart", "trackEnded"]));
+    expect(harness.collector.captureEvents.find((event) => event.event === "autoStart")).toMatchObject({ decision: "start", missing: [] });
+    expect([...harness.collector.tracks.values()].filter((track) => track.kind === "audio").map((track) => track.take)).toEqual([1, 1]);
+    expect(recoverySteps(harness).map((event) => [event.event, event.trigger, event.attempt, event.device, event.result])).toEqual([
       ["lost", "trackEnded", undefined, undefined, undefined],
       ["reacquire", "trackEnded", 1, "same", "ok"],
     ]);
@@ -59,7 +66,7 @@ describe("the microphone track ends in the middle of a take", () => {
     // what the host's page does with the roster the collector sends
     const guest: RosterEntry = { participantId: "p2-guest", name: "Guest", host: false, online: true, status: "active", state: "recording", kinds: ["camera"], micState: "failed" };
     harness.events.emit({ type: "roster", roster: [guest] });
-    expect(harness.room.micAlerts).toEqual([{ participantId: "p2-guest", name: "Guest", reason: "failed" }]);
+    expect(harness.room.micAlerts).toMatchObject([{ participantId: "p2-guest", name: "Guest", reason: "failed" }]);
     harness.events.emit({ type: "roster", roster: [{ ...guest, kinds: ["audio", "camera"], micState: undefined }] });
     expect(harness.room.micAlerts).toEqual([]);
   });
@@ -88,7 +95,7 @@ describe("the microphone track ends in the middle of a take", () => {
     expect(activeAudio(harness)[0]?.init.startedBy).toBe("manual");
     expect(harness.room.micLoss).toBeNull();
     await until(() => harness.collector.lastMicState === null, "micState cleared");
-    expect(harness.collector.captureEvents.at(-1)).toMatchObject({ event: "reacquire", trigger: "manual", device: "chosen", result: "ok" });
+    expect(recoverySteps(harness).at(-1)).toMatchObject({ event: "reacquire", trigger: "manual", device: "chosen", result: "ok" });
   });
 
   it("falls back to the default microphone when the device is gone", async () => {
@@ -180,7 +187,7 @@ describe("a take whose microphone recording fails to start", () => {
     expect(audio(h)).toHaveLength(1);
     expect(audio(h)[0]?.init.startedBy).toBe("recovery");
     expect(h.recorders.some((recorder) => recorder.kind === "camera" && recorder.active)).toBe(true);
-    expect(h.collector.captureEvents.map((event) => [event.event, event.trigger])).toEqual([
+    expect(h.collector.captureEvents.filter((event) => event.event === "lost" || event.event === "reacquire").map((event) => [event.event, event.trigger])).toEqual([
       ["lost", "startFailed"],
       ["reacquire", "startFailed"],
     ]);
@@ -197,6 +204,6 @@ describe("who is told, and when, in a take that runs", () => {
     h.events.emit({ type: "roster", roster: [late] });
     expect(h.room.micAlerts).toEqual([]);
     h.clock.nowMs += MIC_ALERT_GRACE_MS;
-    expect(h.room.micAlerts).toEqual([{ participantId: "p3-late", name: "Late", reason: "notRecording" }]);
+    expect(h.room.micAlerts).toMatchObject([{ participantId: "p3-late", name: "Late", reason: "ready" }]);
   });
 });

@@ -178,7 +178,8 @@ describe("what the host is told about microphones that are not recorded", () => 
     const roster = [entry({ participantId: "host" }), entry({ participantId: "guest", state: "ready", kinds: [] })];
     expect(alerts(watch, roster, true, 0)).toEqual([]);
     expect(alerts(watch, roster, true, MIC_ALERT_GRACE_MS - 1)).toEqual([]);
-    expect(alerts(watch, roster, true, MIC_ALERT_GRACE_MS)).toEqual([["guest", "notRecording"]]);
+    expect(alerts(watch, roster, true, MIC_ALERT_GRACE_MS)).toEqual([["guest", "ready"]]);
+    expect(watch.update(roster, true, MIC_ALERT_GRACE_MS)[0]?.sinceMs).toBe(0); // since the first time the host saw it, not since it was named
     // the take ends: the clock starts over for the next one
     expect(alerts(watch, roster, false, MIC_ALERT_GRACE_MS + 1)).toEqual([]);
     expect(alerts(watch, roster, true, MIC_ALERT_GRACE_MS + 2)).toEqual([]);
@@ -194,5 +195,21 @@ describe("what the host is told about microphones that are not recorded", () => 
     expect(alerts(watch, roster, true, 0)).toEqual([]);
     expect(alerts(watch, roster, true, MIC_ALERT_GRACE_MS * 3)).toEqual([]);
     expect(alerts(watch, [entry({ participantId: "guest", state: "ready", kinds: [], micState: "failed" })], false, 0)).toEqual([]);
+  });
+});
+
+describe("what the host is told a participant is doing instead of recording the microphone", () => {
+  const base: RosterEntry = { participantId: "guest", name: "Guest", host: false, online: true, status: "active", state: "idle", kinds: [] };
+  const reason = (entry: Partial<RosterEntry>) => {
+    const watch = new MicWatch();
+    watch.update([{ ...base, ...entry }], true, 0);
+    return watch.update([{ ...base, ...entry }], true, MIC_ALERT_GRACE_MS)[0]?.reason;
+  };
+
+  it("tells one who never started (waiting for the microphone) from one who stopped by hand and from one whose camera records alone", () => {
+    expect(reason({ state: "idle" })).toBe("waiting");
+    expect(reason({ state: "ready" })).toBe("ready");
+    expect(reason({ state: "stopped" })).toBe("stopped");
+    expect(reason({ state: "recording", kinds: ["camera"] })).toBe("cameraOnly");
   });
 });

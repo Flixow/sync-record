@@ -8,6 +8,8 @@ export interface ParticipantRecord {
   status: ParticipantStatus;
   /** False for somebody who joined the lobby and never got a seat: leaving does not turn them into a person who may come back. Absent (true) in older sessions. */
   admitted?: boolean;
+  /** When the host let the participant in from the lobby. */
+  admittedAtMs?: number;
   joinedAtMs: number;
   /** When the participant left or was removed; null while they hold a seat or wait. */
   leftAtMs: number | null;
@@ -38,11 +40,13 @@ export interface TrackRecord {
   clockSamples: ClockSample[];
   /** What made the recorder start; absent for a client that did not say. */
   startedBy?: StartReason;
+  take?: number;
   declaredAtMs: number;
   finalized: null | {
     totalBytes: number;
     chunkCount: number;
     endClientMs: number | null;
+    lastSampleClientMs?: number;
     endReason: EndReason;
     clockSamples: ClockSample[];
     markers: MarkerRecord[];

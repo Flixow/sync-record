@@ -18,6 +18,8 @@ export interface RecordingMeta {
   settings: Record<string, number | string | boolean | null>;
   /** What made the recorder start; absent in recordings made before it was kept. */
   startedBy?: StartReason;
+  /** The take the recorder started in. */
+  take?: number;
   startCallClientMs: number;
   startClientMs: number;
   offsetMs: number;
@@ -25,6 +27,8 @@ export interface RecordingMeta {
   declareSamples: ClockSample[];
   state: "recording" | "stopped";
   endClientMs: number | null;
+  /** Client clock instant of the last chunk of data before the stop was asked for. */
+  lastSampleClientMs?: number;
   endReason: EndReason | null;
   /** Set once the collector confirmed the finished track. */
   complete: boolean;

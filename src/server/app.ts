@@ -374,6 +374,7 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
           rttMs: v.num(body.rttMs, "rttMs"),
           clockSamples: v.clockSamples(body.clockSamples, "clockSamples"),
           ...(body.startedBy === undefined ? {} : { startedBy: v.startReason(body.startedBy, "startedBy") }),
+          ...(body.take === undefined ? {} : { take: v.nonNegativeInt(body.take, "take") }),
         };
         json(res, 200, await collector.declareTrack(sid, who.pid, request));
         return;
@@ -396,6 +397,7 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
           totalBytes: v.nonNegativeInt(body.totalBytes, "totalBytes"),
           chunkCount: v.nonNegativeInt(body.chunkCount, "chunkCount"),
           endClientMs: body.endClientMs === null ? null : v.num(body.endClientMs, "endClientMs"),
+          ...(body.lastSampleClientMs === undefined || body.lastSampleClientMs === null ? {} : { lastSampleClientMs: v.num(body.lastSampleClientMs, "lastSampleClientMs") }),
           endReason: v.endReason(body.endReason, "endReason"),
           clockSamples: v.clockSamples(body.clockSamples, "clockSamples"),
           markers: v.markers(body.markers, "markers"),

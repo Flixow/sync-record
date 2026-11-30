@@ -170,6 +170,7 @@ export class Uploader {
             rttMs: meta.rttMs,
             clockSamples: meta.declareSamples,
             ...(meta.startedBy ? { startedBy: meta.startedBy } : {}),
+            ...(meta.take === undefined ? {} : { take: meta.take }),
           });
           meta.declared = true;
           await recording.saveMeta();
@@ -212,6 +213,7 @@ export class Uploader {
               totalBytes: recording.totalBytes,
               chunkCount: recording.chunkCount,
               endClientMs: meta.endClientMs,
+              ...(meta.lastSampleClientMs === undefined ? {} : { lastSampleClientMs: meta.lastSampleClientMs }),
               endReason: meta.endReason ?? "stopped",
               clockSamples: meta.clockSamples,
               markers: meta.markers,
