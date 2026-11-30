@@ -163,10 +163,15 @@ export class TrackRecorder {
   }
 
   /** A device can stop delivering without the track ending or muting (the browser fired `ended` 12 s late in a real session): no chunk for `STALL_MS` ends the recording. */
+  private readonly onVisibility = (): void => {
+    this.hiddenAtMs = clientNowMs();
+  };
+
   private watchStall(): void {
+    document.addEventListener("visibilitychange", this.onVisibility);
     this.stallTimer = window.setInterval(() => {
       // A hidden tab has its timers (and so the chunks of the recorder) throttled, down to one wake-up a minute: no chunk there says nothing about the
-      // device. The silence counts from the last chunk or from the last time the tab was hidden, whichever is later.
+      // device. The silence counts from the last chunk or from the last time the tab was hidden or shown, whichever is later.
       if (document.visibilityState !== "visible") this.hiddenAtMs = clientNowMs();
       if (this.recorder?.state === "recording" && clientNowMs() - Math.max(this.lastDataMs, this.hiddenAtMs) > STALL_MS) void this.stop("stalled");
     }, TIMESLICE_MS);
@@ -187,6 +192,7 @@ export class TrackRecorder {
     this.stopAsked = true;
     this.muteGrace?.cancel();
     if (this.stallTimer !== null) window.clearInterval(this.stallTimer);
+    document.removeEventListener("visibilitychange", this.onVisibility);
     const recorder = this.recorder;
     if (recorder && recorder.state !== "inactive") {
       await new Promise<void>((resolve) => {
@@ -200,7 +206,8 @@ export class TrackRecorder {
     const { meta } = this.recording;
     meta.state = "stopped";
     meta.endClientMs = stopRequestedMs;
-    if (this.lastDataMs > 0) meta.lastSampleClientMs = this.lastDataMs;
+    // Only when the tab stayed visible since that chunk: in a hidden tab the chunks come late, and a long gap before the stop is no stall.
+    if (this.lastDataMs > 0 && this.lastDataMs >= this.hiddenAtMs) meta.lastSampleClientMs = this.lastDataMs;
     meta.endReason = reason;
     await this.recording.saveMeta();
     this.init.onEnded(this, reason);

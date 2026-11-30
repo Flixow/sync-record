@@ -24,7 +24,7 @@ import { ClockSync, clientNowMs } from "./clock.js";
 import { measureBleed, type DeviceLists } from "./devices.js";
 import { followGuess, guessHeadphones, type BleedVerdict, type HeadphoneGuess } from "./headphones.js";
 import { LevelMonitor } from "./level-monitor.js";
-import { MAX_ATTEMPTS, reacquireMic, RetryBudget, type AttemptReport, type MicLoss } from "./mic-recovery.js";
+import { MAX_ATTEMPTS, MicNotWanted, reacquireMic, RetryBudget, type AttemptReport, type MicLoss } from "./mic-recovery.js";
 import { MicWatch, type MicAlert } from "./mic-watch.js";
 import { MicReportBatch } from "./mic-report.js";
 import type { LevelState } from "./level-policy.js";
@@ -1087,9 +1087,10 @@ export class Room implements DeviceSource {
     // Nothing is recorded outside a take: without one, "start" is not an action this participant has.
     if (this.session.take.state !== "recording") return Promise.resolve();
     // A run that is open (the camera records, the microphone was lost) only needs its microphone back: a second camera recorder would double the picture.
+    // That is a recovery, which takes the queue itself for the step that starts the recorder: it must not run inside the queue.
+    if (this.phase === "recording") return this.recoverMic("manual", this.micId);
     return this.enqueue(async () => {
-      if (this.phase === "recording") await this.recoverMic("manual", this.micId);
-      else await this.runStart("manual");
+      await this.runStart("manual");
     });
   }
 
@@ -1215,6 +1216,7 @@ export class Room implements DeviceSource {
 
   /** A started recorder joins the take: it is listed, saved and uploaded like the others. */
   private adopt(recorder: RecorderLike): void {
+    if (recorder.kind === "audio" && !this.recovering) this.micLoss = null; // the microphone records again (a start of the take, or the Start button)
     this.recordings = [...this.recordings, recorder.recording];
     recorder.recording.onChange(() => this.notify());
     this.uploader.add(recorder.recording);
@@ -1391,6 +1393,11 @@ export class Room implements DeviceSource {
 
   /** The attempts are used up: the participant is told, and the setup microphone opens again so they can pick one. The take and the other recorders go on. */
   private giveUpMic(trigger: CaptureTrigger): void {
+    if (!this.micRecoverable()) {
+      this.micLoss = null; // the take ended while the last attempt ran: nothing to tell
+      this.notify();
+      return;
+    }
     this.micIdsAtGiveUp = this.micIdSignature();
     this.micLoss = { trigger, state: "failed", attempt: Math.min(Math.max(this.micBudget.used, 1), MAX_ATTEMPTS) };
     this.notify();
@@ -1404,7 +1411,7 @@ export class Room implements DeviceSource {
     await this.enqueueResult(async () => {
       if (!this.micRecoverable()) {
         stream.getTracks().forEach((track) => track.stop());
-        return;
+        throw new MicNotWanted();
       }
       if (this.phase === "recording") {
         await this.attachAudio(stream, startedBy);

@@ -163,6 +163,33 @@ describe("the microphone track ends in the middle of a take", () => {
     expect(harness.room.phase).toBe("recording");
     expect(harness.room.micLoss).toBeNull();
   });
+
+  it("lets a participant without a camera press Start after the retries were used up: the Start button records again and the room keeps answering", async () => {
+    const harness = await recordingRoom({ cameras: 0 });
+    for (let i = 0; i < MAX_ATTEMPTS; i += 1) harness.micScript.push(failure("NotReadableError"));
+    endTracks(audio(harness)[0]!);
+    await until(() => harness.room.micLoss?.state === "failed", "failed state");
+    expect(harness.room.phase).toBe("recording"); // the run stays open: the take banner and its button are still there
+    await harness.room.start();
+    expect(activeAudio(harness)).toHaveLength(1);
+    expect(harness.room.micLoss).toBeNull();
+    // the queue is not stuck behind the start: the take ends and the recorder with it
+    harness.events.emit({ type: "take", take: idleTake(1) });
+    await until(() => harness.room.phase === "setup" && activeAudio(harness).length === 0, "take over");
+  });
+
+  it("does not report a microphone as recorded again when the take ended while the attempt opened it", async () => {
+    const harness = await recordingRoom();
+    harness.hooks.afterMicOpen = async () => {
+      harness.events.emit({ type: "take", take: idleTake(1) }); // the take is stopped while the device opens
+      await settle(5);
+    };
+    endTracks(audio(harness)[0]!);
+    await settle(60);
+    expect(activeAudio(harness)).toHaveLength(0);
+    expect(reacquires(harness).filter((event) => event.result === "ok")).toHaveLength(0);
+    expect(harness.room.micLoss).toBeNull();
+  });
 });
 
 describe("a take whose microphone recording fails to start", () => {

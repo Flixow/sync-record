@@ -772,7 +772,7 @@ export const pl: Record<MessageKey, string> = {
   "mic.lost.pick.placeholder": "Wybierz mikrofon",
   "mic.lost.pick.device": "Mikrofon {n}",
   "mic.alert.group": "Mikrofony, które nie są nagrywane",
-  "mic.alert.retrying": "{name}: mikrofon przestał działać o {since}, łączę go ponownie.",
+  "mic.alert.retrying": "{name}: mikrofon przestał działać o {since}, trwa ponowne łączenie.",
   "mic.alert.failed": "{name}: mikrofon nie jest nagrywany od {since}. Trzeba wybrać inny.",
   "mic.alert.waiting": "{name}: nie nagrywa od {since}. Mikrofon nie jest jeszcze otwarty (czeka na zgodę?).",
   "mic.alert.ready": "{name}: nie nagrywa od {since}. Jest gotowy, ale nagrywanie się nie zaczęło.",

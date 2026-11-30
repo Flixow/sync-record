@@ -49,6 +49,9 @@ export type ReacquireResult = { outcome: "ok"; device: "same" | "default" | "cho
  * attempts, each after its delay; `firstAttempt` is the number of the first one. A revoked permission ends it at once: no further attempt can
  * succeed. `chosenId` is a microphone the participant picked: one attempt, no delay, nothing else is tried.
  */
+/** Thrown by an acquire step that found the take over (or the participant gone) after the device opened: not a failure of the device, nothing to count or report. */
+export class MicNotWanted extends Error {}
+
 export async function reacquireMic(
   deps: ReacquireDeps,
   options: { preferredId: string | undefined; chosenId?: string; budget: number; firstAttempt: number },
@@ -59,6 +62,7 @@ export async function reacquireMic(
       deps.report({ attempt: options.firstAttempt, device: "chosen", result: "ok" });
       return { outcome: "ok", device: "chosen" };
     } catch (error) {
+      if (error instanceof MicNotWanted) return { outcome: "aborted" };
       deps.report({ attempt: options.firstAttempt, device: "chosen", result: "gaveUp", error: classifyOpenError(error).name });
       return { outcome: "gaveUp" };
     }
@@ -76,6 +80,7 @@ export async function reacquireMic(
       deps.report({ attempt, device, result: "ok" });
       return { outcome: "ok", device };
     } catch (error) {
+      if (error instanceof MicNotWanted) return { outcome: "aborted" };
       failure = classifyOpenError(error);
     }
     // the device vanished between the check and the open: the default one is what is left
@@ -86,6 +91,7 @@ export async function reacquireMic(
         deps.report({ attempt, device, result: "ok" });
         return { outcome: "ok", device };
       } catch (error) {
+        if (error instanceof MicNotWanted) return { outcome: "aborted" };
         failure = classifyOpenError(error);
       }
     }

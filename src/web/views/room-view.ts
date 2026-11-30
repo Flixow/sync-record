@@ -152,6 +152,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   let lostOptions = "";
   // The host is told, by name, which microphones are not being recorded while a take runs (the people drawer and the tiles say it too).
   const alertList = h("ul", { class: "plain-list" });
+  let alertSignature = "";
   const micAlertEl = h("div", { class: "banner banner-error", role: "alert", "aria-label": t("mic.alert.group"), "data-testid": "mic-alerts-banner" }, alertList);
   let echoDismissed = false;
   const echoDismiss = h("button", {
@@ -436,7 +437,20 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   function updateMicAlerts(): void {
     const alerts = room.isHost ? room.micAlerts : [];
     micAlertEl.hidden = alerts.length === 0;
-    setChildren(alertList, ...alerts.map((alert) => h("li", { "data-testid": `mic-alert-${alert.participantId}`, "data-reason": alert.reason }, t(`mic.alert.${alert.reason}`, { name: alert.name, since: new Date(alert.sinceMs).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }) }))));
+    // Rebuilt only when what it says changes: a live region that is replaced on every update is read out again each time.
+    const signature = alerts.map((alert) => `${alert.participantId}:${alert.reason}:${alert.sinceMs}`).join("|");
+    if (signature === alertSignature) return;
+    alertSignature = signature;
+    setChildren(
+      alertList,
+      ...alerts.map((alert) =>
+        h(
+          "li",
+          { "data-testid": `mic-alert-${alert.participantId}`, "data-reason": alert.reason },
+          t(`mic.alert.${alert.reason}`, { name: alert.name, since: new Date(alert.sinceMs).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }) }),
+        ),
+      ),
+    );
   }
 
   function updateNotes(): void {
