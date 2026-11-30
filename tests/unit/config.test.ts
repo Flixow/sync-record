@@ -32,11 +32,17 @@ describe("loadConfig", () => {
   });
 
   it("reads the speech engine settings and rejects an unknown compute type", () => {
-    expect(loadConfig(base).post.asr).toEqual({ python: "python3", model: null, computeType: "int8" });
-    const config = loadConfig({ ...base, ASR_MODEL: "small", ASR_COMPUTE_TYPE: "float32", ASR_PYTHON: "/opt/asr/bin/python", MODELS_DIR: "/models" });
-    expect(config.post.asr).toEqual({ python: "/opt/asr/bin/python", model: "small", computeType: "float32" });
+    expect(loadConfig(base).post.asr).toEqual({ python: "python3", model: null, computeType: "int8", workers: 0 });
+    const config = loadConfig({ ...base, ASR_MODEL: "small", ASR_COMPUTE_TYPE: "float32", ASR_PYTHON: "/opt/asr/bin/python", ASR_WORKERS: "2", MODELS_DIR: "/models" });
+    expect(config.post.asr).toEqual({ python: "/opt/asr/bin/python", model: "small", computeType: "float32", workers: 2 });
+    expect(() => loadConfig({ ...base, ASR_WORKERS: "9" })).toThrow(/ASR_WORKERS/);
     expect(config.post.modelsDir).toBe("/models");
     expect(() => loadConfig({ ...base, ASR_COMPUTE_TYPE: "int4" })).toThrow(/ASR_COMPUTE_TYPE/);
+  });
+
+  it("starts the first post-production stages by itself unless told not to", () => {
+    expect(loadConfig(base).post.autoPrepare).toBe(true);
+    expect(loadConfig({ ...base, POST_AUTO_PREPARE: "off" }).post.autoPrepare).toBe(false);
   });
 
   it("rejects out-of-range numbers", () => {

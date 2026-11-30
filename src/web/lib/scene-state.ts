@@ -1,14 +1,17 @@
 import type { Aspect, Background, LayoutSource } from "../../shared/layout.js";
 import {
   addOverride,
+  addSplit,
   applyOverrides,
   clearOverrides,
   commitPlan,
   newPlanHistory,
   redoPlan,
   removeOverrideAt,
+  resetRange,
   samePlan,
   setParams,
+  splitScenes,
   undoPlan,
   type PlanHistory,
   type Scene,
@@ -129,12 +132,16 @@ export class SceneState {
     this.move(commitPlan(this.history, setParams(this.history.present, patch)));
   }
 
-  /** Drops the manual changes that touch the range [s, e), in one history step. */
+  /** Drops the manual changes that touch the range [s, e) and the splits inside it, in one history step. */
   resetRange(s: number, e: number): void {
-    const plan = this.history.present;
-    const overrides = plan.overrides.filter((override) => !(override.s < e && override.e > s));
-    if (overrides.length === plan.overrides.length) return;
-    this.move(commitPlan(this.history, { params: plan.params, overrides }));
+    this.move(commitPlan(this.history, resetRange(this.history.present, s, e)));
+  }
+
+  /** Divides the scene at `ms` in two (a hard boundary that stays when both sides show the same thing), in one history step. Nothing happens at an existing boundary. */
+  split(ms: number): void {
+    const scenes = splitScenes(this.shown, ms);
+    if (!scenes) return;
+    this.move(commitPlan(this.history, addSplit(this.history.present, ms)), scenes);
   }
 
   /** Puts a manual change over the scenes for a range of the timeline. */

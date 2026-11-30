@@ -54,8 +54,10 @@ export interface PostConfig {
   concurrency: number;
   /** Unix niceness of every child process a job starts (0 to 19). */
   nice: number;
-  /** Threads handed to ffmpeg and the speech engine per job; 0 picks min(4, cpus). */
+  /** Threads for ffmpeg and for each speech decoder; 0 picks min(4, cpus) for ffmpeg and a share of the CPUs for speech (see `planAsr`). */
   threads: number;
+  /** The post-production page starts the recordings and the transcript by itself when it is opened on a project that has none of it. */
+  autoPrepare: boolean;
   /** A job refuses to start when the post directory has less free space than this. */
   minFreeBytes: number;
   /** While any session has a running take, queued heavy jobs wait (running ones are not touched): the media server and the jobs share a CPU. */
@@ -68,7 +70,7 @@ export interface PostConfig {
   truePeakDb: number;
   /** Directory where speech models are downloaded to on first use (never inside the repository). */
   modelsDir: string;
-  asr: { python: string; model: string | null; computeType: string };
+  asr: { python: string; model: string | null; computeType: string; workers: number };
   /** Optional language model (a local llama.cpp server, an OMP gateway, any OpenAI-compatible service). Null (the default) keeps every feature on its built-in heuristics. */
   llm: null | LlmSettings;
 }
@@ -272,6 +274,7 @@ export function loadConfig(env: Env = process.env): Config {
       concurrency: integer(env, "POST_CONCURRENCY", 1, 1, 8),
       nice: integer(env, "POST_NICE", 10, 0, 19),
       threads: integer(env, "POST_THREADS", 0, 0, 64),
+      autoPrepare: onOff(env, "POST_AUTO_PREPARE", true),
       minFreeBytes: integer(env, "POST_MIN_FREE_GB", 10, 0, 100_000) * 1024 ** 3,
       holdDuringTake: onOff(env, "POST_HOLD_DURING_TAKE", true),
       retention,
@@ -282,6 +285,7 @@ export function loadConfig(env: Env = process.env): Config {
         python: text(env, "ASR_PYTHON") ?? "python3",
         model: text(env, "ASR_MODEL") ?? null,
         computeType: computeType(text(env, "ASR_COMPUTE_TYPE") ?? "int8"),
+        workers: integer(env, "ASR_WORKERS", 0, 0, 4),
       },
       llm: loadLlm(env),
     },

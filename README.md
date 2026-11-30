@@ -114,13 +114,15 @@ Everything is read from the environment (see `.env.example`). Nothing is hardcod
 | `POST_DIR` | `<STORAGE_LOCAL_DIR>/post` (`./post` with S3) | Local directory for post-production: projects, proxies, analysis files and exports (always local, also with the S3 driver). |
 | `POST_CONCURRENCY` | `1` | Post-production jobs that run at the same time. |
 | `POST_NICE` | `10` | Niceness of ffmpeg and speech-recognition child processes. |
-| `POST_THREADS` | `0` | Threads per child process; `0` lets the tool choose. |
+| `POST_THREADS` | `0` | Threads per child process (ffmpeg, and each speech decoder); `0` lets the tool choose: `min(4, CPUs)` for ffmpeg, up to 4 per decoder for speech. CPUs are the machine's or the container's quota when that is lower. |
+| `POST_AUTO_PREPARE` | `on` | `on` or `off`. On: the project page starts the recordings and then the transcript by itself the first time it opens a project that has neither, and shows the editor as soon as the recordings are ready. A stage that failed is never restarted by itself. |
 | `POST_MIN_FREE_GB` | `10` | A job is refused (HTTP 507) when the data directory has less free space than this. |
 | `POST_RETENTION` | `keep-exports` | `keep-exports` deletes proxies and intermediates after an export; `keep-all` keeps them. They can always be deleted per session. |
 | `LOUDNESS_LUFS`, `TRUE_PEAK_DBTP` | `-16`, `-1` | Default loudness target and true-peak ceiling of exports. |
 | `MODELS_DIR` | `<POST_DIR>/models` (`/models` in the Docker image) | Where speech models are downloaded on first use. Models never go into git. |
 | `ASR_PYTHON` | `python3` | A Python with `faster-whisper` installed (`pip install faster-whisper`; the Docker image has it); the transcript job runs it as a child process. |
 | `ASR_MODEL` | unset (chosen by memory) | faster-whisper model. Unset: `deepdml/faster-whisper-large-v3-turbo-ct2` with 3 GiB or more, `small` from 2 GiB, `base` from 600 MiB, with a fall back to the next smaller one when the system kills the process for memory. Set it to pin a model; `small` is a faster, less accurate choice (about 2.5x as fast; 17% instead of 7% word error rate on Polish). |
+| `ASR_WORKERS` | `0` | Speech decoders that run side by side in one transcript job (they share one copy of the model weights): `0` picks 2 when the machine has at least 8 CPUs and memory for the second decoder's extra (about 1 GiB for `large-v3-turbo`), otherwise 1; `1` to `4` sets it. |
 | `ASR_COMPUTE_TYPE` | `int8` | CTranslate2 compute type of the model on the CPU: `int8`, `int8_float32`, `int16`, `float32`, `auto`, ... (an unsupported one fails the transcript job). |
 | `LLM_URL` | empty | Optional endpoint (base URL of an OpenAI-compatible server, or of an Anthropic API gateway) for the language-model features: clip cutting, chapter titles, title and description drafts, scene-plan suggestions. Empty = off (except `LLM_PROVIDER=anthropic` with a key, which uses `https://api.anthropic.com`), and every feature works without it. See [Optional language model](#optional-language-model). |
 | `LLM_PROVIDER` | `openai-compatible` | `openai-compatible` (llama.cpp, Ollama, LiteLLM, OpenRouter, OpenAI, any server with `/v1/chat/completions`; key optional), `omp-gateway` (an OMP auth gateway; key and model required) or `anthropic` (the Anthropic Messages API; on only with a key). |
@@ -167,8 +169,8 @@ the post-production step needs to do that.
 
 ## Post-production
 
-The host opens `/project/<session id>` from the results card. Opening it creates a project under `POST_DIR` and starts
-a **conform** job: every track is brought onto one timeline. Audio becomes 48 kHz mono FLAC with the start offset and the
+The host opens `/project/<session id>` from the results card. Opening it creates a project under `POST_DIR` and (with
+`POST_AUTO_PREPARE`, the default) starts a **conform** job, followed by the transcript: every track is brought onto one timeline. Audio becomes 48 kHz mono FLAC with the start offset and the
 clock drift (measured from the handshake samples against the media duration; applied only for recordings of at least
 five minutes) removed, video becomes a 480p constant-frame-rate H.264 proxy, and waveform peaks and a level track are
 written next to them. The original recordings are never modified.
@@ -207,7 +209,10 @@ cgroup limit and the machine's memory): `large-v3-turbo` from 3 GiB, `small` fro
 still kills the speech process for lack of memory, the server drops to the next smaller model and remembers that until it
 restarts; when even `base` does not fit, the job fails with a "Not enough memory" message that names the limit. A model
 pinned with `ASR_MODEL` is never replaced. `base` is fast and small but noticeably less accurate, especially in Polish. Words carry their own start and end on the project timeline; words heard on two tracks at once are reduced to
-the louder one. The language is detected per project or set by hand. The transcript is searchable, click-to-seek, and
+the louder one. The speech model is loaded once per job into a Python worker that stays up until the job ends (JSON lines on stdin and stdout), the speech
+is cut into small batches that its decoders take in turn, and the language of a project set to automatic is detected once. While the job runs the
+Episode step already shows the words found so far, with a progress bar per speaker (read-only: cutting by words starts when the transcript is
+finished). The editor itself needs only the recordings, so it opens as soon as they are ready and the transcript fills in beside it. The language is detected per project or set by hand. The transcript is searchable, click-to-seek, and
 exports as SRT, VTT or plain text (with or without speaker names). Pressing **M** (or the button) while recording drops
 a highlight marker into every active recording; the markers show up as chips above the transcript.
 
@@ -234,7 +239,10 @@ above the transcript shows the combined waveform, the removed ranges, the highli
 click or drag. Undo and redo are `Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z` and `Ctrl+Y`. The edit is saved a moment after every
 change as `POST_DIR/<id>/edl.json` (a save made from a stale copy is refused and the saved edit is loaded instead);
 nothing in the recordings changes. **Render preview** writes the audio with the cuts applied (`proxies/mix-cut.m4a`) so
-you can hear the real joins.
+you can hear the real joins. Preparing the recordings for the first time also cuts the wait before the second participant
+arrived (everything up to 3 s before that person's first track, when it is at least 10 s) as the first revision of the list;
+a banner on the timeline says so and puts it back in one step, and a list that already has a revision is never overwritten.
+Cuts can also be made on the timeline itself, with or without a transcript (`docs/episode-timeline.md`).
 
 ### Export
 
@@ -285,6 +293,8 @@ toolbar or a click in the transcript moves the player; the view zooms (buttons o
 over the lanes selects a stretch, and a click on the picture lane selects a scene; for the selection you pick the main picture and the
 layout, or put it back to automatic. These are the same overrides, history and save as the scene table above, so the table, the
 timeline, the preview and the export always agree. The microphones are always in the mix; the timeline only decides the picture.
+The same selection is cut out of the episode with `Delete` (or marked with `I` and `O` at the playhead), a cut stretch is restored with
+`Enter` or reshaped by its edges, and a right click opens the actions for what is under the pointer (`Ctrl+B` splits a scene at the playhead).
 A microphone recorded much quieter than the others (more than 10 dB under the loudest) is lifted by a static boost, up to 48 dB, before voice
 activity, scenes, silences, the transcript, the preview mix and the export compare or mix it; run **Prepare again** on an older project to rebuild its mix.
 
@@ -475,6 +485,15 @@ warning. Everybody is still recorded; they just cannot see or hear each other in
   re-enter the call. Only when the browser applied that processing to the recorded track too (it can share it between two
   captures of one device) is the call joined muted and the participant told to use headphones; unmuting is one click. A
   call-only device always uses the processed capture and joins unmuted.
+- **Sound settings.** In the conversation card, "Sound" has a slider for your own microphone (0 to 1000 %, 100 % is no change) and
+  one for everyone you hear plus one per person (0 to 300 %). The microphone slider acts on a Web Audio stage between the call's
+  clone of the microphone and what is published (`source -> gain -> limiter -> destination`, `lib/call-audio-graph.ts`): the
+  others hear it at once, the recorder never sees it and the recorded file is unchanged. It exists because the recorded
+  microphone is raw (no auto gain), so a microphone with a low output arrives quiet at the others and nothing downstream can
+  add level; with headphones confirmed the call sends that raw track. Where the browser cannot build the stage (no Web Audio, a
+  context that stays suspended) the microphone is sent as it is and the slider is disabled with a note. The listening sliders
+  use LiveKit's Web Audio mixing (`webAudioMix`), the only way to go above 100 %, and are kept per display name. All of it is
+  stored in this browser (`localStorage`, key `syncrecord.callAudio.v1`).
 - **Take bar.** There is no "Start recording" button outside a running take. The host sees **Start take** and **Stop
   take**, who is ready, recording or call only, and how many takes are done. In setup a guest sees "You are ready: your
   recording starts by itself when the host starts a take"; once the microphone is open, the recording
@@ -694,6 +713,8 @@ above with one more flag and set the variable:
 - `E2E_QUIET_CDP_URL` and `E2E_NORMAL_CDP_URL` (`call-audio.spec.ts`): a microphone that is too quiet and one of speech level,
   `--use-file-for-fake-audio-capture=<wav>` with a sine tone at about -40 and -12 dBFS. (Chrome's default fake microphone is full
   scale, which the level policy flags as clipping.)
+- `call-sound.spec.ts` uses the same two variables: the quiet microphone is lifted by its owner and a voice is made louder by the
+  listener, measured at the speakers (Web Audio destination), and the recorded file stays quiet.
 - `E2E_BUSY_CDP_URL` (`call-upload-policy.spec.ts`): a camera that records faster than the trickle rate (about 170 KiB/s against 96 KiB/s),
   `--use-file-for-fake-video-capture=<y4m>` with video noise. Chrome's own test pattern uploads at about 55 KiB/s and would prove nothing.
 

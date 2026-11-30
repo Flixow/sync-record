@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { AsrEngine, AsrWord } from "../../src/server/post/asr.js";
+import type { AsrEngine, AsrSession, AsrWord } from "../../src/server/post/asr.js";
 import { issueToken } from "../../src/server/tokens.js";
 import type { ProjectFile } from "../../src/shared/project.js";
 import { validateSrt, validateVtt, type TranscriptFile } from "../../src/shared/transcript.js";
@@ -23,13 +23,15 @@ class FakeEngine implements AsrEngine {
   readonly id = "fake";
   readonly model = "fake-1";
   readonly calls: string[][] = [];
-  async ensureModel(): Promise<void> {}
-  async transcribe(_ctx: unknown, files: string[]): Promise<AsrWord[][]> {
-    this.calls.push(files);
-    return files.map(() => [{ w: "Hello,", s: 0.2, e: 0.5 }, { w: "world.", s: 0.6, e: 1.0 }]);
-  }
-  async detectLanguage(): Promise<string> {
-    return "en";
+  async open(): Promise<AsrSession> {
+    return {
+      transcribe: async (files) => {
+        this.calls.push(files);
+        return files.map((): AsrWord[] => [{ w: "Hello,", s: 0.2, e: 0.5 }, { w: "world.", s: 0.6, e: 1.0 }]);
+      },
+      detectLanguage: async () => "en",
+      close: async () => undefined,
+    };
   }
 }
 

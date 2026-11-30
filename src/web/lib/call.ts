@@ -1,6 +1,8 @@
 import type { CallTokenResponse } from "../../shared/protocol.js";
 import { t } from "../i18n/index.js";
 import { ApiError } from "./api.js";
+import { clampMicPercent, createMicGainGraph, type MicGainGraph } from "./call-audio-graph.js";
+import { browserStorage, clampVolumePercent, effectiveVolume, loadPrefs, savePrefs, volumeKey, type CallAudioPrefs, type PrefsStorage } from "./call-audio-prefs.js";
 import type { CallMember } from "./call-model.js";
 import { normalizeQuality, type CallQuality } from "./upload-policy.js";
 
@@ -41,12 +43,21 @@ export interface CallDeps {
   joinMuted: () => boolean;
   /** Loads the LiveKit client; defaults to a dynamic `import("livekit-client")`, so the bundle is fetched only when someone joins. */
   loadLiveKit?: () => Promise<typeof LiveKit>;
+  /** Where the sound settings are kept between sessions; defaults to `localStorage`, null keeps them for this page only. */
+  storage?: PrefsStorage | null;
+  /** Builds the gain stage for the microphone clone; null means "publish the clone as it is". Defaults to the Web Audio graph. */
+  micGraph?: (track: MediaStreamTrack, percent: number) => Promise<MicGainGraph | null>;
 }
 
 interface Published {
   /** Key of the wish the clone was made for. */
   key: string;
+  /** The call's own clone of the wished track; stopped when the publication goes away. */
   clone: MediaStreamTrack;
+  /** What was handed to LiveKit: the clone, or the output of the gain stage built from it. */
+  sent: MediaStreamTrack;
+  /** The microphone gain stage, when there is one. */
+  graph: MicGainGraph | null;
   publication: LiveKit.LocalTrackPublication;
 }
 
@@ -104,8 +115,83 @@ export class Call {
   private epoch = 0;
   private leaving = false;
   private listeners = new Set<() => void>();
+  private prefs: CallAudioPrefs;
+  private readonly storage: PrefsStorage | null;
+  /** The volume last handed to each remote participant, so that an unchanged one is not set again at every refresh. */
+  private appliedVolume = new WeakMap<object, number>();
 
-  constructor(private readonly deps: CallDeps) {}
+  constructor(private readonly deps: CallDeps) {
+    this.storage = deps.storage === undefined ? browserStorage() : deps.storage;
+    this.prefs = loadPrefs(this.storage);
+  }
+
+  // ---- sound settings ---------------------------------------------------------
+
+  /** Gain of the microphone that is sent, in percent (100 = unchanged). Kept between sessions. */
+  get micGainPercent(): number {
+    return this.prefs.micGainPercent;
+  }
+
+  /** True while the sent microphone goes through the gain stage; false when none is sent yet or the browser could not build one. */
+  get micGainAvailable(): boolean {
+    return (this.published.get("microphone")?.graph ?? null) !== null;
+  }
+
+  /** Changes the gain of the microphone that is sent, at once and without re-publishing. The recorded microphone is never touched. */
+  setMicGain(percent: number): void {
+    const value = clampMicPercent(percent);
+    if (value === this.prefs.micGainPercent) return;
+    this.prefs.micGainPercent = value;
+    this.published.get("microphone")?.graph?.setGain(value);
+    savePrefs(this.storage, this.prefs);
+    this.emit();
+  }
+
+  /** Everything heard in the conversation, in percent (100 = unchanged, up to 300). */
+  get masterVolumePercent(): number {
+    return this.prefs.masterVolumePercent;
+  }
+
+  setMasterVolume(percent: number): void {
+    const value = clampVolumePercent(percent);
+    if (value === this.prefs.masterVolumePercent) return;
+    this.prefs.masterVolumePercent = value;
+    this.volumesChanged();
+  }
+
+  /** The volume of one remote participant, by display name, in percent (100 = unchanged, up to 300). */
+  participantVolumePercent(name: string): number {
+    return this.prefs.volumes[volumeKey(name)] ?? 100;
+  }
+
+  setParticipantVolume(name: string, percent: number): void {
+    const value = clampVolumePercent(percent);
+    if (value === this.participantVolumePercent(name)) return;
+    this.prefs.volumes[volumeKey(name)] = value;
+    this.volumesChanged();
+  }
+
+  private volumesChanged(): void {
+    savePrefs(this.storage, this.prefs);
+    this.applyVolumes();
+    this.emit();
+  }
+
+  /** Hands every remote participant the volume the settings give them; only the ones whose value changed. */
+  private applyVolumes(): void {
+    const room = this.room;
+    const lk = this.lk;
+    if (!room || !lk) return;
+    const { Track } = lk;
+    for (const participant of room.remoteParticipants.values()) {
+      const volume = effectiveVolume(this.prefs, participant.name || participant.identity);
+      if (this.appliedVolume.get(participant) === volume) continue;
+      this.appliedVolume.set(participant, volume);
+      // The volume of a source is remembered by LiveKit and applied to the track when it arrives, so a person who has not yet sent sound is covered.
+      participant.setVolume(volume, Track.Source.Microphone);
+      participant.setVolume(volume, Track.Source.ScreenShareAudio);
+    }
+  }
 
   /** Calls the listener after every change of anything above; returns the unsubscribe function. */
   subscribe(listener: () => void): () => void {
@@ -140,7 +226,8 @@ export class Call {
       const load = this.deps.loadLiveKit ?? (() => import("livekit-client"));
       const [lk, credentials] = await Promise.all([load(), this.deps.token()]);
       if (epoch !== this.epoch) return;
-      const room = new lk.Room({ adaptiveStream: true, dynacast: true });
+      // Web Audio mixing is what lets a participant's volume go above 100 %: an element's own `volume` stops at 1.
+      const room = new lk.Room({ adaptiveStream: true, dynacast: true, webAudioMix: true });
       this.lk = lk;
       this.room = room;
       this.micMuted = this.deps.joinMuted();
@@ -253,8 +340,8 @@ export class Call {
       changed = true;
       if (have) {
         this.published.delete(source);
-        await room.localParticipant.unpublishTrack(have.clone, true).catch(() => undefined);
-        have.clone.stop();
+        await room.localParticipant.unpublishTrack(have.sent, true).catch(() => undefined);
+        this.release(have);
       }
       if (!wish || this.room !== room) continue;
       await this.publish(room, source, wish);
@@ -262,23 +349,43 @@ export class Call {
     if (changed) this.refresh();
   }
 
-  /** Publishes a clone of the wished track. A failure ends in the error message and in `failed`; it never throws. */
+  /** Stops what the call made for a publication: the clone and, when there is one, the gain stage built on it. */
+  private release(published: Pick<Published, "clone" | "sent" | "graph">): void {
+    published.graph?.close();
+    published.sent.stop();
+    published.clone.stop();
+  }
+
+  /**
+   * Publishes a clone of the wished track; the microphone goes through the gain stage when the browser can build one, else as it is.
+   * A failure ends in the error message and in `failed`; it never throws.
+   */
   private async publish(room: LiveKit.Room, source: CallSource, wish: CallTrackWish): Promise<void> {
     const clone = wish.track.clone();
     if (source === "screen") clone.contentHint = "detail";
     const mutable = source !== "screen";
     // The publication is created unmuted: until the current mute state is applied, it must not be read back as "the host unmuted".
     if (mutable) this.muteBusy[source]++;
+    let graph: MicGainGraph | null = null;
+    let sent: MediaStreamTrack = clone;
     try {
-      const publication = await room.localParticipant.publishTrack(clone, { source: this.livekitSource(source), name: source });
+      if (source === "microphone") {
+        graph = await (this.deps.micGraph ?? createMicGainGraph)(clone, this.prefs.micGainPercent).catch(() => null);
+        if (graph) sent = graph.track;
+      }
       if (this.room !== room) {
-        clone.stop(); // left the call while publishing
+        this.release({ clone, sent, graph }); // left the call while the gain stage was starting
         return;
       }
-      this.published.set(source, { key: wish.key, clone, publication });
+      const publication = await room.localParticipant.publishTrack(sent, { source: this.livekitSource(source), name: source });
+      if (this.room !== room) {
+        this.release({ clone, sent, graph }); // left the call while publishing
+        return;
+      }
+      this.published.set(source, { key: wish.key, clone, sent, graph, publication });
       if (mutable) await this.applyWanted(source);
     } catch (error) {
-      clone.stop();
+      this.release({ clone, sent, graph });
       this.failed.set(source, wish.key);
       this.error = errorText(error);
     } finally {
@@ -372,6 +479,7 @@ export class Call {
     if (!room || !lk) return;
     const { Track } = lk;
     this.deriveMute(room, lk);
+    this.applyVolumes();
     const everyone: LiveKit.Participant[] = [room.localParticipant, ...room.remoteParticipants.values()];
     this.members = everyone.map((participant) => {
       const microphone = participant.getTrackPublication(Track.Source.Microphone);
@@ -399,7 +507,7 @@ export class Call {
     this.quality = "unknown";
     this.micMutedByHost = false;
     this.micJoinedMuted = false;
-    for (const { clone } of this.published.values()) clone.stop();
+    for (const published of this.published.values()) this.release(published);
     this.published.clear();
     this.failed.clear();
     this.audioBlocked = false;

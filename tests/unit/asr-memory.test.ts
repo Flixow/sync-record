@@ -1,10 +1,10 @@
-import { chmod, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { FasterWhisperEngine } from "../../src/server/post/asr.js";
 import { runTool, ToolError, type ToolContext } from "../../src/server/post/exec.js";
-import { memoryCapacityBytes, modelsFittingIn } from "../../src/server/post/memory.js";
+import { cpuCapacity, memoryCapacityBytes, modelsFittingIn, planAsr } from "../../src/server/post/memory.js";
 import { testConfig } from "./helpers.js";
 
 const GIB = 1024 ** 3;
@@ -30,17 +30,69 @@ describe("memory capacity and model choice", () => {
   });
 });
 
+describe("CPUs and the plan of a transcript job", () => {
+  it("takes the container quota when it is lower than the machine", () => {
+    expect(cpuCapacity(12, files({ "/sys/fs/cgroup/cpu.max": "200000 100000\n" }))).toBe(2);
+    expect(cpuCapacity(12, files({ "/sys/fs/cgroup/cpu.max": "max 100000\n" }))).toBe(12);
+    expect(cpuCapacity(4, files({ "/sys/fs/cgroup/cpu.max": "800000 100000\n" }))).toBe(4);
+    expect(cpuCapacity(12, files({ "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "300000\n", "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000\n" }))).toBe(3);
+    expect(cpuCapacity(12, files({ "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "-1\n", "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000\n" }))).toBe(12);
+    expect(cpuCapacity(8, files({}))).toBe(8);
+    expect(cpuCapacity(8, files({ "/sys/fs/cgroup/cpu.max": "50000 100000\n" }))).toBe(1);
+  });
+
+  const turbo = "deepdml/faster-whisper-large-v3-turbo-ct2";
+  const plan = (extra: Partial<Parameters<typeof planAsr>[0]>) => planAsr({ cpus: 12, threads: 0, workers: 0, capacityBytes: 22 * GIB, model: turbo, ...extra });
+
+  it("runs two decoders of four threads on a roomy machine", () => {
+    expect(plan({})).toEqual({ threads: 4, workers: 2 });
+  });
+
+  it("stays on one decoder when the CPUs or the memory for a second one are missing", () => {
+    expect(plan({ cpus: 4 })).toEqual({ threads: 3, workers: 1 });
+    expect(plan({ cpus: 1 })).toEqual({ threads: 1, workers: 1 });
+    expect(plan({ capacityBytes: 3 * GIB })).toEqual({ threads: 4, workers: 1 });
+    expect(plan({ capacityBytes: null })).toEqual({ threads: 4, workers: 1 });
+    expect(plan({ capacityBytes: 4 * GIB })).toEqual({ threads: 4, workers: 2 });
+  });
+
+  it("uses what the operator set, as given", () => {
+    expect(plan({ threads: 6, workers: 1 })).toEqual({ threads: 6, workers: 1 });
+    expect(plan({ workers: 3, capacityBytes: 3 * GIB })).toEqual({ threads: 3, workers: 3 });
+  });
+});
+
 const ctx = (): ToolContext => ({ jobId: "j1", signal: new AbortController().signal, nice: 0, onPid: () => undefined });
 
-async function fakePython(killAbove: string[]): Promise<string> {
+/**
+ * A stand-in for the Python worker (a node script: the engine runs it as `python -c <worker> <setup json>`). It speaks the worker's
+ * line protocol. `killOnLoad` models are killed while loading, `killOnRequest` models when the first real request arrives.
+ * Replies come back in reverse order of arrival after a delay, so a client that matched replies by position would get them wrong.
+ */
+async function fakePython(killOnLoad: string[], killOnRequest: string[] = []): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), "syncrecord-fakepy-"));
   const file = path.join(dir, "python");
   await writeFile(
     file,
     `#!/usr/bin/env node
-const req = JSON.parse(process.argv[4]);
-if (${JSON.stringify(killAbove)}.includes(req.model)) process.kill(process.pid, "SIGKILL");
-require("node:fs").writeFileSync(req.out, JSON.stringify({ files: req.files.map(() => ({ lang: "pl", words: [{ w: req.model, s: 0, e: 1 }] })) }));
+const setup = JSON.parse(process.argv[4]);
+if (process.env.FAKE_PID_FILE) require("node:fs").writeFileSync(process.env.FAKE_PID_FILE, String(process.pid));
+if (process.env.FAKE_LAUNCH_LOG) require("node:fs").appendFileSync(process.env.FAKE_LAUNCH_LOG, "x");
+if (${JSON.stringify(killOnLoad)}.includes(setup.model)) process.kill(process.pid, "SIGKILL");
+const lines = require("node:readline").createInterface({ input: process.stdin });
+const pending = [];
+let timer = null;
+const flush = () => { timer = null; while (pending.length) process.stdout.write(JSON.stringify(pending.pop()) + "\\n"); };
+process.stdout.write(JSON.stringify({ ready: true }) + "\\n");
+lines.on("line", (line) => {
+  const req = JSON.parse(line);
+  if (req.files.length > 0 && ${JSON.stringify(killOnRequest)}.includes(setup.model)) process.kill(process.pid, "SIGKILL");
+  const files = req.files.map((name) => req.op === "detect"
+    ? { lang: name.includes("pl") ? "pl" : "en", prob: 0.9, sec: name.includes("long") ? 10 : 1 }
+    : { lang: req.lang || "pl", words: [{ w: setup.model + ":" + name, s: 0, e: 1 }] });
+  pending.push({ id: req.id, files });
+  if (!timer) timer = setTimeout(flush, 30);
+});
 `,
   );
   await chmod(file, 0o755);
@@ -48,31 +100,106 @@ require("node:fs").writeFileSync(req.out, JSON.stringify({ files: req.files.map(
 }
 
 describe("speech engine under memory pressure", () => {
-  const engineFor = async (killed: string[], capacity: number | null, env: Record<string, string> = {}) => {
-    const python = await fakePython(killed);
+  const engineFor = async (killOnLoad: string[], capacity: number | null, env: Record<string, string> = {}, killOnRequest: string[] = []) => {
+    const python = await fakePython(killOnLoad, killOnRequest);
     const dir = await mkdtemp(path.join(tmpdir(), "syncrecord-asr-"));
     return new FasterWhisperEngine(testConfig(dir, { ASR_PYTHON: python, ...env }), capacity);
   };
+  const options = { threads: 1, workers: 2 };
 
-  it("falls back to a smaller model when the system kills the larger one", async () => {
+  it("falls back to a smaller model when the system kills the larger one while it loads", async () => {
     const engine = await engineFor(["deepdml/faster-whisper-large-v3-turbo-ct2", "small"], 8 * GIB);
     expect(engine.model).toBe("deepdml/faster-whisper-large-v3-turbo-ct2");
-    const words = await engine.transcribe(ctx(), ["a.wav"], "pl", 1);
+    const session = await engine.open(ctx(), options);
+    const words = await session.transcribe(["a.wav"], "pl");
     expect(engine.model).toBe("base");
-    expect(words[0]?.[0]?.w).toBe("base");
+    expect(words[0]?.[0]?.w).toBe("base:a.wav");
+    await session.close();
+  });
+
+  it("repeats a request on the smaller model when the system kills the worker in the middle of a job, for every request that was waiting", async () => {
+    const engine = await engineFor([], 8 * GIB, {}, ["deepdml/faster-whisper-large-v3-turbo-ct2"]);
+    const session = await engine.open(ctx(), options);
+    const [first, second] = await Promise.all([session.transcribe(["a.wav"], "pl"), session.transcribe(["b.wav"], "pl")]);
+    expect(engine.model).toBe("small");
+    expect(first[0]?.[0]?.w).toBe("small:a.wav");
+    expect(second[0]?.[0]?.w).toBe("small:b.wav");
+    await session.close();
   });
 
   it("reports not enough memory when the smallest model is killed too, and when nothing fits", async () => {
     const killed = await engineFor(["base"], 1 * GIB);
-    await expect(killed.ensureModel(ctx())).rejects.toThrow(/Not enough memory.*base was killed by the system.*SIGKILL/s);
+    await expect(killed.open(ctx(), options)).rejects.toThrow(/Not enough memory.*base was killed by the system.*SIGKILL/s);
     const none = await engineFor([], 200 * 1024 ** 2);
-    await expect(none.ensureModel(ctx())).rejects.toThrow(/Not enough memory.*200 MiB/);
+    await expect(none.open(ctx(), options)).rejects.toThrow(/Not enough memory.*200 MiB/);
   });
 
   it("does not replace a model the user pinned", async () => {
     const engine = await engineFor(["small"], 8 * GIB, { ASR_MODEL: "small" });
-    await expect(engine.ensureModel(ctx())).rejects.toThrow(/Not enough memory.*small was killed/s);
+    await expect(engine.open(ctx(), options)).rejects.toThrow(/Not enough memory.*small was killed/s);
     expect(engine.model).toBe("small");
+  });
+
+  it("fails every waiting request when no smaller model is left, without loading the same model again", async () => {
+    const launchLog = path.join(await mkdtemp(path.join(tmpdir(), "syncrecord-launch-")), "log");
+    process.env.FAKE_LAUNCH_LOG = launchLog;
+    try {
+      const engine = await engineFor([], 8 * GIB, { ASR_MODEL: "small" }, ["small"]);
+      const session = await engine.open(ctx(), options);
+      const results = await Promise.allSettled([session.transcribe(["a.wav"], "pl"), session.transcribe(["b.wav"], "pl")]);
+      for (const result of results) {
+        expect(result.status).toBe("rejected");
+        expect(String((result as PromiseRejectedResult).reason)).toMatch(/Not enough memory.*small was killed/s);
+      }
+      expect((await readFile(launchLog, "utf8")).length).toBe(1);
+      await session.close();
+    } finally {
+      delete process.env.FAKE_LAUNCH_LOG;
+    }
+  });
+
+  it("serves overlapping requests from one worker and matches every reply to its request", async () => {
+    const engine = await engineFor([], 8 * GIB);
+    const session = await engine.open(ctx(), options);
+    const names = ["a.wav", "b.wav", "c.wav", "d.wav"];
+    const answers = await Promise.all(names.map((name) => session.transcribe([name], "pl")));
+    expect(answers.map((words) => words[0]?.[0]?.w?.split(":")[1])).toEqual(names);
+    await session.close();
+  });
+
+  it("detects the language by the weight of the speech, not by the number of files", async () => {
+    const engine = await engineFor([], 8 * GIB);
+    const session = await engine.open(ctx(), options);
+    // two short English files weigh 1.8; one long Polish one weighs 9
+    expect(await session.detectLanguage(["en-1.wav", "en-2.wav", "pl-long.wav"])).toBe("pl");
+    await session.close();
+  });
+
+  it("ends the request that waits and the worker when the job is canceled", async () => {
+    const controller = new AbortController();
+    const engine = await engineFor([], 8 * GIB);
+    const session = await engine.open({ ...ctx(), signal: controller.signal }, options);
+    const waiting = session.transcribe(["a.wav"], "pl");
+    controller.abort();
+    await expect(waiting).rejects.toThrow(/canceled/);
+    await expect(session.transcribe(["b.wav"], "pl")).rejects.toThrow(/canceled/);
+    await session.close();
+  });
+
+  it("stops the worker process when the session is closed", async () => {
+    const pidFile = path.join(await mkdtemp(path.join(tmpdir(), "syncrecord-pid-")), "pid");
+    process.env.FAKE_PID_FILE = pidFile;
+    try {
+      const engine = await engineFor([], 8 * GIB);
+      const session = await engine.open(ctx(), options);
+      await session.transcribe(["a.wav"], "pl");
+      const pid = Number(await readFile(pidFile, "utf8"));
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      await session.close();
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      delete process.env.FAKE_PID_FILE;
+    }
   });
 });
 
