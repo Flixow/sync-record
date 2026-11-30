@@ -4,7 +4,7 @@ import path from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { E2E_DATA_DIR } from "../../playwright.config.js";
 import { prepareEpisode } from "../support/project-page.js";
-import { RoomHarness, joinRunningTake, launchE2EBrowser, startTakeTimed, stopTakeAndEndSession } from "../support/room-e2e.js";
+import { RoomHarness, joinRunningTake, launchE2EBrowser, openPanel, startTakeTimed, stopTakeAndEndSession } from "../support/room-e2e.js";
 
 interface ManifestTrack {
   kind: string;
@@ -60,6 +60,7 @@ async function cuesBeforeClusters(file: string): Promise<boolean> {
 }
 
 async function setUp(page: Page): Promise<void> {
+  await openPanel(page, "setup");
   // Either the permission button shows up, or the browser already granted access and the devices are listed.
   const allow = page.getByTestId("allow-media");
   const mic = page.getByTestId("mic-select");
@@ -91,6 +92,7 @@ test("two participants record, one tab is killed and resumes, the collector outp
   await host.getByTestId("host-name").fill("Hanna");
   await host.getByTestId("create-session").click();
   await expect(host.getByTestId("session-id")).toBeVisible();
+  await openPanel(host, "people"); // the invite link and the roster are in the people panel
   await expect(host.getByTestId("invite-link")).toHaveValue(/\/join\/[0-9a-f]{20}#/);
   await expect(host.getByTestId("invite-until")).toContainText(/Works until/); // the link says when it stops working
   const invite = await host.getByTestId("invite-link").inputValue();
@@ -108,6 +110,7 @@ test("two participants record, one tab is killed and resumes, the collector outp
   // ---- both set up; nothing records before the click ----
   await setUp(host);
   await setUp(guest);
+  await openPanel(host, "people");
   await expect(host.getByTestId("roster")).toContainText("Bartek");
   await expect(host.getByTestId("roster")).not.toContainText("recording");
 
@@ -122,31 +125,33 @@ test("two participants record, one tab is killed and resumes, the collector outp
 
   // a highlight flagged with the M key lands in the manifest of the host's tracks
   await host.keyboard.press("m");
+  await openPanel(host, "recording");
   await expect(host.getByTestId("highlight-note")).toContainText(/1 so far/);
 
   // everybody sees who is recording
+  await openPanel(guest, "people");
   await expect(guest.getByTestId("roster")).toContainText("Hanna");
   await expect(guest.locator('[data-state="recording"]')).toHaveCount(2);
 
   // upload is running in the background while recording
+  await openPanel(guest, "recording");
   await expect(host.getByTestId("track-audio")).toHaveAttribute("data-upload", /uploading|waiting/);
   await host.waitForTimeout(6000);
 
   // ---- the guest stops sharing the screen and shares again: a second screen track, the take goes on ----
   if (sharesAtStart) {
-    await expect(guest.getByTestId("stop-sharing")).toBeEnabled();
-    await expect(guest.getByTestId("share-screen")).toBeDisabled();
+    await expect(guest.getByTestId("stop-sharing")).toBeEnabled(); // one toggle: while sharing it is the "stop" button
+    await expect(guest.getByTestId("share-screen")).toHaveCount(0);
     await guest.getByTestId("stop-sharing").click();
     await expect(guest.getByTestId("share-screen")).toBeEnabled();
-    await expect(guest.getByTestId("stop-sharing")).toBeDisabled();
+    await expect(guest.getByTestId("stop-sharing")).toHaveCount(0);
     await expect(guest.getByTestId("rec-badge")).toBeVisible(); // stopping the screen does not end the take
     await expect(guest.getByTestId("track-audio")).toHaveAttribute("data-upload", /uploading|waiting/);
   }
   await guest.getByTestId("share-screen").click();
   await expect(guest.getByTestId("stop-sharing")).toBeEnabled();
-  await expect(guest.getByTestId("share-screen")).toBeDisabled();
+  await expect(guest.getByTestId("share-screen")).toHaveCount(0);
   await expect(guest.locator('[data-testid="track-screen"]')).toHaveCount(sharesAtStart ? 2 : 1);
-  await guest.locator("section.card", { has: guest.getByTestId("screen-share") }).screenshot({ path: test.info().outputPath("recording-share-screen.png") });
 
   // ---- the guest loses the network for a while: uploads retry, then resume where they stopped ----
   await guestContext.setOffline(true);
@@ -160,6 +165,7 @@ test("two participants record, one tab is killed and resumes, the collector outp
   await Promise.race([crashed, host.waitForTimeout(5000)]);
   await host.close().catch(() => undefined);
   await guest.waitForTimeout(2000);
+  await openPanel(guest, "people");
   await expect(guest.locator('[data-state="recording"]')).toHaveCount(2); // the roster still shows it, flagged as lost
   await expect(guest.getByTestId("roster")).toContainText(/connection lost/i);
 
@@ -168,6 +174,7 @@ test("two participants record, one tab is killed and resumes, the collector outp
   dialogs(host);
   await host.goto(`/join/${sessionId}`);
   // (the "recovered" banner may already be gone: it hides itself once the uploads are complete)
+  await openPanel(host, "recording");
   await expect(host.getByTestId("local-audio")).toHaveAttribute("data-complete", "true", { timeout: 60_000 });
   await expect(host.getByTestId("local-camera")).toHaveAttribute("data-complete", "true", { timeout: 60_000 });
   // the local copy is still there after the upload
