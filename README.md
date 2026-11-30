@@ -112,13 +112,15 @@ Everything is read from the environment (see `.env.example`). Nothing is hardcod
 | `POST_DIR` | `<STORAGE_LOCAL_DIR>/post` (`./post` with S3) | Local directory for post-production: projects, proxies, analysis files and exports (always local, also with the S3 driver). |
 | `POST_CONCURRENCY` | `1` | Post-production jobs that run at the same time. |
 | `POST_NICE` | `10` | Niceness of ffmpeg and speech-recognition child processes. |
-| `POST_THREADS` | `0` | Threads per child process; `0` lets the tool choose. |
+| `POST_THREADS` | `0` | Threads per child process (ffmpeg, and each speech decoder); `0` lets the tool choose: `min(4, CPUs)` for ffmpeg, up to 4 per decoder for speech. CPUs are the machine's or the container's quota when that is lower. |
+| `POST_AUTO_PREPARE` | `on` | `on` or `off`. On: the project page starts the recordings and then the transcript by itself the first time it opens a project that has neither, and shows the editor as soon as the recordings are ready. A stage that failed is never restarted by itself. |
 | `POST_MIN_FREE_GB` | `10` | A job is refused (HTTP 507) when the data directory has less free space than this. |
 | `POST_RETENTION` | `keep-exports` | `keep-exports` deletes proxies and intermediates after an export; `keep-all` keeps them. They can always be deleted per session. |
 | `LOUDNESS_LUFS`, `TRUE_PEAK_DBTP` | `-16`, `-1` | Default loudness target and true-peak ceiling of exports. |
 | `MODELS_DIR` | `<POST_DIR>/models` (`/models` in the Docker image) | Where speech models are downloaded on first use. Models never go into git. |
 | `ASR_PYTHON` | `python3` | A Python with `faster-whisper` installed (`pip install faster-whisper`; the Docker image has it); the transcript job runs it as a child process. |
 | `ASR_MODEL` | unset (chosen by memory) | faster-whisper model. Unset: `deepdml/faster-whisper-large-v3-turbo-ct2` with 3 GiB or more, `small` from 2 GiB, `base` from 600 MiB, with a fall back to the next smaller one when the system kills the process for memory. Set it to pin a model; `small` is a faster, less accurate choice (about 2.5x as fast; 17% instead of 7% word error rate on Polish). |
+| `ASR_WORKERS` | `0` | Speech decoders that run side by side in one transcript job (they share one copy of the model weights): `0` picks 2 when the machine has at least 8 CPUs and memory for the second decoder's extra (about 1 GiB for `large-v3-turbo`), otherwise 1; `1` to `4` sets it. |
 | `ASR_COMPUTE_TYPE` | `int8` | CTranslate2 compute type of the model on the CPU: `int8`, `int8_float32`, `int16`, `float32`, `auto`, ... (an unsupported one fails the transcript job). |
 | `LLM_URL` | empty | Optional endpoint (base URL of an OpenAI-compatible server, or of an Anthropic API gateway) for the language-model features: clip cutting, chapter titles, title and description drafts, scene-plan suggestions. Empty = off (except `LLM_PROVIDER=anthropic` with a key, which uses `https://api.anthropic.com`), and every feature works without it. See [Optional language model](#optional-language-model). |
 | `LLM_PROVIDER` | `openai-compatible` | `openai-compatible` (llama.cpp, Ollama, LiteLLM, OpenRouter, OpenAI, any server with `/v1/chat/completions`; key optional), `omp-gateway` (an OMP auth gateway; key and model required) or `anthropic` (the Anthropic Messages API; on only with a key). |
@@ -164,8 +166,8 @@ the post-production step needs to do that.
 
 ## Post-production
 
-The host opens `/project/<session id>` from the results card. Opening it creates a project under `POST_DIR` and starts
-a **conform** job: every track is brought onto one timeline. Audio becomes 48 kHz mono FLAC with the start offset and the
+The host opens `/project/<session id>` from the results card. Opening it creates a project under `POST_DIR` and (with
+`POST_AUTO_PREPARE`, the default) starts a **conform** job, followed by the transcript: every track is brought onto one timeline. Audio becomes 48 kHz mono FLAC with the start offset and the
 clock drift (measured from the handshake samples against the media duration; applied only for recordings of at least
 five minutes) removed, video becomes a 480p constant-frame-rate H.264 proxy, and waveform peaks and a level track are
 written next to them. The original recordings are never modified.
@@ -204,7 +206,10 @@ cgroup limit and the machine's memory): `large-v3-turbo` from 3 GiB, `small` fro
 still kills the speech process for lack of memory, the server drops to the next smaller model and remembers that until it
 restarts; when even `base` does not fit, the job fails with a "Not enough memory" message that names the limit. A model
 pinned with `ASR_MODEL` is never replaced. `base` is fast and small but noticeably less accurate, especially in Polish. Words carry their own start and end on the project timeline; words heard on two tracks at once are reduced to
-the louder one. The language is detected per project or set by hand. The transcript is searchable, click-to-seek, and
+the louder one. The speech model is loaded once per job into a Python worker that stays up until the job ends (JSON lines on stdin and stdout), the speech
+is cut into small batches that its decoders take in turn, and the language of a project set to automatic is detected once. While the job runs the
+Episode step already shows the words found so far, with a progress bar per speaker (read-only: cutting by words starts when the transcript is
+finished). The editor itself needs only the recordings, so it opens as soon as they are ready and the transcript fills in beside it. The language is detected per project or set by hand. The transcript is searchable, click-to-seek, and
 exports as SRT, VTT or plain text (with or without speaker names). Pressing **M** (or the button) while recording drops
 a highlight marker into every active recording; the markers show up as chips above the transcript.
 

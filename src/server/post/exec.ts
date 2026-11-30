@@ -44,7 +44,7 @@ export class CanceledError extends Error {
 
 const TAIL = 4000;
 
-function describeExit(cmd: string, code: number | null, signal: NodeJS.Signals | null, stderr: string): string {
+export function describeExit(cmd: string, code: number | null, signal: NodeJS.Signals | null, stderr: string): string {
   const tail = stderr.trim().split("\n").slice(-3).join(" | ");
   const how = signal
     ? `was stopped by ${signal}${signal === "SIGKILL" ? " (usually the system ran out of memory)" : ""}`
@@ -135,6 +135,118 @@ export function runTool(ctx: ToolContext, cmd: string, args: string[], options: 
       else reject(new ToolError(describeExit(cmd, code, signal, stderr), code, stderr, signal));
     });
   });
+}
+
+/**
+ * A long-lived child that talks in lines: the owner writes lines to its stdin and gets the lines of its stdout one by one.
+ * Same process group, niceness and cancellation rules as `runTool`. `exited` settles once the child is gone: with null for a
+ * clean exit (code 0), a `CanceledError` after cancellation, otherwise the `ToolError` that says how it ended.
+ */
+export class LineProcess {
+  readonly exited: Promise<ToolError | CanceledError | null>;
+  private readonly child: ReturnType<typeof spawn>;
+  private ended = false;
+
+  private constructor(
+    child: ReturnType<typeof spawn>,
+    exited: Promise<ToolError | CanceledError | null>,
+  ) {
+    this.child = child;
+    this.exited = exited;
+    void exited.then(() => {
+      this.ended = true;
+    });
+  }
+
+  static start(ctx: ToolContext, cmd: string, args: string[], onLine: (line: string) => void, options: Pick<ToolOptions, "env" | "cwd"> = {}): LineProcess {
+    const child = spawn(cmd, args, {
+      detached: true,
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, ...options.env, SYNCRECORD_JOB: ctx.jobId },
+      ...(options.cwd ? { cwd: options.cwd } : {}),
+    });
+    const exited = new Promise<ToolError | CanceledError | null>((resolve) => {
+      const pid = child.pid;
+      if (pid === undefined) {
+        child.once("error", (error) => resolve(new ToolError(`cannot start ${cmd}: ${error.message}`, null, "")));
+        return;
+      }
+      try {
+        setPriority(pid, ctx.nice);
+      } catch {
+        // Niceness is a courtesy: a platform that refuses it still runs the job.
+      }
+      ctx.onPid(pid);
+      let stderr = "";
+      let pending = "";
+      let canceled = false;
+      child.stdout?.on("data", (chunk: Buffer) => {
+        pending += chunk.toString("utf8");
+        let newline = pending.indexOf("\n");
+        while (newline !== -1) {
+          const line = pending.slice(0, newline).trim();
+          pending = pending.slice(newline + 1);
+          if (line) onLine(line);
+          newline = pending.indexOf("\n");
+        }
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        stderr = (stderr + chunk.toString("utf8")).slice(-TAIL);
+      });
+      // a write to a child that is gone must not take the server down
+      child.stdin?.on("error", () => undefined);
+      const kill = (signal: NodeJS.Signals): void => {
+        try {
+          process.kill(-pid, signal);
+        } catch {
+          // already gone
+        }
+      };
+      let hardKill: NodeJS.Timeout | null = null;
+      const onAbort = (): void => {
+        canceled = true;
+        kill("SIGTERM");
+        hardKill = setTimeout(() => kill("SIGKILL"), 3000);
+      };
+      if (ctx.signal.aborted) onAbort();
+      else ctx.signal.addEventListener("abort", onAbort, { once: true });
+      const settle = (result: ToolError | CanceledError | null): void => {
+        ctx.signal.removeEventListener("abort", onAbort);
+        if (hardKill) clearTimeout(hardKill);
+        ctx.onPid(null);
+        resolve(result);
+      };
+      child.once("error", (error) => settle(new ToolError(`cannot run ${cmd}: ${error.message}`, null, stderr)));
+      child.once("close", (code, signal) => {
+        if (canceled) settle(new CanceledError());
+        else if (code === 0) settle(null);
+        else settle(new ToolError(describeExit(cmd, code, signal, stderr), code, stderr, signal));
+      });
+    });
+    return new LineProcess(child, exited);
+  }
+
+  /** Writes one line (a newline is added). Silently dropped when the child is gone: `exited` reports that. */
+  send(line: string): void {
+    if (!this.ended) this.child.stdin?.write(`${line}\n`);
+  }
+
+  /** Ends the child politely: closes its input and, if it is still there after the grace period, stops its group. */
+  stop(graceMs = 3000): void {
+    if (this.ended) return;
+    this.child.stdin?.end();
+    const pid = this.child.pid;
+    if (pid === undefined) return;
+    const timer = setTimeout(() => {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        // already gone
+      }
+    }, graceMs);
+    timer.unref();
+    void this.exited.then(() => clearTimeout(timer));
+  }
 }
 
 export interface FfmpegRun {

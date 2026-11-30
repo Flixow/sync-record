@@ -1,8 +1,9 @@
-import { cpus } from "node:os";
+import { cpus as hostCpus } from "node:os";
 import type { Config } from "../config.js";
 import type { Storage } from "../storage/index.js";
 import { FasterWhisperEngine, type AsrEngine } from "./asr.js";
 import { conformHandler } from "./conform.js";
+import { cpuCapacity } from "./memory.js";
 import { JobRunner, type JobHandler } from "./jobs.js";
 import { ProjectStore } from "./projects.js";
 import { thumbnailHandler } from "./thumbnail.js";
@@ -27,7 +28,7 @@ export class PostProduction {
   ) {
     this.store = new ProjectStore(config, storage);
     this.asr = asr ?? new FasterWhisperEngine(config);
-    const count = cpus().length;
+    const count = cpuCapacity(hostCpus().length);
     const handlers: Record<string, JobHandler> = {
       conform: conformHandler({ config, store: this.store, cpus: count }),
       thumbnail: thumbnailHandler({ config, store: this.store }),

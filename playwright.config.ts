@@ -55,6 +55,8 @@ export default defineConfig({
         // post-production: a stand-in speech engine and a small disk threshold so a full laptop disk does not fail the run
         ASR_PYTHON: path.resolve("tests/support/fake-asr.sh"),
         POST_MIN_FREE_GB: "0",
+        // The page starts the recordings and the transcript by itself by default; the specs drive that chain by clicking so each stage is observed.
+        POST_AUTO_PREPARE: "off",
         // The lobby is on by default (ADR 0001, D4); the specs that are not about admission join straight in. A spec that tests the
         // lobby switches it on for its own session (PATCH /api/sessions/:sid/settings as the host).
         LOBBY_DEFAULT: "off",
