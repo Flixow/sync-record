@@ -7,6 +7,7 @@
 import { toOutput, type Edl } from "./edl.js";
 import { effectiveLayout, type Fit, type LayoutId } from "./layout.js";
 import { LEVEL_FLOOR_DB, LEVEL_FRAME_MS } from "./project.js";
+import type { SceneLook } from "./studio-scene.js";
 import { DEFAULT_VAD, speechFrames, type VadOptions } from "./vad.js";
 
 export type Rhythm = "calm" | "balanced" | "lively";
@@ -43,6 +44,11 @@ export interface SceneParams {
    * side by side) or the last active speaker ("keep"). With a screen the last speaker's camera always stays.
    */
   fallback: "wide" | "keep";
+  /**
+   * Which picture a camera is shown as where the person has a studio recording (ADR 0001, D18): "studio" the person over their seat, "plain" the
+   * raw camera. Absent: the studio where the project has one, plain tiles where it has none. Set for the whole episode by `setLook`.
+   */
+  look?: SceneLook;
   /** "off": the screen is never featured (every screen track is ignored while there is a camera to show); absent: screens are featured while they are shared. */
   screen?: "off";
 }
@@ -76,6 +82,8 @@ export interface Scene {
   /** Ordered, the first is the featured source (the active speaker or the screen). Every source of the project that the layout may show. */
   sources: string[];
   fit?: Fit;
+  /** What the cameras of this scene are shown as; absent in a project without a studio recording. See `SceneParams.look`. */
+  look?: SceneLook;
 }
 
 const NONE = -1;
@@ -242,7 +250,7 @@ const sameSources = (a: string[], b: string[]): boolean => a.length === b.length
 
 /** Two scenes show the same thing. */
 export function sameScene(a: Scene, b: Scene): boolean {
-  return a.layout === b.layout && a.fit === b.fit && sameSources(a.sources, b.sources);
+  return a.layout === b.layout && a.fit === b.fit && a.look === b.look && sameSources(a.sources, b.sources);
 }
 
 /** Joins neighbours that show the same thing, except across a hard split (a boundary the user made, which stays even when both sides look alike). */
@@ -321,6 +329,11 @@ export function shareIntervals(screens: ActivityTrack[], durationMs: number): Sh
  * result is a single scene per stretch.
  */
 export function planScenes(tracks: ActivityTrack[], durationMs: number, params: SceneParams, vad: VadOptions = DEFAULT_VAD): Scene[] {
+  const scenes = planCameraScenes(tracks, durationMs, params, vad);
+  return params.look === undefined ? scenes : scenes.map((scene) => ({ ...scene, look: params.look as SceneLook }));
+}
+
+function planCameraScenes(tracks: ActivityTrack[], durationMs: number, params: SceneParams, vad: VadOptions = DEFAULT_VAD): Scene[] {
   if (!(durationMs > 0) || tracks.length === 0) return [];
   const cameras = tracks.filter((track) => track.kind !== "screen");
   const screens = tracks.filter((track) => track.kind === "screen");
@@ -422,6 +435,7 @@ export interface SceneOverride {
   layout?: LayoutId;
   sources?: string[];
   fit?: Fit;
+  look?: SceneLook;
 }
 
 /**
@@ -452,12 +466,13 @@ export function applyOverrides(auto: Scene[], overrides: SceneOverride[], splits
     const s = sorted[index] as number;
     const e = sorted[index + 1] as number;
     const base = sceneAt(auto, s) as Scene;
-    const scene: Scene = { s, e, layout: base.layout, sources: [...base.sources], ...(base.fit === undefined ? {} : { fit: base.fit }) };
+    const scene: Scene = { s, e, layout: base.layout, sources: [...base.sources], ...(base.fit === undefined ? {} : { fit: base.fit }), ...(base.look === undefined ? {} : { look: base.look }) };
     for (const edit of edits) {
       if (edit.s > s || edit.e < e) continue;
       if (edit.layout !== undefined) scene.layout = edit.layout;
       if (edit.sources !== undefined) scene.sources = [...edit.sources];
       if (edit.fit !== undefined) scene.fit = edit.fit;
+      if (edit.look !== undefined) scene.look = edit.look;
     }
     out.push(scene);
   }
@@ -475,11 +490,11 @@ export interface ScenePlan {
 export const newPlan = (params: SceneParams = DEFAULT_SCENE_PARAMS): ScenePlan => ({ params, overrides: [], splits: [] });
 
 const sameOverride = (a: SceneOverride, b: SceneOverride): boolean =>
-  a.s === b.s && a.e === b.e && a.layout === b.layout && a.fit === b.fit && (a.sources === undefined ? b.sources === undefined : b.sources !== undefined && sameSources(a.sources, b.sources));
+  a.s === b.s && a.e === b.e && a.layout === b.layout && a.fit === b.fit && a.look === b.look && (a.sources === undefined ? b.sources === undefined : b.sources !== undefined && sameSources(a.sources, b.sources));
 
 /** An earlier override that a later one covers entirely and overwrites in every field it sets no longer matters. */
 const shadowed = (earlier: SceneOverride, later: SceneOverride): boolean =>
-  later.s <= earlier.s && earlier.e <= later.e && (earlier.layout === undefined || later.layout !== undefined) && (earlier.sources === undefined || later.sources !== undefined) && (earlier.fit === undefined || later.fit !== undefined);
+  later.s <= earlier.s && earlier.e <= later.e && (earlier.layout === undefined || later.layout !== undefined) && (earlier.sources === undefined || later.sources !== undefined) && (earlier.fit === undefined || later.fit !== undefined) && (earlier.look === undefined || later.look !== undefined);
 
 /** Adds an override on top of the others. Times are rounded to whole ms; an empty range changes nothing; overrides the new one fully replaces are dropped. */
 export function addOverride(plan: ScenePlan, override: SceneOverride): ScenePlan {
@@ -488,6 +503,7 @@ export function addOverride(plan: ScenePlan, override: SceneOverride): ScenePlan
   if (override.layout !== undefined) next.layout = override.layout;
   if (override.sources !== undefined) next.sources = [...override.sources];
   if (override.fit !== undefined) next.fit = override.fit;
+  if (override.look !== undefined) next.look = override.look;
   return { params: plan.params, overrides: [...plan.overrides.filter((earlier) => !shadowed(earlier, next)), next], splits: plan.splits };
 }
 
@@ -530,8 +546,23 @@ export function setParams(plan: ScenePlan, patch: Partial<SceneParams>): ScenePl
   return sameParams(plan.params, params) ? plan : { params, overrides: plan.overrides, splits: plan.splits };
 }
 
+/**
+ * Sets the look of the whole episode: the parameter, and every manual look of a fragment is dropped (an override that set nothing else goes
+ * with it), so the whole episode follows the choice. One history step.
+ */
+export function setLook(plan: ScenePlan, look: SceneLook): ScenePlan {
+  const overrides = plan.overrides.flatMap((override): SceneOverride[] => {
+    if (override.look === undefined) return [override];
+    const rest: SceneOverride = { ...override };
+    delete rest.look;
+    return rest.layout === undefined && rest.sources === undefined && rest.fit === undefined ? [] : [rest];
+  });
+  if (plan.params.look === look && overrides.length === plan.overrides.length && overrides.every((override, index) => override === plan.overrides[index])) return plan;
+  return { params: { ...plan.params, look }, overrides, splits: plan.splits };
+}
+
 const sameParams = (a: SceneParams, b: SceneParams): boolean =>
-  a.minDwellMs === b.minDwellMs && a.hysteresisDb === b.hysteresisDb && a.hangoverMs === b.hangoverMs && a.rhythm === b.rhythm && a.layout === b.layout && a.fit === b.fit && a.fallback === b.fallback && a.screen === b.screen;
+  a.minDwellMs === b.minDwellMs && a.hysteresisDb === b.hysteresisDb && a.hangoverMs === b.hangoverMs && a.rhythm === b.rhythm && a.layout === b.layout && a.fit === b.fit && a.look === b.look && a.fallback === b.fallback && a.screen === b.screen;
 
 export const samePlan = (a: ScenePlan, b: ScenePlan): boolean =>
   sameParams(a.params, b.params) &&
