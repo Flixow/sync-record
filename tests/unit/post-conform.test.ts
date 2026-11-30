@@ -179,9 +179,9 @@ describe.runIf(hasFfmpeg())("conform of a synthetic session (known offsets, drif
     const dir = path.join(server.dir, "post", SID, "proxies");
     const before = (await stat(path.join(dir, "mix.m4a"))).mtimeMs;
     const signature = await readFile(path.join(dir, "mix.sources"), "utf8");
-    expect(signature.split("\n")).toHaveLength(project.sources.filter((source) => source.audio).length);
+    expect(signature.split("\n")).toHaveLength(project.sources.filter((source) => source.audio).length + 1); // the recipe line, then one line per track
     // a mix of the right length made before a late track arrived: its signature lists fewer tracks
-    await writeFile(path.join(dir, "mix.sources"), signature.split("\n").slice(1).join("\n"));
+    await writeFile(path.join(dir, "mix.sources"), signature.split("\n").slice(0, -1).join("\n"));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect((await api(server, "POST", `/api/sessions/${SID}/project/jobs`, { token, json: { kind: "conform" } })).status).toBe(202);
     await server.app.post.idle();
