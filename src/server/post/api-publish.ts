@@ -2,7 +2,9 @@ import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { chaptersForYoutube, formatChapters, topKeywords, validateChapters, wordsThroughEdl, type Chapter } from "../../shared/chapters.js";
+import { captionStyleById } from "../../shared/captions.js";
 import { adjustRange, type ClipProject } from "../../shared/clips.js";
+import { DEFAULT_SHORT_STYLE, HOOK_TEXT_MAX, parseShortStyle, type ShortStyle } from "../../shared/effects.js";
 import { presetById } from "../../shared/presets.js";
 import type { ProjectFile } from "../../shared/project.js";
 import { parseSegments, segmentsBounds } from "../../shared/segments.js";
@@ -77,6 +79,26 @@ export async function speakerLevels(project: ProjectFile, dir: string): Promise<
 
 export const languageOf = (transcript: TranscriptFile): "en" | "pl" => (transcript.lang === "pl" ? "pl" : "en");
 
+function hookField(value: unknown): string {
+  if (typeof value !== "string") throw new HttpError(400, "invalid_field", { field: "hook" });
+  const text = value.replace(/\s+/g, " ").trim();
+  if (text.length > HOOK_TEXT_MAX) throw new HttpError(400, "invalid_field", { field: "hook" });
+  return text;
+}
+
+/** The effect choices of a saved short; the defaults are not stored, so a short that never left them has no `style`. */
+function styleField(value: unknown): ShortStyle | null {
+  if (value === undefined || value === null) return null;
+  let style: ShortStyle;
+  try {
+    style = parseShortStyle(value);
+  } catch {
+    throw new HttpError(400, "invalid_field", { field: "style" });
+  }
+  if (style.captions !== null && style.captions !== "off" && !captionStyleById(style.captions)) throw new HttpError(400, "invalid_field", { field: "style" });
+  return JSON.stringify(style) === JSON.stringify(DEFAULT_SHORT_STYLE) ? null : style;
+}
+
 function parseClips(value: unknown, sid: string, durationMs: number): ClipProject[] {
   if (!Array.isArray(value) || value.length > MAX_CLIPS) throw new HttpError(400, "invalid_field", { field: "clips" });
   const seen = new Set<string>();
@@ -87,7 +109,9 @@ function parseClips(value: unknown, sid: string, durationMs: number): ClipProjec
     seen.add(id);
     const preset = v.str(o.preset, "clips", 64);
     if (!presetById(preset)) throw new HttpError(400, "invalid_field", { field: "clips" });
-    const hook = o.hook === undefined ? null : v.str(o.hook, "clips", 120);
+    // the hook text is the person's to change or empty (an empty text is no hook card), and it fits the hook card of a 9:16 short
+    const hook = o.hook === undefined ? undefined : hookField(o.hook);
+    const style = styleField(o.style);
     // a compilation names its excerpts in playing order; the clip's own start and end are then where it lies in the recording
     if (o.segments !== undefined) {
       let segments;
@@ -98,12 +122,12 @@ function parseClips(value: unknown, sid: string, durationMs: number): ClipProjec
       }
       if (segments.length < 2) throw new HttpError(400, "invalid_field", { field: "clips" });
       const bounds = segmentsBounds(segments);
-      return { id, parentSid: sid, s: bounds.s, e: bounds.e, preset, name: v.str(o.name, "clips", 120), ...(hook ? { hook } : {}), segments };
+      return { id, parentSid: sid, s: bounds.s, e: bounds.e, preset, name: v.str(o.name, "clips", 120), ...(hook !== undefined ? { hook } : {}), ...(style ? { style } : {}), segments };
     }
     const s = Math.round(v.num(o.s, "clips"));
     const e = Math.round(v.num(o.e, "clips"));
     if (s < 0 || e <= s || e > durationMs) throw new HttpError(400, "invalid_field", { field: "clips" });
-    return { id, parentSid: sid, s, e, preset, name: v.str(o.name, "clips", 120), ...(hook ? { hook } : {}) };
+    return { id, parentSid: sid, s, e, preset, name: v.str(o.name, "clips", 120), ...(hook !== undefined ? { hook } : {}), ...(style ? { style } : {}) };
   });
 }
 
@@ -150,7 +174,9 @@ export async function handlePublishRoutes(post: PostProduction, sid: string, res
   if (rest[0] === "clips" && rest[1] === "proposals" && rest[2] === "discard" && rest.length === 3 && method === "POST") {
     await post.store.require(sid);
     const body = await http.readJson(req);
-    if (!(await post.proposals.discard(sid, v.str(body.id, "id", 200)))) throw new HttpError(404, "proposal_not_found");
+    const list = body.list === undefined ? "rule" : body.list;
+    if (list !== "rule" && list !== "model") throw new HttpError(400, "invalid_field", { field: "list" });
+    if (!(await post.proposals.discard(sid, list, v.str(body.id, "id", 200)))) throw new HttpError(404, "proposal_not_found");
     http.json(res, 200, await post.proposals.view(sid));
     return true;
   }

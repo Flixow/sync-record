@@ -61,6 +61,25 @@ export function segmentsAfterEdl(segments: Range[], edl: Edl): Range[] {
   return segments.flatMap((segment) => complement(removed, segment.s, segment.e));
 }
 
+/**
+ * The pieces a short plays, grouped by the excerpt they come from: `segmentsAfterEdl` per segment, each piece on the frame grid of
+ * `fps` when given. `sizes[i]` is how many consecutive pieces belong to the i-th excerpt that still has something to play (an
+ * excerpt that lies wholly inside a cut disappears). A join with a transition belongs between excerpts only: pieces of one
+ * excerpt meet in a plain cut.
+ */
+export function excerptPieces(segments: Range[], edl: Edl, fps?: number): { pieces: Range[]; sizes: number[] } {
+  const pieces: Range[] = [];
+  const sizes: number[] = [];
+  for (const segment of segments) {
+    const own = segmentsAfterEdl([segment], edl);
+    const snapped = fps === undefined ? own : snapSegments(own, fps);
+    if (snapped.length === 0) continue;
+    pieces.push(...snapped);
+    sizes.push(snapped.length);
+  }
+  return { pieces, sizes };
+}
+
 /** The segments on the frame grid of `fps`, in the same order; a piece shorter than half a frame is dropped. Unlike a cut of the episode, nothing is merged or sorted. */
 export function snapSegments(segments: Range[], fps: number): Range[] {
   const frame = frameMs(fps);
@@ -75,20 +94,27 @@ export function snapSegments(segments: Range[], fps: number): Range[] {
 
 /**
  * The words of the segments on the timeline of the short: the words of the first segment, then those of the second shifted to
- * follow it, and so on (each overlapping the one before by `overlapMs` when the joins are transitions). A word belongs to the segment
- * that holds its middle.
+ * follow it, and so on (each overlapping the one before by `overlapMs` when the joins are transitions; with `sizes`, the pieces per
+ * excerpt as `excerptPieces` returns them, only the joins between excerpts overlap). A word belongs to the segment that holds its middle.
  */
-export function wordsOnSegments(words: TranscriptWord[], segments: Range[], overlapMs = 0): TranscriptWord[] {
+export function wordsOnSegments(words: TranscriptWord[], segments: Range[], overlapMs = 0, sizes?: number[]): TranscriptWord[] {
   const out: TranscriptWord[] = [];
   let offset = 0;
+  const lastOfExcerpt = new Set<number>();
+  if (sizes) {
+    let at = -1;
+    for (const size of sizes) lastOfExcerpt.add((at += size));
+  }
+  let index = -1;
   for (const segment of segments) {
+    index += 1;
     for (const word of words) {
       const middle = (word.s + word.e) / 2;
       if (middle < segment.s || middle >= segment.e) continue;
       out.push({ ...word, s: word.s - segment.s + offset, e: word.e - segment.s + offset });
     }
-    // a join that overlaps (a transition) starts the next excerpt that much before this one ends
-    offset += segment.e - segment.s - overlapMs;
+    // a join that overlaps (a transition) starts the next excerpt that much before this one ends; a cut inside one excerpt overlaps nothing
+    offset += segment.e - segment.s - (sizes === undefined || lastOfExcerpt.has(index) ? overlapMs : 0);
   }
   return out;
 }

@@ -103,7 +103,8 @@ describe.runIf(hasFfmpeg())("the full edit of a short, with a stand-in renderer"
     expect(job.status, job.error ?? "").toBe("done");
     const handoff = JSON.parse(await readFile(path.join(copy, "handoff.json"), "utf8")) as { version: number; fps: number; title: string; hook: string; segments: { media: string; s: number; e: number; mediaOffsetMs: number }[]; words: { t: string }[]; captionStyle: string; transition: { kind: string }; effects: Record<string, boolean>; card3d: boolean; brand: { name: string; callToAction: string } };
     expect(handoff).toMatchObject({ version: 1, fps: 30, title: "Two moments", hook: "Listen to this", captionStyle: "pop", card3d: true, brand: { name: "Talk Show", callToAction: "Full episode on YouTube" } });
-    expect(handoff.effects).toEqual({ hookCard: true, pushIn: true, progressBar: true, endCard: true });
+    // the short stores no style here: the Shorts step's defaults (the hook card), and the end card that carries the 3D card
+    expect(handoff.effects).toEqual({ hookCard: true, pushIn: false, progressBar: false, endCard: true });
     // 5 s to 7 s, 8 s to 11 s (the cut inside the first excerpt), 24 s to 27 s
     expect(handoff.segments.map((segment) => [Math.round(segment.s), Math.round(segment.e)])).toEqual([[5000, 7000], [8000, 11_000], [24_000, 27_000]]);
     for (const segment of handoff.segments) {
@@ -135,11 +136,11 @@ describe.runIf(hasFfmpeg())("the full edit of a short, with a stand-in renderer"
     // the choices a short stores are read from clips.json as they are there (the clips API of this version does not write them yet)
     const file = path.join(main.server.dir, "post", main.sid, "clips.json");
     const stored = JSON.parse(await readFile(file, "utf8")) as { clips: unknown[] };
-    stored.clips.push({ ...CLIP, parentSid: main.sid, id: "clip-c2-stored", effects: { hook: false, transitions: "slide", pushIn: false, progressBar: true, endCard: true }, captionStyle: "karaoke-pop" });
+    stored.clips.push({ ...CLIP, parentSid: main.sid, id: "clip-c2-stored", style: { hookCard: false, captions: "karaoke-pop", transitions: "slide", pushIn: false, progressBar: true, endCard: true } });
     await writeFile(file, JSON.stringify(stored));
     environment({ FAKE_STUDIO_COPY: copy });
     expect((await runStudio(main, { clip: CLIP.id, card3d: false })).status).toBe("done");
-    expect(JSON.parse(await readFile(path.join(copy, "handoff.json"), "utf8"))).toMatchObject({ card3d: false, effects: { endCard: true } });
+    expect(JSON.parse(await readFile(path.join(copy, "handoff.json"), "utf8"))).toMatchObject({ card3d: false, effects: { endCard: false } });
     expect((await runStudio(main, { clip: "clip-c2-stored" })).status).toBe("done");
     expect(JSON.parse(await readFile(path.join(copy, "handoff.json"), "utf8"))).toMatchObject({ captionStyle: "karaoke", transition: { kind: "whip" }, effects: { hookCard: false, pushIn: false, progressBar: true, endCard: true }, card3d: true });
   }, 300_000);

@@ -138,7 +138,7 @@ export function studioRenderHandler(deps: RenderDeps) {
     const edl = await readEdl(dir);
     const kept = studioSegments(clip, edl, project.durationMs);
     const transcript = await readFile(path.join(dir, TRANSCRIPT_FILE), "utf8").then((text) => JSON.parse(text) as TranscriptFile, () => null);
-    const options = studioOptions(storedOptionsOf(clip), typeof job.params.card3d === "boolean" ? job.params.card3d : undefined);
+    const options = studioOptions(clip, storedOptionsOf(clip), typeof job.params.card3d === "boolean" ? job.params.card3d : undefined);
     const handoff = buildHandoff({ clip, kept, words: transcript?.words ?? [], options, brand: studio.brand });
 
     const jobDir = path.join(dir, STUDIO_DIR, job.id);

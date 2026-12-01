@@ -7,7 +7,7 @@
 // composition uses (it has no other).
 
 import type { ClipProject } from "../../shared/clips.js";
-import { TRANSITION_MS, type JoinTransition } from "../../shared/effects.js";
+import { DEFAULT_SHORT_STYLE, hookTextOf, parseShortStyle, TRANSITION_MS, type JoinTransition, type ShortStyle } from "../../shared/effects.js";
 import type { Edl, Range } from "../../shared/edl.js";
 import { parseSegments, segmentsAfterEdl, snapSegments } from "../../shared/segments.js";
 import type { TranscriptWord } from "../../shared/transcript.js";
@@ -53,13 +53,11 @@ export interface StudioHandoff {
 }
 
 /**
- * The choices stored with an approved short, as far as they are there. A field the short does not carry is absent here and falls back
- * to the full edit's default in `studioOptions`: the stored data is read, never assumed.
+ * The choices stored with an approved short (`ClipProject.style`, written by the Shorts step): present only for a short that was saved with them.
+ * A short without them (saved before they were stored) falls back to the full edit's defaults in `studioOptions`.
  */
 export interface StoredShortOptions {
-  /** A caption style id of SyncRecord (`clean`, `bold-box`, `karaoke-pop`, `minimal`, `pop`) or `off`. */
-  captionStyle?: string;
-  effects?: { hook?: boolean; transitions?: JoinTransition; pushIn?: boolean; progressBar?: boolean; endCard?: boolean };
+  style?: ShortStyle;
 }
 
 /** What the full edit is made with: the choices of the short, mapped to the composition's, and the 3D card switch. */
@@ -88,39 +86,33 @@ export function mapTransition(kind: JoinTransition | undefined): { kind: StudioT
   return { kind: "cut", durationMs: 400 };
 }
 
-const bool = (value: unknown, fallback: boolean): boolean => (typeof value === "boolean" ? value : fallback);
 
-/** The stored choices of a clip: the fields `captionStyle` and `effects`, when the short carries them (older shorts do not). */
+/** The stored style of a clip, when it has a valid one (a value that cannot be honoured is ignored, not trusted). */
 export function storedOptionsOf(clip: ClipProject): StoredShortOptions {
-  const raw = clip as unknown as Record<string, unknown>;
-  const out: StoredShortOptions = {};
-  if (typeof raw.captionStyle === "string") out.captionStyle = raw.captionStyle;
-  if (typeof raw.effects === "object" && raw.effects !== null && !Array.isArray(raw.effects)) {
-    const e = raw.effects as Record<string, unknown>;
-    const effects: NonNullable<StoredShortOptions["effects"]> = {};
-    if (typeof e.hook === "boolean") effects.hook = e.hook;
-    if (e.transitions === "cut" || e.transitions === "crossfade" || e.transitions === "slide") effects.transitions = e.transitions;
-    for (const key of ["pushIn", "progressBar", "endCard"] as const) if (typeof e[key] === "boolean") effects[key] = e[key];
-    out.effects = effects;
+  if (clip.style === undefined) return {};
+  try {
+    return { style: parseShortStyle(clip.style) };
+  } catch {
+    return {};
   }
-  return out;
 }
 
 /**
- * The options of one full edit. Defaults where the short stores nothing: every effect of the composition on (the full edit exists to have
- * them; the 3D card is part of the end card), the cut at the joins, the pop captions. `card3d` is the switch of the request: true unless
- * the request says false.
+ * The options of one full edit: the choices stored with the short are honoured as they are (`styleOf`: the defaults of the Shorts step where
+ * none are stored, which is only the hook card): the hook card (a short whose hook text is empty has none), the push-in, the progress bar,
+ * the transition at the joins and the caption preset (`captions: null` is the default, the pop captions; `off` sends no words). The end card
+ * is the one thing the full edit adds: it carries the 3D card, so it is drawn whenever the request has the 3D card on (the default); with
+ * the 3D card off the stored `endCard` choice decides.
  */
-export function studioOptions(stored: StoredShortOptions, card3d: boolean | undefined): StudioOptions {
-  const effects = stored.effects ?? {};
-  const endCard = bool(effects.endCard, true);
+export function studioOptions(clip: Pick<ClipProject, "name" | "hook">, stored: StoredShortOptions, card3d: boolean | undefined): StudioOptions {
+  const style = stored.style ?? DEFAULT_SHORT_STYLE;
+  const wantsCard = card3d !== false;
   return {
-    captionStyle: mapCaptionStyle(stored.captionStyle),
-    captionsOff: stored.captionStyle === "off",
-    transition: mapTransition(effects.transitions),
-    effects: { hookCard: bool(effects.hook, true), pushIn: bool(effects.pushIn, true), progressBar: bool(effects.progressBar, true), endCard },
-    // the 3D card is the end card's: with no end card there is nothing to put it on
-    card3d: endCard && card3d !== false,
+    captionStyle: mapCaptionStyle(style.captions ?? undefined),
+    captionsOff: style.captions === "off",
+    transition: mapTransition(style.transitions),
+    effects: { hookCard: style.hookCard && hookTextOf(clip) !== "", pushIn: style.pushIn, progressBar: style.progressBar, endCard: wantsCard || style.endCard },
+    card3d: wantsCard,
   };
 }
 
@@ -154,7 +146,7 @@ export function buildHandoff(input: HandoffInput): StudioHandoff {
   if (kept.length > STUDIO_MAX_SEGMENTS) {
     throw new JobFailure("too_many_segments", `the episode edit splits this short into ${kept.length} pieces; the full edit takes at most ${STUDIO_MAX_SEGMENTS}. Use the simple render, or remove fewer cuts inside the excerpts.`);
   }
-  const hook = clip.hook?.trim().slice(0, 160);
+  const hook = hookTextOf(clip);
   const handoff: StudioHandoff = {
     version: 1,
     fps: STUDIO_FPS,

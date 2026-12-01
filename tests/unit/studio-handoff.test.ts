@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { ClipProject } from "../../src/shared/clips.js";
+import { DEFAULT_SHORT_STYLE } from "../../src/shared/effects.js";
 import type { TranscriptWord } from "../../src/shared/transcript.js";
 import { buildHandoff, mapCaptionStyle, mapTransition, storedOptionsOf, studioOptions, studioSegments, wordsInside } from "../../src/server/post/studio-handoff.js";
 import type { JobFailure } from "../../src/server/post/jobs.js";
@@ -36,7 +37,7 @@ describe("the segments of a short", () => {
   });
 
   it("is refused with a reason when the composition cannot take it", () => {
-    const base = { clip: clip(), words: [], options: studioOptions({}, undefined), brand: BRAND };
+    const base = { clip: clip(), words: [], options: studioOptions(clip(), {}, undefined), brand: BRAND };
     expect(() => buildHandoff({ ...base, kept: [] })).toThrow(expect.objectContaining({ reason: "everything_removed" }) as JobFailure);
     expect(() => buildHandoff({ ...base, kept: Array.from({ length: 7 }, (_, i) => ({ s: i * 3000, e: i * 3000 + 2000 })) })).toThrow(expect.objectContaining({ reason: "too_many_segments" }) as JobFailure);
   });
@@ -45,25 +46,32 @@ describe("the segments of a short", () => {
 describe("the hand-off", () => {
   const kept = [{ s: 1000, e: 4000 }, { s: 10_000, e: 12_000 }];
   it("carries the title, the hook, the media offsets that cancel the in points, the brand and the switches", () => {
-    const handoff = buildHandoff({ clip: clip({ hook: "  Listen  " }), kept, words: [], options: studioOptions({}, undefined), brand: BRAND });
+    const handoff = buildHandoff({ clip: clip({ hook: "  Listen  " }), kept, words: [], options: studioOptions(clip(), {}, undefined), brand: BRAND });
     expect(handoff).toMatchObject({ version: 1, fps: 30, title: "A short", hook: "Listen", brand: BRAND, card3d: true, captionStyle: "pop", transition: { kind: "cut" } });
-    expect(handoff.effects).toEqual({ hookCard: true, pushIn: true, progressBar: true, endCard: true });
+    expect(handoff.effects).toEqual({ hookCard: true, pushIn: false, progressBar: false, endCard: true });
     expect(handoff.segments.map((s) => s.media)).toEqual(["segment-1.mp4", "segment-2.mp4"]);
     for (const segment of handoff.segments) expect(segment.s + segment.mediaOffsetMs).toBe(0);
   });
 
-  it("leaves the hook out when the short has none, so the composition shows the title", () => {
-    expect("hook" in buildHandoff({ clip: clip(), kept, words: [], options: studioOptions({}, undefined), brand: BRAND })).toBe(false);
+  it("uses the stored hook text, the short's name when none was stored, and no hook card when the text is empty", () => {
+    const options = (c: ClipProject) => studioOptions(c, storedOptionsOf(c), undefined);
+    const named = buildHandoff({ clip: clip(), kept, words: [], options: options(clip()), brand: BRAND });
+    expect(named.hook).toBe("A short");
+    expect(named.effects.hookCard).toBe(true);
+    const none = clip({ hook: "" });
+    const bare = buildHandoff({ clip: none, kept, words: [], options: options(none), brand: BRAND });
+    expect("hook" in bare).toBe(false);
+    expect(bare.effects.hookCard).toBe(false);
   });
 
   it("sends only the words whose middle lies inside a segment", () => {
     const words = [word("before", 100, 400), word("in1", 1200, 1600), word("edge", 3500, 4300), word("gap", 5000, 5400), word("in2", 10_100, 10_500), word("after", 12_000, 12_400)];
     expect(wordsInside(words, kept).map((w) => w.t)).toEqual(["in1", "edge", "in2"]);
-    expect(buildHandoff({ clip: clip(), kept, words, options: studioOptions({}, undefined), brand: BRAND }).words.map((w) => w.t)).toEqual(["in1", "edge", "in2"]);
+    expect(buildHandoff({ clip: clip(), kept, words, options: studioOptions(clip(), {}, undefined), brand: BRAND }).words.map((w) => w.t)).toEqual(["in1", "edge", "in2"]);
   });
 
   it("sends no words when the captions are off on the short", () => {
-    const handoff = buildHandoff({ clip: clip(), kept, words: [word("in1", 1200, 1600)], options: studioOptions({ captionStyle: "off" }, undefined), brand: BRAND });
+    const handoff = buildHandoff({ clip: clip(), kept, words: [word("in1", 1200, 1600)], options: studioOptions(clip(), { style: { ...DEFAULT_SHORT_STYLE, captions: "off" } }, undefined), brand: BRAND });
     expect(handoff.words).toEqual([]);
   });
 });
@@ -81,19 +89,23 @@ describe("the options", () => {
     expect(mapTransition(undefined).kind).toBe("cut");
   });
 
-  it("reads what the short stores and falls back to the full edit's defaults where a field is absent", () => {
+  it("honours the style stored with the short, and falls back to the full edit's defaults for a short saved without one", () => {
     expect(storedOptionsOf(clip())).toEqual({});
-    const stored = storedOptionsOf({ ...clip(), captionStyle: "karaoke-pop", effects: { hook: false, transitions: "crossfade", pushIn: false, junk: 1 } } as unknown as ClipProject);
-    expect(stored).toEqual({ captionStyle: "karaoke-pop", effects: { hook: false, transitions: "crossfade", pushIn: false } });
-    expect(studioOptions(stored, undefined)).toMatchObject({ captionStyle: "karaoke", effects: { hookCard: false, pushIn: false, progressBar: true, endCard: true }, transition: { kind: "crossfade" } });
-    // a stored value of the wrong type is ignored, not trusted
-    expect(storedOptionsOf({ ...clip(), effects: { hook: "no", transitions: "wipe" } } as unknown as ClipProject)).toEqual({ effects: {} });
+    expect(studioOptions(clip(), {}, undefined)).toMatchObject({ captionStyle: "pop", captionsOff: false, effects: { hookCard: true, pushIn: false, progressBar: false, endCard: true }, transition: { kind: "cut" } });
+    const stored = storedOptionsOf({ ...clip(), style: { hookCard: false, captions: "karaoke-pop", transitions: "crossfade", pushIn: false, progressBar: true, endCard: true } });
+    expect(studioOptions(clip(), stored, undefined)).toMatchObject({ captionStyle: "karaoke", effects: { hookCard: false, pushIn: false, progressBar: true, endCard: true }, transition: { kind: "crossfade" } });
+    // the 3D end card is what the full edit adds: drawn with the request's 3D card, the stored end card choice decides without it
+    expect(studioOptions(clip(), { style: DEFAULT_SHORT_STYLE }, true).effects.endCard).toBe(true);
+    expect(studioOptions(clip(), { style: DEFAULT_SHORT_STYLE }, false).effects.endCard).toBe(false);
+    expect(studioOptions(clip(), { style: { ...DEFAULT_SHORT_STYLE, endCard: true } }, false).effects.endCard).toBe(true);
+    // a stored value that cannot be honoured is ignored, not trusted
+    expect(storedOptionsOf({ ...clip(), style: { transitions: "wipe" } } as unknown as ClipProject)).toEqual({});
   });
 
-  it("switches the 3D card off by the request and with the end card it sits on", () => {
-    expect(studioOptions({}, undefined).card3d).toBe(true);
-    expect(studioOptions({}, true).card3d).toBe(true);
-    expect(studioOptions({}, false).card3d).toBe(false);
-    expect(studioOptions({ effects: { endCard: false } }, undefined).card3d).toBe(false);
+  it("switches the 3D card off by the request, which leaves the end card to the stored choice", () => {
+    expect(studioOptions(clip(), {}, undefined).card3d).toBe(true);
+    expect(studioOptions(clip(), {}, true).card3d).toBe(true);
+    expect(studioOptions(clip(), {}, false).card3d).toBe(false);
+    expect(studioOptions(clip(), { style: { ...DEFAULT_SHORT_STYLE, endCard: false } }, undefined).card3d).toBe(true);
   });
 });

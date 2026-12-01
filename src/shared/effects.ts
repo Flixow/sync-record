@@ -81,3 +81,80 @@ export function joinOverlapFrames(transition: JoinTransition, fps: number, segme
   const frames = Math.min(nominal, room);
   return frames >= 2 ? frames : 0;
 }
+
+// ---- what is stored with a short ---------------------------------------------------------------------------------------
+// The choices of a saved short (`ClipProject` in clips.json): the hook text (`ClipProject.hook`) and `ClipProject.style`. The preview,
+// the render and any other code that renders a short read them through the functions below, so they cannot disagree.
+
+/**
+ * The longest hook text, in characters. The hook card is a box inside the safe area of a 9:16 short (864 px wide at 1080, three
+ * lines of 54 px type); 70 characters of ordinary text fill two or three lines there, where the 90 the card itself can cut would
+ * run past the third. A longer text is refused on save, so the card never shows an ellipsis for text the person typed.
+ */
+export const HOOK_TEXT_MAX = 70;
+
+/** The effect choices and the caption preset of one saved short. */
+export interface ShortStyle {
+  /** The hook card over the first seconds; with it on, an empty hook text still means no card. */
+  hookCard: boolean;
+  /** The caption preset id (`pop`, `clean` ...) or "off"; null: the default (clean when the recording has a transcript, else off). */
+  captions: string | null;
+  transitions: JoinTransition;
+  pushIn: boolean;
+  progressBar: boolean;
+  endCard: boolean;
+}
+
+/** Only the hook card is on, as before the choices were stored. */
+export const DEFAULT_SHORT_STYLE: ShortStyle = { hookCard: true, captions: null, transitions: "cut", pushIn: false, progressBar: false, endCard: false };
+
+/** The stored style of a short, with the default for every choice that is not stored. Throws on a value that cannot be honoured (the API turns it into a 400). */
+export function parseShortStyle(value: unknown): ShortStyle {
+  if (value === undefined || value === null) return DEFAULT_SHORT_STYLE;
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error("invalid style");
+  const o = value as Record<string, unknown>;
+  for (const key of Object.keys(o)) if (!["hookCard", "captions", "transitions", "pushIn", "progressBar", "endCard"].includes(key)) throw new Error(`invalid style.${key}`);
+  const flag = (field: "hookCard" | "pushIn" | "progressBar" | "endCard"): boolean => {
+    const item = o[field];
+    if (item === undefined) return DEFAULT_SHORT_STYLE[field];
+    if (typeof item === "boolean") return item;
+    throw new Error(`invalid style.${field}`);
+  };
+  const transitions = o.transitions ?? "cut";
+  if (transitions !== "cut" && transitions !== "crossfade" && transitions !== "slide") throw new Error("invalid style.transitions");
+  const captions = o.captions ?? null;
+  if (captions !== null && (typeof captions !== "string" || !/^[a-z0-9-]{1,32}$/.test(captions))) throw new Error("invalid style.captions");
+  return { hookCard: flag("hookCard"), captions, transitions, pushIn: flag("pushIn"), progressBar: flag("progressBar"), endCard: flag("endCard") };
+}
+
+/** A hook text as it is stored and drawn: spaces collapsed, at most `HOOK_TEXT_MAX` characters (cut at a word, with no ellipsis). */
+export function cleanHookText(value: string): string {
+  const flat = value.replace(/\s+/g, " ").trim();
+  if (flat.length <= HOOK_TEXT_MAX) return flat;
+  return flat.slice(0, HOOK_TEXT_MAX).replace(/\s+\S*$/, "") || flat.slice(0, HOOK_TEXT_MAX);
+}
+
+interface StoredShort {
+  name: string;
+  hook?: string;
+  style?: ShortStyle;
+}
+
+/** The hook text of a saved short: the stored one (an empty text is a choice: no hook card), the short's name for one saved before the field was editable. */
+export const hookTextOf = (clip: StoredShort): string => cleanHookText(clip.hook ?? clip.name);
+
+/** The style of a saved short, with the defaults filled in. */
+export const styleOf = (clip: StoredShort): ShortStyle => clip.style ?? DEFAULT_SHORT_STYLE;
+
+/** The `effects` parameter of the render job for a saved short: what the stored choices say, with the end card's small line from the caller (it is in the language of the page that orders the render). */
+export function effectsOfShort(clip: StoredShort, endLine: string): ShortEffects {
+  const style = styleOf(clip);
+  const hook = hookTextOf(clip);
+  return {
+    hook: style.hookCard && hook !== "" ? hook : null,
+    transitions: style.transitions,
+    pushIn: style.pushIn,
+    progressBar: style.progressBar,
+    endCard: style.endCard ? { title: clip.name.trim().slice(0, 100) || " ", line: endLine } : null,
+  };
+}

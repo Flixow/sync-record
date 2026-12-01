@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -44,6 +45,15 @@ let browser: Browser;
 let scratch = "";
 
 const projectDir = path.join(E2E_DATA_DIR, "post", SID);
+
+/** What the server stores when a priced run ends (the unit tests run it for real against a counting stand-in): the model's list, next to the rules' list the server made. */
+async function storeModelList(proposals: unknown[]): Promise<void> {
+  const transcript = await readFile(path.join(projectDir, "transcript.json"));
+  const edl = await readFile(path.join(projectDir, "edl.json"), "utf8").then((text) => JSON.parse(text) as { rev: number }, () => ({ rev: 0 }));
+  const file = JSON.parse(await readFile(path.join(projectDir, "shorts-proposals.json"), "utf8")) as Record<string, unknown>;
+  const key = { transcript: createHash("sha1").update(transcript).digest("hex").slice(0, 16), edlRev: edl.rev };
+  await writeFile(path.join(projectDir, "shorts-proposals.json"), JSON.stringify({ ...file, model: { key, createdAtMs: Date.now(), runId: "recorded-run", proposals, discarded: [] } }));
+}
 const dropFixtures = async (): Promise<void> => {
   await rm(path.join(E2E_DATA_DIR, "session", SID), { recursive: true, force: true });
   await rm(projectDir, { recursive: true, force: true });
@@ -85,7 +95,7 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     ([sid, credentials]) => {
       try {
         localStorage.setItem(`syncrecord.session.${sid}`, JSON.stringify(credentials));
-        localStorage.setItem("syncrecord.lang", "en");
+        localStorage.setItem("syncrecord.lang", localStorage.getItem("syncrecord.shotlang") ?? "en");
       } catch {
         // an opaque origin (about:blank) has no storage
       }
@@ -102,6 +112,27 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     if (!dir) return;
     await mkdir(dir, { recursive: true });
     await page.screenshot({ path: path.join(dir, `shorts-${name}.png`) });
+  };
+
+  // E2E_SHOTS_PL=1 (with E2E_SHOTS_DIR) also takes the three screenshots of the follow-ups in Polish: the page is reloaded in Polish, `act` puts the
+  // step in the state to be shot, and the page goes back to English; the state itself is on the server, so nothing else changes
+  const shootPl = async (name: string, act?: () => Promise<void>): Promise<boolean> => {
+    const dir = process.env.E2E_SHOTS_DIR;
+    if (!dir || process.env.E2E_SHOTS_PL !== "1") return false;
+    await mkdir(dir, { recursive: true });
+    const size = page.viewportSize();
+    for (const lang of ["pl", "en"]) {
+      await page.evaluate((value) => localStorage.setItem("syncrecord.shotlang", value), lang);
+      await page.reload();
+      await openStep(page, "shorts");
+      if (lang === "pl") {
+        await page.setViewportSize({ width: 1440, height: 1100 });
+        await act?.();
+        await page.screenshot({ path: path.join(dir, `shorts-pl-${name}.png`) });
+        if (size) await page.setViewportSize(size);
+      }
+    }
+    return true;
   };
 
   await test.step("prepare and transcribe, then give the project a transcript long enough for clips", async () => {
@@ -159,7 +190,8 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     // a server without a model says so before anyone clicks: the priced control is off, with the reason, and the rules' list stays
     await expect(page.getByTestId("pj-cl-model-none")).toBeVisible();
     await expect(page.getByTestId("pj-cl-model-ask")).toBeDisabled();
-    await expect(page.getByTestId("pj-cl-source")).toHaveAttribute("data-source", "rule");
+    await expect(page.getByTestId("pj-cl-group-rule")).toBeVisible();
+    await expect(page.getByTestId("pj-cl-group-model")).toHaveCount(0);
     const count = await page.getByTestId("pj-cl-card").count();
     expect(count).toBeGreaterThanOrEqual(1);
     expect(count).toBeLessThanOrEqual(3);
@@ -169,7 +201,7 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await expect(page.getByTestId("pj-cl-card")).toHaveCount(count - 1);
     await page.reload();
     await openStep(page, "shorts");
-    await expect(page.getByTestId("pj-cl-source").or(page.getByTestId("pj-cl-none"))).toBeVisible();
+    await expect(page.getByTestId("pj-cl-group-rule")).toBeVisible();
     await expect(page.locator(`[data-testid="pj-cl-card"][data-id="${gone}"]`)).toHaveCount(0);
     // propose again brings the best of the rest (never the discarded one)
     await page.getByTestId("pj-cl-suggest").click();
@@ -236,16 +268,33 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
       llmFailure: null,
       suggestions: [{ id: "clip-c2-recorded", s: Math.min(parts[0]?.s ?? 0, parts[1]?.s ?? 0), e: Math.max(parts[0]?.e ?? 0, parts[1]?.e ?? 0), score: 9, reasons: ["agent", "compilation"], title: "The cache story, backwards", hook: "Nobody expected it.", why: "Opens on the payoff.", speakers: [PID], source: "agent", segments: parts }],
     };
-    // the page follows a server-side run: both the click (POST) and the look (GET) get the finished recorded run, and the proposals it stored are read from the server
+    // the page follows a server-side run: both the click (POST) and the look (GET) get the finished recorded run
     const recordedRun = { run: { id: "recorded-run", status: "done", stage: null, params: { llm: true, count: 4 }, startedAtMs: 1, endedAtMs: 2, error: null, detail: null, result: { ...recorded, llmAsked: true } } };
     const offer = { available: true, local: false, model: "claude-opus-5-5", estimate: { inputTokens: 21_000, typicalOutputTokens: 2500, maxOutputTokens: 16_096, usdTypical: 0.1675, usdMax: 0.5072 } };
     let modelRequests = 0;
-    await page.route("**/project/clips/suggest", (route) => {
-      if (route.request().method() === "POST") modelRequests += 1;
-      // no run exists before the click, as on a project nobody asked the model about
-      return route.fulfill({ status: route.request().method() === "POST" ? 202 : 200, json: modelRequests > 0 ? recordedRun : { run: null } });
+    // only the priced click is answered by the recording; "Propose again" (llm: false) is a real run of the rules on the server
+    let recordedLatest = false;
+    await page.route("**/project/clips/suggest", async (route) => {
+      const post = route.request().method() === "POST";
+      if (post && (route.request().postDataJSON() as { llm?: boolean }).llm !== true) {
+        recordedLatest = false;
+        return route.continue();
+      }
+      if (post) {
+        modelRequests += 1;
+        recordedLatest = true;
+        // what the server stores when a priced run ends (unit-tested there): the model's list, beside the rules' own
+        await storeModelList(recorded.suggestions);
+      }
+      if (!recordedLatest) return route.continue();
+      return route.fulfill({ status: post ? 202 : 200, json: recordedRun });
     });
-    await page.route("**/project/clips/proposals", (route) => route.fulfill({ json: { status: "ready", proposals: modelRequests > 0 ? recorded.suggestions : [], source: modelRequests > 0 ? "agent" : "rule", runId: modelRequests > 0 ? "recorded-run" : null, createdAtMs: modelRequests > 0 ? 9 : 5, model: offer } }));
+    // the proposals are the server's own (the rules' list and, after the click, the stored model list); only the price of the model is made up, as the stand-in server has no model
+    await page.route("**/project/clips/proposals", async (route) => {
+      const real = await route.fetch();
+      const body = (await real.json()) as { modelList: { createdAtMs: number; proposals: unknown[] } | null; model: object };
+      return route.fulfill({ json: { ...body, model: { ...offer, replaces: body.modelList ? { createdAtMs: body.modelList.createdAtMs, count: body.modelList.proposals.length } : null } } });
+    });
     await page.reload();
     await openStep(page, "shorts");
     // the priced control shows what the request would cost before anyone clicks, and nothing was asked yet
@@ -253,13 +302,19 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await expect(page.getByTestId("pj-cl-model-cost")).toContainText("at most 0.51 USD");
     await expect(page.getByTestId("pj-cl-model-cost")).toContainText("estimate");
     await expect(page.getByTestId("pj-cl-model-remote")).toBeVisible();
+    await expect(page.getByTestId("pj-cl-model-replaces")).toHaveCount(0);
     await page.getByTestId("pj-cl-model").scrollIntoViewIfNeeded();
     await shoot("priced-model-control");
     expect(modelRequests).toBe(0);
     await page.getByTestId("pj-cl-model-ask").click();
     await expect(page.getByTestId("pj-cl-llm-note")).toHaveAttribute("data-state", "used");
     expect(modelRequests).toBe(1);
-    const compilation = page.getByTestId("pj-cl-card").first();
+    // the model's list comes beside the rules' proposals, not instead of them; the next click would replace it, and the page says so
+    await expect(page.getByTestId("pj-cl-group-rule")).toBeVisible();
+    await expect(page.getByTestId("pj-cl-group-model")).toBeVisible();
+    await expect(page.getByTestId("pj-cl-model-replaces")).toContainText("replaces the model's list");
+    await expect(page.getByTestId("pj-cl-model-stale")).toHaveCount(0);
+    const compilation = page.locator('[data-testid="pj-cl-card"][data-list="model"]');
     await expect(compilation).toHaveAttribute("data-segments", "2");
     await expect(compilation.getByTestId("pj-cl-hook")).toContainText("Nobody expected it.");
     await expect(compilation.getByTestId("pj-cl-range")).toContainText("2 excerpts");
@@ -335,7 +390,7 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     const saved = page.locator('[data-testid="pj-cl-row"]').filter({ hasText: "The cache story, backwards" });
     await expect(saved).toHaveCount(1);
     await expect(saved).toContainText("2 excerpts");
-    await expect(saved.getByTestId("pj-cl-row-hook")).toContainText("Nobody expected it.");
+    await expect(saved.getByTestId("pj-cl-hook-text")).toHaveValue("Nobody expected it.");
     await expect(saved.getByTestId("pj-cl-row-play")).toBeEnabled();
     // the approved row shows the same rough cut, and changing the row (here its format) does not replace the video: a cut that plays goes on playing
     await expect(saved.getByTestId("pj-cl-cut-media")).toBeVisible();
@@ -349,6 +404,45 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     const kept = stored.clips.find((clip) => clip.id === (cutBody.params.clip));
     expect(kept?.hook).toBe("Nobody expected it.");
     expect(kept?.segments?.[0]?.s).toBe(parts[0]?.s);
+    // the episode is edited after the list was made: a cut inside the model's first excerpt. The list stays, beside the rules' own, says so in
+    // words, and marks the proposal that now crosses the cut; reload and "Propose again" neither remove it nor ask the model again
+    const edlNow = (await (await page.request.get(`/api/sessions/${SID}/project/edl`, { headers: { authorization: `Bearer ${token}` } })).json()) as { rev: number };
+    const cutAt = { s: first.s + 1500, e: first.s + 2500 };
+    const cutSaved = await page.request.put(`/api/sessions/${SID}/project/edl`, { headers: { authorization: `Bearer ${token}` }, data: { baseRev: edlNow.rev, removed: [cutAt] } });
+    expect(cutSaved.ok()).toBe(true);
+    await page.reload();
+    await openStep(page, "shorts");
+    await expect(page.getByTestId("pj-cl-group-rule")).toBeVisible();
+    await expect(page.getByTestId("pj-cl-model-stale")).toContainText("edited after this list was made");
+    await expect(page.getByTestId("pj-cl-model-stale")).toHaveAttribute("data-outdated", "1");
+    await expect(page.getByTestId("pj-cl-model-stale")).toContainText("The model was not asked again");
+    await expect(compilation.getByTestId("pj-cl-outdated")).toContainText("cuts into this proposal");
+    await shoot("model-list-after-edit");
+    await shootPl("model-list-after-edit", async () => {
+      await expect(page.getByTestId("pj-cl-model-stale")).toBeVisible();
+      await page.setViewportSize({ width: 1440, height: 2300 });
+      await page.getByTestId("pj-cl-group-rule").scrollIntoViewIfNeeded();
+    });
+    await page.getByTestId("pj-cl-suggest").click();
+    await expect(page.getByTestId("pj-cl-searching")).toBeHidden({ timeout: 30_000 });
+    await expect(compilation).toHaveCount(1);
+    await expect(compilation.getByTestId("pj-cl-outdated")).toBeVisible();
+    expect(modelRequests).toBe(1);
+    // a discard of a model proposal persists like a rules one, across a reload
+    await compilation.getByTestId("pj-cl-discard").click();
+    await expect(compilation).toHaveCount(0);
+    await page.reload();
+    await openStep(page, "shorts");
+    await expect(page.getByTestId("pj-cl-group-model")).toBeVisible();
+    await expect(page.getByTestId("pj-cl-model-empty")).toBeVisible();
+    await expect(compilation).toHaveCount(0);
+    // the next priced click replaces the list: a new, current one
+    await page.getByTestId("pj-cl-model-ask").click();
+    await expect(compilation).toHaveCount(1);
+    await expect(page.getByTestId("pj-cl-model-stale")).toHaveCount(0);
+    expect(modelRequests).toBe(2);
+    const undone = await page.request.put(`/api/sessions/${SID}/project/edl`, { headers: { authorization: `Bearer ${token}` }, data: { baseRev: edlNow.rev + 1, removed: [] } });
+    expect(undone.ok()).toBe(true);
     // the hand-off: rendering it sends the excerpts in order (the request is stopped here; the render itself is tested on the server)
     await page.route("**/project/jobs", (route) => route.abort());
     // the effects controls have their defaults (only the hook card is on); a compilation can pick its joins, the others do not
@@ -367,13 +461,43 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     expect(renderBody.params.segments[0]?.s).toBe(parts[0]?.s);
     expect(renderBody.params.range).toBeUndefined();
     expect(renderBody.params.effects).toEqual({ hook: "Nobody expected it.", transitions: "crossfade", pushIn: true, progressBar: false, endCard: { title: "The cache story, backwards", line: "Full episode in the description" } });
+    // the choices were saved with the short: after a reload, and in the stored file the render and other server code read
+    await page.reload();
+    await openStep(page, "shorts");
+    const again = page.locator('[data-testid="pj-cl-row"]').filter({ hasText: "The cache story, backwards" });
+    await again.getByTestId("pj-cl-fx").locator("> summary").click();
+    await expect(again.getByTestId("pj-cl-fx-transitions")).toHaveValue("crossfade");
+    await expect(again.getByTestId("pj-cl-fx-pushin")).toBeChecked();
+    await expect(again.getByTestId("pj-cl-fx-endcard")).toBeChecked();
+    await expect(again.getByTestId("pj-cl-fx-progress")).not.toBeChecked();
+    const afterToggles: { clips: { id: string; hook?: string; style?: Record<string, unknown> }[] } = JSON.parse(await readFile(path.join(projectDir, "clips.json"), "utf8"));
+    expect(afterToggles.clips.find((clip) => clip.id === cutBody.params.clip)?.style).toEqual({ hookCard: true, captions: null, transitions: "crossfade", pushIn: true, progressBar: false, endCard: true });
+    // the hook text: edit it, and it is the one the render takes; empty means no hook card
+    await again.getByTestId("pj-cl-hook-text").fill("A hook I wrote myself");
+    await again.getByTestId("pj-cl-hook-text").blur();
+    await expect(again.getByTestId("pj-cl-hook-count")).toContainText("21 of 70");
+    await expect.poll(async () => (JSON.parse(await readFile(path.join(projectDir, "clips.json"), "utf8")) as typeof afterToggles).clips.find((clip) => clip.id === cutBody.params.clip)?.hook).toBe("A hook I wrote myself");
+    await expect(again.getByTestId("pj-cl-hook-text")).toHaveAttribute("maxlength", "70");
+    const hookRequest = jobRequest();
+    await again.getByTestId("pj-cl-render").click();
+    expect(((await hookRequest).postDataJSON() as { params: { effects: { hook: unknown } } }).params.effects.hook).toBe("A hook I wrote myself");
+    await again.getByTestId("pj-cl-hook-text").fill("");
+    await again.getByTestId("pj-cl-hook-text").blur();
+    await expect.poll(async () => (JSON.parse(await readFile(path.join(projectDir, "clips.json"), "utf8")) as typeof afterToggles).clips.find((clip) => clip.id === cutBody.params.clip)?.hook).toBe("");
+    const emptyRequest = jobRequest();
+    await again.getByTestId("pj-cl-render").click();
+    expect(((await emptyRequest).postDataJSON() as { params: { effects: { hook: unknown } } }).params.effects.hook).toBe(false);
     await page.unroute("**/project/jobs");
     await page.unroute("**/project/clips/suggest");
     await page.unroute("**/project/clips/proposals");
-    await saved.getByTestId("pj-cl-delete").click();
-    await expect(saved).toHaveCount(0);
+    await again.getByTestId("pj-cl-delete").click();
+    await expect(again).toHaveCount(0);
     await expect(page.getByTestId("pj-cl-row")).toHaveCount(0);
-    // back to the rule-based list for the steps that follow
+    // back to the rule-based list for the steps that follow: the model's list is dropped from the stored file, as this fixture has no model
+    const proposalsFile = JSON.parse(await readFile(path.join(projectDir, "shorts-proposals.json"), "utf8")) as Record<string, unknown>;
+    await writeFile(path.join(projectDir, "shorts-proposals.json"), JSON.stringify({ ...proposalsFile, model: null }));
+    await page.reload();
+    await openStep(page, "shorts");
     await page.getByTestId("pj-cl-suggest").click();
     await expect(page.getByTestId("pj-cl-card").first()).toHaveAttribute("data-segments", "1");
     await expect(page.getByTestId("pj-cl-card").first().getByTestId("pj-cl-text")).toContainText("The new model reads the whole file");
@@ -389,6 +513,61 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await page.reload();
     await expect(page.getByTestId("pj-cl-row")).toHaveCount(1);
     await expect(page.getByTestId("pj-cl-saved-empty")).toBeHidden();
+  });
+
+  await test.step("the preview draws the effects that are switched on and none that are off: the progress bar and the push-in", async () => {
+    const row = page.getByTestId("pj-cl-row");
+    const drawn = (): Promise<{ bar: boolean; width: number; zoomed: boolean }> =>
+      page.evaluate(() => {
+        const bar = document.querySelector<HTMLElement>('[data-testid="pj-clip-progress"]');
+        const canvas = document.querySelector<HTMLElement>('[data-testid="pj-lay-canvas"]');
+        const picture = Array.from(canvas?.children ?? []).filter((child) => child.getAttribute("data-testid") !== "pj-clip-overlay") as HTMLElement[];
+        return { bar: bar !== null && !bar.hidden, width: bar ? Number.parseFloat(bar.style.width || "0") : 0, zoomed: picture.some((child) => child.style.transform.startsWith("scale(")) };
+      });
+    const play = row.getByTestId("pj-cl-row-play");
+    // the defaults: only the hook card (the hook text came from the proposal)
+    await expect(row.getByTestId("pj-cl-hook-text")).not.toHaveValue("");
+    await play.click();
+    await expect(page.getByTestId("pj-clip-hookcard")).toBeVisible();
+    await expect.poll(async () => (await page.getByTestId("pj-clip-caption").isVisible()) || (await page.getByTestId("pj-clip-hookcard").isVisible())).toBe(true);
+    expect(await drawn()).toMatchObject({ bar: false, zoomed: false });
+    await play.click();
+    await expect(page.getByTestId("pj-clip-overlay")).toBeHidden();
+    // two switches on: the bar fills as the short plays and the picture grows from 1.00
+    await row.getByTestId("pj-cl-fx").locator("> summary").click();
+    await row.getByTestId("pj-cl-fx-progress").check();
+    await row.getByTestId("pj-cl-fx-pushin").check();
+    await play.click();
+    await expect.poll(async () => (await drawn()).width, { timeout: 15_000 }).toBeGreaterThan(5);
+    const on = await drawn();
+    expect(on).toMatchObject({ bar: true, zoomed: true });
+    await shoot("preview-progress-pushin");
+    await expect.poll(async () => (await drawn()).width, { timeout: 15_000 }).toBeGreaterThan(on.width);
+    await play.click();
+    await expect(page.getByTestId("pj-clip-overlay")).toBeHidden();
+    const taken = [
+      await shootPl("effects-hook-text", async () => {
+        await row.getByTestId("pj-cl-fx").locator("> summary").click();
+        await row.getByTestId("pj-cl-hook-text").scrollIntoViewIfNeeded();
+      }),
+      await shootPl("preview-progress-pushin", async () => {
+        await play.click();
+        await expect.poll(async () => (await drawn()).width, { timeout: 30_000 }).toBeGreaterThan(30);
+      }),
+    ];
+    // a reload closed the fold
+    if (taken.some(Boolean)) await row.getByTestId("pj-cl-fx").locator("> summary").click();
+    // and off again: nothing of them is drawn
+    await row.getByTestId("pj-cl-fx-progress").uncheck();
+    await row.getByTestId("pj-cl-fx-pushin").uncheck();
+    await play.click();
+    await expect(page.getByTestId("pj-clip-overlay")).toBeVisible();
+    await expect.poll(async () => (await page.getByTestId("pj-clip-caption").isVisible()) || (await page.getByTestId("pj-clip-hookcard").isVisible()), { timeout: 15_000 }).toBe(true);
+    expect(await drawn()).toMatchObject({ bar: false, zoomed: false });
+    await play.click();
+    await expect(page.getByTestId("pj-clip-overlay")).toBeHidden();
+    // the choices are the short's own: saved on the server, so another window sees them
+    await expect.poll(async () => (JSON.parse(await readFile(path.join(projectDir, "clips.json"), "utf8")) as { clips: { style?: unknown }[] }).clips[0]?.style).toBeUndefined();
   });
 
   await test.step("audio cleanup and captions choices reach the render job; a missing denoise model offers its download", async () => {

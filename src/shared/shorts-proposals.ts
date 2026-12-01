@@ -8,7 +8,7 @@ export const AUTO_PROPOSALS_MAX = 3;
 /** The third proposal is dropped when it scores below this share of the first: two good shorts beat three with a weak one. */
 export const AUTO_WEAK_RATIO = 0.6;
 
-/** What a proposal list was made from; a list whose key differs from the current one is stale and is never shown as current. */
+/** What a proposal list was made from; a rule list whose key differs from the current one is recomputed, a model list is kept and marked. */
 export interface ProposalsKey {
   /** Hash of the transcript file's bytes. */
   transcript: string;
@@ -16,19 +16,29 @@ export interface ProposalsKey {
   edlRev: number;
 }
 
-export interface ShortsProposalsFile {
-  schemaVersion: 1;
+/** One list of proposals with the data it was made from and the proposals the host discarded from it. */
+export interface StoredList {
   key: ProposalsKey;
   createdAtMs: number;
-  /** Who made the list: the built-in rules, or the language model on a priced click. */
-  source: "rule" | "agent";
   /** The run (shorts-suggest.json) that made this list; null for the one the transcript job made. */
   runId: string | null;
   proposals: ClipSuggestion[];
-  /** Ids of proposals the host discarded; they stay off the list across reloads and are skipped by "propose again". */
+  /** Ids of proposals the host discarded from this list; they stay off it across reloads. The rules' list keeps them across "propose again" and an edit, the model's list has its own. */
   discarded: string[];
 }
 
+/**
+ * `shorts-proposals.json`: the two lists side by side. `rules` is the built-in rules' (recomputed when the transcript or the edit
+ * changes, and by "propose again"); `model` is the list a priced run made, kept until the next priced run replaces it. Nothing but
+ * a priced click writes `model` and nothing deletes it.
+ */
+export interface ShortsProposalsFile {
+  schemaVersion: 2;
+  rules: StoredList | null;
+  model: StoredList | null;
+}
+
+export type ProposalList = "rule" | "model";
 export const sameKey = (a: ProposalsKey, b: ProposalsKey): boolean => a.transcript === b.transcript && a.edlRev === b.edlRev;
 
 /**
@@ -87,15 +97,52 @@ export interface ModelOffer {
   model: string | null;
   /** Null when no model is available or the project has no transcript. */
   estimate: RunEstimate | null;
+  /** The list a click would replace (made at `createdAtMs`, with this many proposals left after discards); null when there is none. */
+  replaces: { createdAtMs: number; count: number } | null;
+}
+
+/** Why a model proposal may no longer fit the episode, as the page says it. */
+export type OutdatedReason = "cut" | "transcript";
+
+/** What the page needs to say about a model list that was made before the episode or its transcript changed. */
+export interface ModelStaleness {
+  /** The episode was edited after the list was made. */
+  edited: boolean;
+  /** The transcript was written again after the list was made: the words may differ, so nothing can be checked. */
+  transcriptChanged: boolean;
+  /** Proposals (ids) an excerpt of which now crosses a removed range; with a changed transcript, every proposal. */
+  outdated: { id: string; reason: OutdatedReason }[];
+}
+
+export interface RuleListView {
+  /** What is shown: the stored list without the discarded ones. */
+  proposals: ClipSuggestion[];
+  runId: string | null;
+  createdAtMs: number;
+}
+
+export interface ModelListView {
+  proposals: ClipSuggestion[];
+  runId: string | null;
+  createdAtMs: number;
+  staleness: ModelStaleness;
 }
 
 export interface ProposalsView {
   /** "no_transcript": nothing to propose from yet. */
   status: "ready" | "no_transcript";
-  /** What is shown: the stored list without the discarded ones. */
-  proposals: ClipSuggestion[];
-  source: "rule" | "agent";
-  runId: string | null;
-  createdAtMs: number;
+  /** The rules' list: always current (recomputed first when stale). */
+  rules: RuleListView;
+  /** The list the model made on a priced click, as it was made; null: none was made. */
+  modelList: ModelListView | null;
   model: ModelOffer;
+}
+
+/** Which of a model list's proposals no longer fit: an excerpt that crosses a range the episode edit removed since. */
+export function outdatedProposals(list: Pick<StoredList, "proposals">, removed: readonly { s: number; e: number }[], transcriptChanged: boolean): ModelStaleness["outdated"] {
+  if (transcriptChanged) return list.proposals.map((clip) => ({ id: clip.id, reason: "transcript" as const }));
+  return list.proposals.flatMap((clip) => {
+    const parts = clip.segments ?? [{ s: clip.s, e: clip.e }];
+    return parts.some((part) => removed.some((range) => range.s < part.e && range.e > part.s)) ? [{ id: clip.id, reason: "cut" as const }] : [];
+  });
 }

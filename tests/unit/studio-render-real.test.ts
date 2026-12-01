@@ -77,7 +77,7 @@ describe.runIf(Boolean(COMMAND) && Boolean(OUT) && hasFfmpeg())("the full edit w
     const dir = path.join(server.dir, "post", SID);
     await writeFile(path.join(dir, "transcript.json"), JSON.stringify({ schemaVersion: 1, lang: "pl", engine: "test", model: "test", createdAtMs: 0, speakers: [{ pid: "p1-anna", name: "Anna" }, { pid: "p2-ben", name: "Ben" }], words: WORDS.map(([t, s, e, pid]) => ({ t, s, e, pid, src: `${pid}-audio` })), bleedDropped: 0, stats: { engineWallSec: 0, speechSec: 0, audioSec: 0 } }));
     // the approved short, with the transition the short stores (a whip pan at the joins)
-    await writeFile(path.join(dir, "clips.json"), JSON.stringify({ schemaVersion: 1, rev: 1, updatedAtMs: Date.now(), clips: [{ ...CLIP, effects: { transitions: "slide" } }] }));
+    await writeFile(path.join(dir, "clips.json"), JSON.stringify({ schemaVersion: 1, rev: 1, updatedAtMs: Date.now(), clips: [{ ...CLIP, style: { hookCard: true, captions: null, transitions: "slide", pushIn: true, progressBar: true, endCard: true } }] }));
     // the episode edit cuts one second out of the first excerpt
     const edl = (await api(server, "GET", url("/edl"), { token })).body as { rev: number };
     expect((await api(server, "PUT", url("/edl"), { token, json: { baseRev: edl.rev, removed: [{ s: 9000, e: 10_000 }] } })).status).toBe(200);
