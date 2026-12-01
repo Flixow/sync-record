@@ -58,6 +58,22 @@ export function cameraOfSegment(segment: Timed & Pick<ProjectSource, "participan
   return best;
 }
 
+/** A studio file that the client placed against its camera file is believed as long as that is within this many ms of where its start time puts it. */
+export const MAX_PLACEMENT_DISAGREEMENT_MS = 3000;
+
+/**
+ * Where a studio segment starts on the project timeline, ms. The client says how far into the camera file the first frame of the studio file lies
+ * (`cameraOffsetMs`, on the camera's clock, from the timestamps of the two frames), which is exact where the start times of the two recordings are not
+ * (each is the instant of the recorder's start event, which comes a different time after its first frame). The camera file is shown from `camera.offsetMs`
+ * at `camera.rate`, and the studio file follows the same clock, so the studio file begins `cameraOffsetMs / rate` after the camera file does.
+ * Without that figure, or when it is far from where the start times put the segment (a stale or wrong figure), the start time stands (`startedAtMs`).
+ */
+export function studioOffsetMs(camera: Pick<ProjectSource, "offsetMs" | "rate">, cameraOffsetMs: number | undefined, startedAtMs: number): number {
+  if (cameraOffsetMs === undefined || !(camera.rate > 0)) return startedAtMs;
+  const placed = camera.offsetMs + cameraOffsetMs / camera.rate;
+  return Math.abs(placed - startedAtMs) <= MAX_PLACEMENT_DISAGREEMENT_MS ? Math.round(placed * 1000) / 1000 : startedAtMs;
+}
+
 /**
  * Where a studio segment is shown, on the project timeline, in ms on the frame grid. The proxies and the render put a segment on the
  * timeline by rounding its start and end to a frame, and the first and last frame of a variable frame rate recording are the least

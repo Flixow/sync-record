@@ -5,6 +5,8 @@ import path from "node:path";
 import { type Browser, type CDPSession, type Page, chromium, expect, test } from "@playwright/test";
 import { type Intervals, frameTimes, intervals, round } from "../support/media-stats.js";
 import { openFold, openStep, prepareRecordings } from "../support/project-page.js";
+import { fileFlashes, makeSyncCamera, makeSyncMic, measureSync } from "../support/sync-media.js";
+import { LOOP_SEC } from "../support/sync-events.js";
 import {
   FAKE_MEDIA_ARGS,
   RoomHarness,
@@ -38,6 +40,10 @@ import {
 //   STUDIO_PASS_STAGE       `record` stops after the recording and its numbers; `full` (default) goes on to the editor and the exports
 //   STUDIO_PASS_OUT         where the pictures and the JSON line go (default: the test's output folder)
 //   STUDIO_PASS_GUEST_CDP_URL / STUDIO_PASS_GUEST_CAMERA  a browser of its own for the guest (attached, or launched with this camera file): two people on two computers; default: the guest shares the host's browser
+//   STUDIO_PASS_SYNC_SOURCE a person clip (any video file): the pass then makes its own camera and microphone files from it with a sync event, a flash over the host's
+//                           camera picture and a click in the host's microphone at the same instants of a 6 s loop, at STUDIO_PASS_RATE frames a second (required with it;
+//                           STUDIO_PASS_CAMERA is then not used), and reads the offset of the flash against the click in both exports (`sync` in the JSON line)
+//   STUDIO_PASS_SEAT_CHANGE `1`: half way through the take the host moves to another seat, so that the take has a second, late studio segment per host
 //   STUDIO_PASS_RATE        a label for the frame rate of the camera file, copied into the JSON line (the spec cannot read it from the file)
 //   STUDIO_PASS_EXPECT_FULL `1`: the test fails when the studio left level `full` at any sample or never switched on
 
@@ -54,14 +60,28 @@ let browser: Browser;
 let guestBrowser: Browser | undefined;
 let rooms: RoomHarness;
 
+const SYNC_SOURCE = process.env.STUDIO_PASS_SYNC_SOURCE;
+const SYNC_RATE = Number(process.env.STUDIO_PASS_RATE);
+const syncDir = SYNC_SOURCE ? path.resolve(process.env.STUDIO_PASS_OUT ?? "studio-pass-out", "sync-media") : "";
+
 test.beforeAll(async () => {
-  const camera = process.env.STUDIO_PASS_CAMERA;
+  let camera = process.env.STUDIO_PASS_CAMERA;
+  const mics: { host: string[]; guest: string[] } = { host: [], guest: [] };
+  let guestCameraFile = process.env.STUDIO_PASS_GUEST_CAMERA;
+  if (SYNC_SOURCE) {
+    if (!(SYNC_RATE > 0)) throw new Error("STUDIO_PASS_SYNC_SOURCE needs STUDIO_PASS_RATE (frames a second of the camera it makes)");
+    mkdirSync(syncDir, { recursive: true });
+    camera = makeSyncCamera(path.resolve(SYNC_SOURCE), SYNC_RATE, syncDir, true);
+    guestCameraFile = makeSyncCamera(path.resolve(SYNC_SOURCE), SYNC_RATE, syncDir, false);
+    mics.host = [`--use-file-for-fake-audio-capture=${makeSyncMic(syncDir, true)}`];
+    mics.guest = [`--use-file-for-fake-audio-capture=${makeSyncMic(syncDir, false)}`];
+  }
   if (process.env.E2E_CDP_URL) browser = await launchE2EBrowser();
-  else if (camera) browser = await chromium.launch(launchOptions([...FAKE_MEDIA_ARGS, `--use-file-for-fake-video-capture=${path.resolve(camera)}`]));
+  else if (camera) browser = await chromium.launch(launchOptions([...FAKE_MEDIA_ARGS, `--use-file-for-fake-video-capture=${path.resolve(camera)}`, ...mics.host]));
   else throw new Error("STUDIO_PASS_CAMERA is not set: give the camera file (.y4m or .mjpeg), or attach a Chrome that has --use-file-for-fake-video-capture with E2E_CDP_URL");
-  const guestCamera = process.env.STUDIO_PASS_GUEST_CAMERA;
+  const guestCamera = guestCameraFile;
   if (process.env.STUDIO_PASS_GUEST_CDP_URL) guestBrowser = await chromium.connectOverCDP(process.env.STUDIO_PASS_GUEST_CDP_URL);
-  else if (guestCamera) guestBrowser = await chromium.launch(launchOptions([...FAKE_MEDIA_ARGS, `--use-file-for-fake-video-capture=${path.resolve(guestCamera)}`]));
+  else if (guestCamera) guestBrowser = await chromium.launch(launchOptions([...FAKE_MEDIA_ARGS, `--use-file-for-fake-video-capture=${path.resolve(guestCamera)}`, ...mics.guest]));
 });
 
 test.afterAll(async () => {
@@ -101,11 +121,7 @@ test("a real studio take goes from the call through the editor to the exported e
   const guest = (await rooms.joinAsGuest(hostSeat.invite, "Bartek", "en", guestBrowser ? { browser: guestBrowser } : {})).page;
   const pages = [host, guest];
   for (const page of pages) await prepareRecorder(page);
-  // joinCall presses the button once and gives up silently when it is not yet enabled; on a slow machine that leaves the page outside the call
-  for (const page of pages) {
-    await expect.poll(async () => (await page.getByTestId("call-leave").isVisible()) || (await page.getByTestId("call-join").click({ timeout: 3000 }).then(() => false, () => false)), { timeout: 60_000, intervals: [1000] }).toBe(true);
-    await joinCall(page);
-  }
+  for (const page of pages) await joinCall(page);
   await expectCallTiles(pages, 2);
 
   await host.getByTestId("call-studio").click();
@@ -137,8 +153,16 @@ test("a real studio take goes from the call through the editor to the exported e
   const started = await startTake(host);
   const mainStart = Date.now();
   const timeline: { t: number; level: string[]; busy: number[]; segMs: number[]; drawMs: number[]; framesIn: number[]; framesOut: number[]; gapDropped: number[]; wallMs: number[] }[] = [];
+  let seatChanged = process.env.STUDIO_PASS_SEAT_CHANGE !== "1";
   while ((Date.now() - started) / 1000 < TAKE_S) {
     await host.waitForTimeout(SAMPLE_S * 1000);
+    if (!seatChanged && (Date.now() - started) / 1000 > TAKE_S / 2) {
+      await host.getByTestId("call-studio").click({ timeout: 15_000 });
+      await host.getByTestId("studio-seat-1").click({ timeout: 15_000 });
+      await expect(host.getByTestId("studio-seat-1")).toHaveAttribute("aria-checked", "true");
+      await host.keyboard.press("Escape");
+      seatChanged = true;
+    }
     timeline.push({
       t: Math.round((Date.now() - started) / 100) / 10,
       level: await Promise.all(pages.map(async (page) => (await page.getByTestId("studio-state").getAttribute("data-level")) ?? "")),
@@ -195,6 +219,35 @@ test("a real studio take goes from the call through the editor to the exported e
     };
   }
   result.files = files;
+  if (SYNC_SOURCE) {
+    // Ground truth of the placement, from the files themselves: a studio file and the camera file of one person hold the same camera frames, so the same flash
+    // is in both. Where the flash is in each file says how far apart in time the two files really begin; the manifest says how far apart they are placed.
+    // `errorMs` = placed minus real, positive: the studio picture is laid later than its camera (`byStartTimesMs`: where the start times of the two recordings would put it). Needs the host's flash (the guest's camera has none).
+    const person = participantByName(manifest, "Hanna");
+    const camera = person.tracks.find((track) => track.kind === "camera")!;
+    const cameraFlash = fileFlashes(trackFile(sessionId, person, camera));
+    const placement = person.tracks
+      .filter((track) => track.kind === "studio")
+      .map((track) => {
+        const flash = fileFlashes(trackFile(sessionId, person, track));
+        // the flash comes every LOOP_SEC, so the files differ by the measured amount plus a whole number of loops: the one nearest to where the manifest placed it
+        // the period of the flash as the camera file shows it (the camera's clock and the clip's loop do not agree to the millisecond, and a few loops add up)
+        const period = cameraFlash.length > 1 ? ((cameraFlash[cameraFlash.length - 1] ?? 0) - (cameraFlash[0] ?? 0)) / (cameraFlash.length - 1) : LOOP_SEC;
+        // where the project puts the studio file in the camera file: by the figure the client declared, else by the start times (a take under 300 s has no drift correction, rate 1)
+        const placedMs = track.studio?.cameraOffsetMs ?? track.startServerMsEstimated - camera.startServerMsEstimated;
+        const rawMs = ((cameraFlash[0] ?? NaN) - (flash[0] ?? NaN)) * 1000;
+        const realMs = rawMs + period * 1000 * Math.round((placedMs - rawMs) / (period * 1000));
+        return {
+          seat: track.studio?.seat ?? null,
+          declared: track.studio?.cameraOffsetMs !== undefined,
+          byStartTimesMs: round(track.startServerMsEstimated - camera.startServerMsEstimated),
+          placedMs: round(placedMs),
+          realMs: round(realMs),
+          errorMs: round(placedMs - realMs),
+        };
+      });
+    result.studioPlacement = placement;
+  }
   result.uncaughtErrors = rooms.uncaughtErrors;
   const finish = (): void => {
     console.log("STUDIO_PASS " + JSON.stringify(result));
@@ -308,6 +361,26 @@ test("a real studio take goes from the call through the editor to the exported e
     pictures.push({ atSec, studioLuma: round(luma(studioPng)), plainLuma: round(luma(plainPng)), studioFile: `frames/studio-${index + 1}.png`, plainFile: `frames/plain-${index + 1}.png` });
   }
   // a short clip of the studio export that a person can play (20 s from the middle, under 25 MiB)
+  if (SYNC_SOURCE) {
+    // the offset of the flash against the click, in each export: the sync event is the same instants of the same loop in both, so the pipeline is what differs
+    const plain = measureSync(plainFile);
+    const studio = measureSync(studioFile);
+    const diffs = studio.pairs.flatMap((pair) => {
+      const other = plain.pairs.reduce<(typeof plain.pairs)[number] | null>((best, candidate) => (best === null || Math.abs(candidate.clickSec - pair.clickSec) < Math.abs(best.clickSec - pair.clickSec) ? candidate : best), null);
+      return other !== null && Math.abs(other.clickSec - pair.clickSec) < 0.2 ? [{ atSec: round(pair.clickSec, 3), plainMs: round(other.offsetMs), studioMs: round(pair.offsetMs), studioMinusPlainMs: round(pair.offsetMs - other.offsetMs) }] : [];
+    });
+    const median = (values: number[]): number => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? NaN;
+    result.sync = {
+      cameraRate: SYNC_RATE,
+      plain: plain.pairs.map((pair) => ({ atSec: round(pair.clickSec, 3), offsetMs: round(pair.offsetMs) })),
+      studio: studio.pairs.map((pair) => ({ atSec: round(pair.clickSec, 3), offsetMs: round(pair.offsetMs) })),
+      events: diffs,
+      plainMedianMs: round(median(plain.pairs.map((pair) => pair.offsetMs))),
+      studioMedianMs: round(median(studio.pairs.map((pair) => pair.offsetMs))),
+      studioMinusPlainMedianMs: round(median(diffs.map((diff) => diff.studioMinusPlainMs))),
+      studioMinusPlainMaxAbsMs: round(Math.max(...diffs.map((diff) => Math.abs(diff.studioMinusPlainMs)))),
+    };
+  }
   const clip = path.join(outDir, "studio-export-clip.mp4");
   ffmpeg("-ss", String(Math.max(0, studioSec / 2 - 10)), "-t", "20", "-i", studioFile, "-vf", "scale=1280:-2", "-c:v", "libx264", "-crf", "26", "-preset", "veryfast", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", clip);
   result.exports = {

@@ -34,6 +34,11 @@ export interface RecorderInit {
   take?: number;
   /** Studio recordings only (`kind: "studio"`): the studio and seat of the picture. */
   studio?: StudioTrackInfo;
+  /**
+   * Studio recordings only: called right after the recorder was started, it gives how far into the camera file the first frame of this file lies, ms on the camera's
+   * clock (`StudioTrackInfo.cameraOffsetMs`), which goes into the track's declaration. Null: not known, the start time stands.
+   */
+  cameraOffset?: () => Promise<number | null>;
   /** The audio track went quiet (`mute`) or came back (`unmute`): a step of the evidence in the manifest. */
   onTrackEvent?: (event: "mute" | "unmute", atClientMs: number) => void;
   onEnded: (recorder: TrackRecorder, reason: EndReason) => void;
@@ -140,7 +145,14 @@ export class TrackRecorder {
     this.recording = await LocalRecording.create(meta);
     meta.startCallClientMs = clientNowMs();
     recorder.start(TIMESLICE_MS);
+    // Asked for right after `start()`, not after the start event: a recorder of a track that has had no frame yet does not report that it started before one
+    // comes (the start event of a video recorder follows its first frame), so the frames must be let through first.
+    const cameraOffset = meta.studio ? this.init.cameraOffset?.() : undefined;
     await started;
+    if (cameraOffset) {
+      const cameraOffsetMs = await cameraOffset;
+      if (cameraOffsetMs !== null) meta.studio = { ...meta.studio!, cameraOffsetMs };
+    }
     recorder.onerror = (event) => {
       this.init.onError(this, (event as ErrorEvent).error ?? new Error("recorder error"), "encoder");
       void this.stop("error");

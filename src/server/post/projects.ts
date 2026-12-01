@@ -4,7 +4,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
-import { cameraOfSegment } from "../../shared/studio-scene.js";
+import { cameraOfSegment, studioOffsetMs } from "../../shared/studio-scene.js";
 import { estimateDrift, recordedEndMs } from "../../shared/drift.js";
 import { ID_PATTERN, type Manifest, type ManifestTrack } from "../../shared/protocol.js";
 import { DEFAULT_FPS, EMPTY_TRANSCRIPT, PROJECT_SCHEMA_VERSION, type ProjectFile, type ProjectHighlight, type ProjectSource } from "../../shared/project.js";
@@ -220,6 +220,8 @@ export class ProjectStore {
       const cameraId = cameraOfSegment(draft.source, cameras);
       const camera = cameras.find((candidate) => candidate.id === cameraId);
       if (camera) {
+        // placed by its first frame against the camera's first frame when the client could tell, else by its start event (the camera, and the choice of it, by the latter)
+        draft.source.offsetMs = studioOffsetMs(camera, draft.studio.cameraOffsetMs, offsetMs);
         draft.source.rate = camera.rate;
         draft.source.driftPpm = camera.driftPpm;
         draft.source.driftApplied = camera.driftApplied;

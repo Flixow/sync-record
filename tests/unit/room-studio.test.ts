@@ -20,6 +20,9 @@ function fakeEngine(sink: StudioEngineEvents[]): (events: StudioEngineEvents) =>
       setSource: () => undefined,
       openRecording: () => new FakeTrack("video") as unknown as MediaStreamTrack,
       setRecordingEvery: () => undefined,
+      armRecording: () => Promise.resolve(),
+      noteCameraStart: () => undefined,
+      beginRecording: () => Promise.resolve(null),
       closeRecording: () => undefined,
       dispose: () => undefined,
     };
@@ -50,6 +53,34 @@ describe("a studio recorder that finishes starting as the take ends", () => {
     expect(studio[0]!.active).toBe(false);
     expect(h.room.recordings.some((recording) => recording.meta.kind === "studio")).toBe(false);
     expect(h.collector.requests.filter((request) => request.method === "POST" && request.path.endsWith("/tracks") && (request.body as { kind?: string }).kind === "studio")).toHaveLength(0);
+  });
+});
+
+describe("the start of a studio recording (ADR 0001, D18, Sync)", () => {
+  it("arms the recording output before the studio recorder starts, and only the studio recorder is placed against the camera recording by its first frame", async () => {
+    const engines: StudioEngineEvents[] = [];
+    const calls: string[] = [];
+    const engine = fakeEngine(engines);
+    h = createHarness({
+      createStudio: (events) => ({ ...engine(events), armRecording: () => (calls.push("arm"), Promise.resolve()),
+        beginRecording: (cameraCallMs) => (calls.push(`begin:${cameraCallMs}`), Promise.resolve({ timestampUs: 1_000_000, cameraFirstTimestampUs: 400_000, cameraCallTimestampUs: 390_000, intervalMs: 50 })),
+      }),
+      settings: { studio: "loft" },
+    });
+    await h.room.init();
+    h.hooks.beforeStudioRecorder = async () => void calls.push("start");
+    h.events.emit({ type: "take", take: recordingTake(1) });
+    await until(() => h!.room.phase === "recording" && studioRecorders(h!).length === 1, "studio recorder started");
+    await settle();
+
+    expect(calls.slice(0, 2)).toEqual(["arm", "start"]);
+    const studio = studioRecorders(h);
+    expect(studio.every((recorder) => (recorder as unknown as { init: { cameraOffset?: () => Promise<number | null> } }).init.cameraOffset !== undefined)).toBe(true);
+    expect(await (studio[0] as unknown as { init: { cameraOffset: () => Promise<number | null> } }).init.cameraOffset()).toBe(600); // its first frame is 600 ms into the camera file (frame timestamps 1_000_000 and 400_000 us)
+    expect(calls).toContain("begin:1"); // the call time of the camera recording the segment goes beside
+    const raw = h.recorders.filter((recorder) => recorder.kind !== "studio");
+    expect(raw.length).toBeGreaterThan(0);
+    expect(raw.every((recorder) => (recorder as unknown as { init: { cameraOffset?: unknown } }).init.cameraOffset === undefined)).toBe(true);
   });
 });
 
