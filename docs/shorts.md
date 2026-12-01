@@ -186,9 +186,103 @@ The hand-off is the approved clip project (with its stored `hook` and `style`, a
 a title and a hook. Anything that polishes a short (animated captions, transitions, overlays) can take that list and the transcript and
 render on its own; the words of a short on its own timeline are `wordsOnSegments` (`src/shared/segments.ts`).
 
-**Not built:** a Remotion stage. The repository has no Remotion project, so there is nothing to hand the clip to yet; the render
-job with burned-in captions is the last stage that exists. Building Remotion needs its own decision (a dependency, a render worker, a
-licence check) and is left as the next step rather than stubbed.
+The full edit below is the stage that takes this hand-off and polishes a short with Remotion; the `render` job with burned-in captions stays
+the default render and needs nothing of it.
+
+## The full edit (studio render)
+
+The full edit of an approved short is made with Remotion: word-by-word captions, a hook card, transitions at the joins, a slow push-in, a
+progress bar and an end card with a 3D card. Daniel's decision (case S-0866, "Dodaj Remotion i kartę 3D"): this is how the full edit is made;
+the ffmpeg render above stays and keeps working without any of it.
+
+**It is off.** Without `STUDIO_RENDER_COMMAND` the server offers nothing: no button, no job kind (`POST .../jobs` answers `409 studio_render_off`),
+`settings.studioRender` is `false` in the project state, and no page text mentions it. **Production use waits for two decisions that are not
+made here:** the Remotion licence (free for organisations of up to three people and for evaluation; a company licence otherwise, see
+`docs/syncrecord-short-licences.md` in the SyncHQStudio repository) and a deployment of the worker (a separate container next to the
+collector, a root step). No licence key is created, set or bought by any code here. This package does not depend on Remotion: it writes a
+file and runs a command.
+
+### What a person gets
+
+In the approved list of the Shorts step, a short of a project with a picture gets **Full edit (3D card)** beside the render, one line that says what it
+is and that it takes several minutes, and a switch for the 3D end card (on by default). The job shows its progress and stage (checking the renderer,
+making the picture and sound, rendering), can be canceled, and ends as a file in the exports list (`Short, full edit (3D card)`, with a download link in the
+short's row) or as a failure with a sentence for its reason class and a **Try again** button. An audio-only project gets no offer: the composition needs a
+picture.
+
+### The job
+
+Kind `short-studio-render`, params `{clip: <approved short's id>, card3d?: boolean}`; anything else is a `400`. It is a heavy kind: it runs
+in the existing queue one at a time with the other heavy jobs (`POST_CONCURRENCY`), is held while a take runs (`POST_HOLD_DURING_TAKE`), shows
+progress and has the same restart rules (a collector that dies mid-job requeues it, three attempts). A failure carries `reason`, a stable word
+(`JobRecord.reason`), next to the message; a retry is a new job.
+
+| Step | What happens |
+| --- | --- |
+| 1 check | `<command> check` (30 s limit). A command that is not found, or a `check` that fails, is `worker_absent` and nothing else is spent. |
+| 2 segments | The short's excerpts (a single moment is one), the episode edit's cuts taken out so that a segment never crosses a removed range (a cut inside an excerpt makes two segments, in order), on the 30 fps grid of the composition whatever the project's frame rate. At most six segments (`too_many_segments`). |
+| 3 media | One loudness measurement over the whole short's audio program, then one file per segment: `<job>/media/segment-N.mp4` (the hand-off names it `segment-N.mp4`, relative to the media directory), 1080x1920, 30 fps, H.264 CRF 14 and AAC 256 kb/s, made by SyncRecord's own code (the layout engine for the 9:16 picture, the audio program with its fades and the loudness gain of the whole short, so the excerpts keep their level relative to each other), no captions, no effects, the AAC priming taken out as in the export. The recordings and the project's files are only read. |
+| 4 hand-off | `<job>/handoff.json` (below). |
+| 5 worker | `<command> run <job directory>`. Output limit `STUDIO_RENDER_TIMEOUT_MIN` (default 30): past it the process group is stopped, `timeout`. |
+| 6 result | `<job>/out/short.mp4` must exist and be a 1080x1920 video; it moves to `exports/<job id>/export-studio-short-<clip id>.mp4` and an export record (`preset: "studio-short"`, `clip`) is written. The job directory (the media are big) is removed whatever the outcome. |
+
+Progress: 0 to 30 % the check, the loudness and the media; 30 to 97 % the worker's own `progress`; the rest the result.
+
+### The worker protocol
+
+The collector never imports the renderer. `STUDIO_RENDER_COMMAND` is an argv (split on spaces, no shell: for anything with spaces or quotes
+use a wrapper script); the collector appends `check`, or `run <job directory>`.
+
+| | |
+| --- | --- |
+| `check` | exit 0: this worker can render. Anything else (or a command that cannot start): the worker is absent for this job. |
+| `run <dir>` | reads `<dir>/handoff.json` and `<dir>/media/*`, writes `<dir>/out/short.mp4`. stdout is for the protocol: one JSON object per line, `{"progress": 0..1, "stage": "..."}` (other lines are ignored). stderr is for people; its last lines go into the job's message. |
+| exit codes | `0` written; `2` the hand-off or media is invalid (`invalid_handoff`); `1` the render failed (`render_failed`); `75` another render runs on that worker (`worker_busy`); `126`/`127` or not startable (`worker_absent`). Killed by a signal: `worker_died` (SIGKILL: usually the memory cap). Exit 0 with no or a wrong file: `no_output`. |
+| the command | must run the worker itself: a launcher in between (the `tsx` command, a shell without `exec`) turns a killed worker into an ordinary exit code, so the job reads `render_failed` instead of `worker_died`. `node --require <tsx/cjs> worker.ts` is the reference form. |
+| cancel, kill | The collector sends SIGTERM to the worker's process group, SIGKILL after 3 s, and sweeps the group once the worker has exited. The headless browser runs in a group of its own, so the reference worker takes its own browsers away on SIGTERM and, when it was killed (SIGKILL), through a small watchdog process that it starts for each render; a worker of another make has to do the same, or a killed render leaves a browser holding gigabytes. |
+
+Reason classes of a failed job: `worker_absent`, `worker_busy`, `worker_died`, `timeout`, `invalid_handoff`, `render_failed`, `no_output`,
+`media_failed`, `too_many_segments`, `everything_removed`, `clip_not_found`, `no_picture`, `no_audio`, `not_configured`. The page has a sentence for each, in both
+languages, and shows the raw message under **Details**.
+
+The job directory is `<project>/studio/<job id>`; the same directory can be on a volume shared with a container (a later deployment runs the worker
+image with that directory mounted, with a memory cap of 4 GiB), because the protocol is files and exit codes. The reference worker is in the
+SyncHQStudio repository, `src/scripts/syncrecord-short/worker.ts` (its README, "Worker").
+
+### The hand-off, version 1
+
+```json
+{"version":1,"fps":30,"title":"Two people, three excerpts","hook":"The second excerpt comes with a cut",
+ "segments":[{"media":"segment-1.mp4","s":6000,"e":9000,"mediaOffsetMs":-6000,"focusX":0.5}],
+ "words":[{"t":"Montaż","s":6400,"e":6800,"pid":"p1-anna","src":"p1-anna-audio"}],
+ "captionStyle":"pop","transition":{"kind":"whip","durationMs":250},
+ "effects":{"hookCard":true,"pushIn":true,"progressBar":true,"endCard":true},"card3d":true,
+ "brand":{"name":"SyncRecord","callToAction":"","accent":"#F4B860","background":"#0D0D10"}}
+```
+
+The contract is the composition's (`src/compositions/SyncRecordShort/README.md` in the SyncHQStudio repository); this side writes it in
+`src/server/post/studio-handoff.ts`. Times are ms on the project timeline; each media file starts at its segment's in point, so `mediaOffsetMs` is minus it.
+`words` holds only the words whose middle lies inside a segment (the rule of `wordsOnSegments`); with the captions off on the short it is empty and none are drawn.
+
+| Field | Where it comes from |
+| --- | --- |
+| `title`, `hook` | the approved short's name; the stored hook text (`hookTextOf`: the short's name when none was stored, empty = no hook card, at most 70 characters) |
+| `captionStyle`, `words` | the stored caption preset of the short (`style.captions`), mapped: `karaoke-pop` to `karaoke`; `clean`, `bold-box`, `minimal`, `pop`, unset and anything unknown to `pop`. The composition has these two styles and its own line breaks and fonts. `off`: `words` is empty and no caption is drawn |
+| `transition` | the stored join (`style.transitions`, default `cut`): `cut` to `cut`, `crossfade` to `crossfade` (300 ms), `slide` to `whip` (250 ms), the ffmpeg render's nominal lengths |
+| `effects` | the stored switches (`style.hookCard`, `pushIn`, `progressBar`); the hook card is off too when the hook text is empty. The end card carries the 3D card, so it is on whenever the 3D card is (the default); with the 3D card off, the stored `endCard` decides |
+| `card3d` | `true` unless the request says `false` |
+| `brand` | server settings with defaults: `STUDIO_BRAND_NAME` (`SyncRecord`), `STUDIO_BRAND_CALL_TO_ACTION` (empty), `STUDIO_BRAND_ACCENT` (`#F4B860`), `STUDIO_BRAND_BACKGROUND` (`#0D0D10`) |
+
+The stored choices are `ClipProject.style` (`src/shared/effects.ts`, `ShortStyle`), written by the Shorts step (see "Stored with a short"); a style that does not parse is ignored.
+The full edit uses the short's own choices (the same Effects fold as the simple render), with the defaults of the Shorts step where none are stored: a short left at
+those defaults gets the hook card, the pop captions, cuts at the joins and the 3D end card; push-in, progress bar and a transition come when they are ticked.
+
+### Resource budget
+
+Measured by the studio repository on four contended cores with software GL: a 30 s short took about 150 to 190 s and 2.6 to 4.4 GiB at the peak, depending
+on the number of browser tabs (`SYNCRECORD_RENDER_CONCURRENCY`, default 1, at most 2 for a 4 GiB cap). SyncRecord's own part (the media) is an ffmpeg
+run per segment at about the cost of an export of the same length. The measurements of this integration are in the report of case S-0866 and in the
+README, "The full edit with the real renderer".
 
 ## Cost and consent
 

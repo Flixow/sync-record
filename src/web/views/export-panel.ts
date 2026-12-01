@@ -46,6 +46,7 @@ const inRange = (value: number, range: { min: number; max: number }): boolean =>
 function exportLabel(record: ExportRecord): string {
   const preset = presetById(record.preset);
   if (preset) return preset.label;
+  if (record.preset === "studio-short") return t("pj.ex.studio");
   if (record.preset === "thumbnail-video") return t("pj.ex.thumbnail.video");
   if (record.preset === "thumbnail-short") return t("pj.ex.thumbnail.short");
   return record.preset;
@@ -320,7 +321,7 @@ export function exportPanel(api: ProjectApi, hooks: ExportPanelHooks): ExportPan
     );
 
     // a render or thumbnail that has just finished: its file is in the list now
-    const finished = jobs.filter((job) => (job.kind === "render" || job.kind === "thumbnail") && job.status === "done").sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
+    const finished = jobs.filter((job) => (job.kind === "render" || job.kind === "thumbnail" || job.kind === "short-studio-render") && job.status === "done").sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
     if (finished && finished.id !== lastDone) {
       lastDone = finished.id;
       void loadList();

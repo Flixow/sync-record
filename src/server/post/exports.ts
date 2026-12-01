@@ -14,6 +14,8 @@ export interface ExportRecord {
   loudnessLufs: number | null;
   /** The edit-list revision the export was rendered from. */
   edlRev: number;
+  /** The id of the approved short this export was made from (the full edit of a short); absent for the exports of a whole episode. */
+  clip?: string;
 }
 
 const INDEX = "exports.json";

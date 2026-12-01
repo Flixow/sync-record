@@ -11,6 +11,7 @@ import { thumbnailPreviewsHandler } from "./thumbnail-previews.js";
 import { renderHandler } from "./render.js";
 import { cutPreviewHandler } from "./render-audio.js";
 import { shortPreviewHandler } from "./short-preview.js";
+import { studioRenderHandler } from "./studio-render.js";
 import { ShortsProposals } from "./shorts-proposals.js";
 import { ShortsRuns } from "./shorts-suggest.js";
 import { transcribeHandler } from "./transcribe.js";
@@ -42,6 +43,7 @@ export class PostProduction {
       render: renderHandler({ config, store: this.store }),
       "cut-preview": cutPreviewHandler({ config, store: this.store }),
       "short-preview": shortPreviewHandler({ config, store: this.store }),
+      "short-studio-render": studioRenderHandler({ config, store: this.store }),
       transcribe: this.withProposals(transcribeHandler({ config, store: this.store, engine: this.asr, cpus: count })),
     };
     this.jobs = new JobRunner(config.post, handlers, count);
