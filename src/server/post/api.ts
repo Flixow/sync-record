@@ -233,9 +233,9 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
     }
   }
   if (await handlePublishRoutes(post, sid, rest, method, req, res, http)) return true;
-  if (rest[0] === "scenes" && rest[1] === "suggest" && rest.length === 2 && method === "POST") {
-    const body = await http.readJson(req);
-    http.json(res, 200, await suggestScenePlan(post, sid, body.llm === true));
+  if (rest[0] === "scenes" && rest[1] === "suggest" && rest.length === 2 && (method === "POST" || method === "GET")) {
+    // a read shows the kept answer and the estimate; only a POST with `llm: true` can reach the model
+    http.json(res, 200, await suggestScenePlan(post, sid, method === "POST" && (await http.readJson(req)).llm === true, method === "GET"));
     return true;
   }
   if (rest[0] === "scenes" && rest.length === 1) {

@@ -365,6 +365,18 @@ describe.runIf(hasFfmpeg())("Suggest clips with the shorts agent", () => {
     }
   }, 120_000);
 
+  it("starts a new run for a click that comes right after the previous run ended, and hands back that run as running", async () => {
+    // the window is the time the ended run needs to write its file: it is no longer "running" but is still the active entry
+    for (let i = 0; i < 25; i++) {
+      const first = await start(server, { llm: false });
+      expect(first.status, `click ${i}`).toBe("running");
+      let seen = await latest(server);
+      while (seen?.status === "running") seen = await latest(server);
+      expect(seen?.id).toBe(first.id);
+    }
+    await server.app.post.idle();
+  });
+
   it("reports a run that the server lost to a restart as failed (interrupted), never as running forever", async () => {
     const file = path.join(server.dir, "post", SID, "shorts-suggest.json");
     await writeFile(file, JSON.stringify({ id: "gone", status: "running", stage: "model", params: { limit: 5, llm: true, count: 4 }, startedAtMs: 1, endedAtMs: null, error: null, detail: null, result: null }));

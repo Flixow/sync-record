@@ -13,12 +13,13 @@ import path from "node:path";
 import { DEFAULT_CLIP_LIMIT, suggestClips, type ClipSuggestion } from "../../shared/clips.js";
 import { isRemoved } from "../../shared/edl.js";
 import { buildShortsPrompt } from "../../shared/shorts.js";
-import { estimateRun, KNOWN_PRICES, outdatedProposals, pickAutomatic, sameKey, type ModelOffer, type ModelPrice, type ProposalList, type ProposalsKey, type ProposalsView, type ShortsProposalsFile, type StoredList } from "../../shared/shorts-proposals.js";
+import { estimateRun, outdatedProposals, pickAutomatic, sameKey, type ModelOffer, type ProposalList, type ProposalsKey, type ProposalsView, type ShortsProposalsFile, type StoredList } from "../../shared/shorts-proposals.js";
 import { SHORTS_DEFAULT_COUNT } from "../../shared/shorts.js";
 import { languageOf, speakerLevels } from "./api-publish.js";
 import { readEdl } from "./edl-store.js";
 import type { PostProduction } from "./index.js";
-import { ANTHROPIC_THINKING_HEADROOM_TOKENS, llmTransport } from "./llm.js";
+import { ANTHROPIC_THINKING_HEADROOM_TOKENS } from "./llm.js";
+import { modelOffer, modelPrice } from "./model-offer.js";
 import { writeJson } from "./projects.js";
 import { MAX_ANSWER_TOKENS } from "./shorts-agent.js";
 import { TRANSCRIPT_FILE } from "./transcribe.js";
@@ -32,9 +33,6 @@ interface Inputs {
   transcript: TranscriptFile;
   removed: { s: number; e: number }[];
 }
-
-/** A model name of a hosted vendor: a gateway on a local address in front of one is still a paid cloud service. */
-const HOSTED_MODEL = /^(anthropic|openai|google|claude|gpt|gemini|o\d)\b|\/(claude|gpt|gemini)/i;
 
 export class ShortsProposals {
   /** One change at a time per project: the transcript hook, a page opening, a discard and a finished model run must not interleave. */
@@ -154,7 +152,7 @@ export class ShortsProposals {
     return this.locked(sid, async () => {
       const inputs = await this.inputs(sid);
       const empty = { proposals: [], runId: null, createdAtMs: 0 };
-      if (inputs === null) return { status: "no_transcript", rules: empty, modelList: null, model: this.offer(null, null) } satisfies ProposalsView;
+      if (inputs === null) return { status: "no_transcript", rules: empty, modelList: null, model: modelOffer(this.post().config.post.llm, null, null) } satisfies ProposalsView;
       let file = await this.read(sid);
       if (!file?.rules || !sameKey(file.rules.key, inputs.key)) file = await this.computeRules(sid, inputs, file, null);
       const rules = file.rules as StoredList;
@@ -181,28 +179,15 @@ export class ShortsProposals {
 
   // ---- the price of one model run ------------------------------------------------------------------------------------------
 
-  private priceOf(): ModelPrice | null {
-    const llm = this.post().config.post.llm;
-    if (llm === null) return null;
-    if (llm.priceInUsdPerMTok !== undefined && llm.priceOutUsdPerMTok !== undefined) return { inUsdPerMTok: llm.priceInUsdPerMTok, outUsdPerMTok: llm.priceOutUsdPerMTok };
-    return KNOWN_PRICES[llm.model] ?? null;
-  }
-
-  private offer(estimate: ModelOffer["estimate"], replaces: ModelOffer["replaces"]): ModelOffer {
-    const llm = this.post().config.post.llm;
-    return { available: llm !== null, // a loopback address in front of the Anthropic API (a proxy) is still the paid service
-      local: llm !== null && llm.provider !== "anthropic" && !HOSTED_MODEL.test(llm.model) && llm.url !== null && llmTransport(llm.url)?.local === true, model: llm?.model ?? null, estimate: llm === null ? null : estimate, replaces };
-  }
-
   /** The estimate for the run as it would be sent now: the same prompt the run builds, from the words the episode edit keeps. */
   private async estimate(sid: string, inputs: Inputs, replaces: ModelOffer["replaces"]): Promise<ModelOffer> {
     const llm = this.post().config.post.llm;
-    if (llm === null) return this.offer(null, replaces);
+    if (llm === null) return modelOffer(this.post().config.post.llm, null, replaces);
     const project = await this.post().store.require(sid);
     const prompt = buildShortsPrompt({ words: this.keptWords(inputs), highlights: project.highlights.map((h) => ({ tMs: h.atMs })), durationMs: project.durationMs, count: SHORTS_DEFAULT_COUNT, removed: inputs.removed });
-    if (prompt === null) return this.offer(null, replaces);
+    if (prompt === null) return modelOffer(this.post().config.post.llm, null, replaces);
     const maxOutputTokens = MAX_ANSWER_TOKENS + (llm.provider === "anthropic" ? ANTHROPIC_THINKING_HEADROOM_TOKENS : 0);
-    return this.offer(estimateRun({ promptChars: prompt.system.length + prompt.user.length, maxOutputTokens, price: this.priceOf() }), replaces);
+    return modelOffer(this.post().config.post.llm, estimateRun({ promptChars: prompt.system.length + prompt.user.length, maxOutputTokens, price: modelPrice(llm) }), replaces);
   }
 }
 

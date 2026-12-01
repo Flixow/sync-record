@@ -222,6 +222,11 @@ trust the configured price. A model that is not known and has no price set shows
 (not `anthropic`, a loopback or Docker host address) says it has no per-call price. Where no model is configured the control is disabled
 with the reason. Where the model is remote, the page says the transcript text (no audio, no video) is sent to it.
 
+The same estimate stands under the four other buttons that can reach the model (chapter titles, the title and description draft, headline ideas, the scene plan): the server builds the
+prompt of that place as it would send it now, divides its characters by 3 for the input tokens, takes the answer budget of that prompt (plus the thinking headroom for `anthropic`) for the ceiling and the
+typical figure, and uses the same price (`modelPrice` in `src/server/post/model-offer.ts`, which the shorts control uses too). What those four answered is kept with the project (`model-results.json`): see
+"What the model made is kept" in the README.
+
 The model id `claude-opus-5-5` is from the release notes and has not been confirmed by a real request.
 
 ## Rule signals

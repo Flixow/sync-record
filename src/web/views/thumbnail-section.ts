@@ -10,10 +10,10 @@ import { h, setChildren } from "../lib/dom.js";
 import type { ExportRecord, ProjectApi, ProjectState, ThumbnailHooksReport } from "../lib/project-api.js";
 import { formatBytes } from "../lib/storage-math.js";
 import { formatClock } from "../lib/time.js";
-import { t } from "../i18n/index.js";
+import { t, type MessageKey } from "../i18n/index.js";
 import { failureBanner, progressBar } from "./job-status.js";
 import { banner } from "./layout.js";
-import { modelControl } from "./model-control.js";
+import { formatWhen, modelControl } from "./model-control.js";
 
 const KINDS: ThumbnailKind[] = ["video", "short"];
 const ACTIVE = new Set(["queued", "running"]);
@@ -31,6 +31,8 @@ export interface ThumbnailSection {
   el: HTMLElement;
   /** The page's latest state, whether the transcript is done and whether the recording has a picture. */
   update(state: ProjectState, ready: boolean, picture: boolean): void;
+  /** Reads the ideas of the picked frame again (kept ones or the rules'): "Refresh". Never asks the model. */
+  reload(): void;
   dispose(): void;
 }
 
@@ -81,7 +83,16 @@ export function thumbnailSection(api: ProjectApi, hooks: ThumbnailSectionHooks):
   const counter = h("span", { class: "hint", "data-testid": "pj-pub-thumb-words" });
   const ideasHost = h("div", { class: "stack", "data-testid": "pj-pub-hooks" });
   // the only place the headline ideas can reach the language model: one request per click, for the picked frame
-  const ideasModel = modelControl("hooks", "pj-pub-hooks-llm", () => askModelForIdeas());
+  const ideasModel = modelControl("hooks", "pj-pub-hooks-llm", () => askModelForIdeas(), {
+    onUse: (use) => {
+      const atMs = picked;
+      if (atMs !== null) void hooks.run(async () => { await api.useResult("hooks", use, atMs); requestIdeas(atMs, false, 0); });
+    },
+    onDiscard: () => {
+      const atMs = picked;
+      if (atMs !== null) void hooks.run(async () => { await api.discardResult("hooks", atMs); requestIdeas(atMs, false, 0); });
+    },
+  });
   const colorButtons = THUMBNAIL_COLORS.map((value) =>
     h(
       "button",
@@ -322,7 +333,8 @@ export function thumbnailSection(api: ProjectApi, hooks: ThumbnailSectionHooks):
 
   function renderIdeas(): void {
     const report = ideas;
-    const note = report === null ? null : report.llmUsed ? "model" : report.llmFailure !== null ? "modelFailed" : "rules";
+    // a failed click with ideas kept for this frame says that they stay; the kept ideas shown after a read are "model" too
+    const note = report === null ? null : report.llmUsed || (report.keptShown && !report.llmAsked) ? "model" : report.llmAsked ? (report.model.kept !== null ? "keptStays" : "modelFailed") : report.llmFailure !== null ? "modelFailed" : "rules";
     setChildren(
       ideasHost,
       ideasStatus === "loading" ? h("p", { class: "hint", "data-testid": "pj-pub-hooks-loading" }, t("thumb.hooks.loading")) : null,
@@ -350,7 +362,7 @@ export function thumbnailSection(api: ProjectApi, hooks: ThumbnailSectionHooks):
             ),
           )
         : null,
-      ideasStatus === "ready" && note !== null ? h("p", { class: "hint", "data-testid": "pj-pub-hooks-note", "data-source": note }, t(`thumb.hooks.${note}`)) : null,
+      ideasStatus === "ready" && note !== null ? h("p", { class: "hint", "data-testid": "pj-pub-hooks-note", "data-source": note }, note === "keptStays" && report?.model.kept ? t("model.failedKept", { when: formatWhen(report.model.kept.createdAtMs) }) : t(`thumb.hooks.${note}` as MessageKey)) : null,
     );
   }
 
@@ -378,11 +390,12 @@ export function thumbnailSection(api: ProjectApi, hooks: ThumbnailSectionHooks):
     ideasModel.allow(ready && picture && picked !== null, true);
     renderIdeas();
     ideasTimer = window.setTimeout(() => {
-      void api
-        .thumbnailHooks(atMs, model, hooks.title())
+      // the rules' or kept ideas are a read (GET): only the click on the model control sends `llm: true`
+      void (model ? api.thumbnailHooks(atMs, true, hooks.title()) : api.readHooks(atMs, hooks.title()))
         .then((report) => {
           if (disposed || seq !== ideasSeq) return;
           ideas = report;
+          ideasModel.show(report.model);
           ideasStatus = "ready";
           if (!textEdited) setText(report.hooks[0] ?? "");
         })
@@ -390,6 +403,7 @@ export function thumbnailSection(api: ProjectApi, hooks: ThumbnailSectionHooks):
           if (disposed || seq !== ideasSeq) return;
           ideas = null;
           ideasStatus = "failed";
+          ideasModel.show(null);
         })
         .finally(() => {
           if (disposed || seq !== ideasSeq) return;
@@ -495,6 +509,9 @@ export function thumbnailSection(api: ProjectApi, hooks: ThumbnailSectionHooks):
   return {
     el,
     update,
+    reload() {
+      if (ready && picture && picked !== null) requestIdeas(picked, false, 0);
+    },
     dispose() {
       disposed = true;
       window.clearTimeout(ideasTimer);

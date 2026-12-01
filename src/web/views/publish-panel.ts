@@ -4,7 +4,8 @@ import { h, setChildren } from "../lib/dom.js";
 import type { ChaptersReport, ProjectApi, ProjectState, PublishDraftReport } from "../lib/project-api.js";
 import { t } from "../i18n/index.js";
 import { banner } from "./layout.js";
-import { modelControl } from "./model-control.js";
+import type { ModelPlace, ModelPlaceView, ResultUse } from "../../shared/model-results.js";
+import { formatWhen, modelControl } from "./model-control.js";
 import { thumbnailSection } from "./thumbnail-section.js";
 
 export interface PublishPanelHooks {
@@ -17,6 +18,11 @@ export interface PublishPanel {
   /** The page's latest state: the transcript status, the thumbnail jobs and whether there is a picture. */
   update(state: ProjectState): void;
   dispose(): void;
+}
+
+/** What a failed request says: that the result kept before stays, or (nothing kept) that the rules' result is what there is. */
+function failedText(view: ModelPlaceView, fallback: "pj.pub.chapters.llm.failed" | "pj.pub.llm.failed"): string {
+  return view.kept === null ? t(fallback) : t("model.failedKept", { when: formatWhen(view.kept.createdAtMs) });
 }
 
 function issueText(issue: ChapterIssue): string {
@@ -84,7 +90,6 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
   let chaptersKey = "";
   let draft: PublishDraftReport | null = null;
   let drafting = false;
-  let draftWithModel = false;
   let titling = false;
   let disposed = false;
 
@@ -92,15 +97,24 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
 
   // chapters
   const chaptersHost = h("div", { class: "stack", "data-testid": "pj-pub-chapters" });
-  const refreshButton = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-pub-chapters-refresh", disabled: true, onclick: () => void hooks.run(loadChapters) }, t("pj.pub.chapters.refresh"));
+  const refreshButton = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-pub-chapters-refresh", disabled: true, onclick: () => void hooks.run(loadAll) }, t("pj.pub.chapters.refresh"));
 
   async function loadChapters(): Promise<void> {
     chapters = await api.chapters();
     if (!disposed) renderChapters();
   }
 
+  const loadAll = async (): Promise<void> => {
+    await Promise.all([loadChapters(), loadDraft()]);
+    thumbnail.reload();
+  };
+
+  /** The person's choice between the model's kept result and the rules' result of a place, or throwing the kept one away: no request to the model. */
+  const choose = (place: ModelPlace, use: ResultUse, reload: () => Promise<void>): void => void hooks.run(async () => { await api.useResult(place, use); await reload(); });
+  const throwAway = (place: ModelPlace, reload: () => Promise<void>): void => void hooks.run(async () => { await api.discardResult(place); await reload(); });
+
   // the chapter titles by the language model: one request per click
-  const chaptersModel = modelControl("chapters", "pj-pub-chapters-llm", () => titleChapters());
+  const chaptersModel = modelControl("chapters", "pj-pub-chapters-llm", () => titleChapters(), { onUse: (use) => choose("chapters", use, loadChapters), onDiscard: () => throwAway("chapters", loadChapters) });
 
   function titleChapters(): void {
     titling = true;
@@ -124,7 +138,8 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
       setChildren(chaptersHost);
       return;
     }
-    const note = report.llmAsked ? banner(report.llmUsed ? "info" : "warn", t(report.llmUsed ? "pj.pub.chapters.llm.used" : "pj.pub.chapters.llm.failed"), "pj-pub-chapters-llm-note") : null;
+    chaptersModel.show(report.model);
+    const note = report.llmAsked ? banner(report.llmUsed ? "info" : "warn", report.llmUsed ? t("pj.pub.chapters.llm.used") : failedText(report.model, "pj.pub.chapters.llm.failed"), "pj-pub-chapters-llm-note") : null;
     note?.setAttribute("data-state", report.llmUsed ? "used" : "failed");
     const text = readonlyArea(report.text, Math.min(12, Math.max(3, report.chapters.length)), "pj-pub-chapters-text", t("pj.pub.chapters"));
     setChildren(
@@ -140,8 +155,25 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
 
   // title and description
   const draftButton = h("button", { type: "button", class: "btn btn-primary", "data-testid": "pj-pub-draft", disabled: true, onclick: () => makeDraft(false) }, t("pj.pub.draft.make"));
-  const draftModel = modelControl("draft", "pj-pub-llm", () => makeDraft(true));
+  const draftModel = modelControl("draft", "pj-pub-llm", () => makeDraft(true), {
+    onUse: (use) => choose("draft", use, loadDraft),
+    onDiscard: () =>
+      throwAway("draft", async () => {
+        // the rules' draft takes its place on the page: one request, not to the model
+        draft = await api.publishDraft(false);
+        if (!disposed) renderDraft();
+      }),
+  });
   const draftHost = h("div", { class: "stack", "data-testid": "pj-pub-draft-result" });
+
+  /** What the server keeps of the draft: shown after a reload; with nothing kept, the draft on the page (if any) stays and only the estimate is updated. */
+  async function loadDraft(): Promise<void> {
+    const read = await api.readDraft();
+    if (disposed) return;
+    if (read.draft !== null || draft === null) draft = read;
+    else draft = { ...draft, model: read.model };
+    renderDraft();
+  }
 
   function makeDraft(model: boolean): void {
     drafting = true;
@@ -150,7 +182,8 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
     renderDraft();
     void hooks.run(async () => {
       try {
-        draftWithModel = model;
+        // asking for the rules' draft while the model's kept one is selected is choosing the rules' result: say so to the server, so the page and the file agree
+        if (!model && draft?.model.kept?.use === "model") await api.useResult("draft", "rules");
         draft = await api.publishDraft(model);
       } finally {
         drafting = false;
@@ -169,14 +202,15 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
       return;
     }
     const result = draft;
-    if (!result) {
+    if (result) draftModel.show(result.model);
+    if (!result || result.draft === null) {
       setChildren(draftHost);
       return;
     }
     const llm = result.llmUsed ? "used" : "failed";
     const description = readonlyArea(result.draft.description, 10, "pj-pub-description", t("pj.pub.description"));
     const tags = readonlyInput(result.draft.tags.join(", "), "pj-pub-tags", t("pj.pub.tags"));
-    const note = draftWithModel ? banner(llm === "used" ? "info" : "warn", t(llm === "used" ? "pj.pub.llm.used" : "pj.pub.llm.failed"), "pj-pub-llm-note") : null;
+    const note = result.llmAsked ? banner(llm === "used" ? "info" : "warn", llm === "used" ? t("pj.pub.llm.used") : failedText(result.model, "pj.pub.llm.failed"), "pj-pub-llm-note") : null;
     note?.setAttribute("data-state", llm);
     setChildren(
       draftHost,
@@ -195,7 +229,7 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
   }
 
   // thumbnail
-  const thumbnail = thumbnailSection(api, { run: hooks.run, title: () => draft?.draft.titles[0] });
+  const thumbnail = thumbnailSection(api, { run: hooks.run, title: () => draft?.draft?.titles[0] });
 
   function update(next: ProjectState): void {
     ready = next.project.transcript.status === "done";
@@ -211,7 +245,7 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
       const at = String(next.project.transcript.atMs);
       if (at !== chaptersKey) {
         chaptersKey = at;
-        void hooks.run(loadChapters);
+        void hooks.run(loadAll);
       }
     }
     thumbnail.update(next, ready, picture);
