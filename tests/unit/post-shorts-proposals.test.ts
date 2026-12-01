@@ -224,12 +224,13 @@ describe.runIf(hasFfmpeg())("proposals of a project, and the model only on an ex
 
   it("recomputes when the transcript changed, and never shows the old list as current", async () => {
     const before = await proposals(server);
-    const oldKey = (await stored(server)).key;
+    const oldFile = await stored(server);
+    const oldKey = oldFile.key;
     await writeTranscript(server, "Changed.");
     const after = await proposals(server);
     expect((await stored(server)).key.transcript).not.toBe(oldKey.transcript);
-    // the discard of the old list is gone with it
-    expect((await stored(server)).discarded).toEqual([]);
+    // what the host discarded stays discarded: the ids are the words' own
+    expect((await stored(server)).discarded).toEqual(oldFile.discarded);
     expect(after.createdAtMs).toBeGreaterThanOrEqual(before.createdAtMs);
     await writeTranscript(server);
     expect(mock.calls).toHaveLength(0);

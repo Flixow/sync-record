@@ -35,6 +35,8 @@ export interface CaptionStyle {
   maxCharsPerLine: Record<CaptionAspect, number>;
   /** none: plain text. word: the word being spoken is coloured while it is spoken. karaoke: words fill with the highlight colour as they are spoken and stay filled. */
   highlightMode: "none" | "word" | "karaoke";
+  /** The word being spoken is scaled up for a moment as it is coloured (ASS `\t` on the scale): the "pop" preset. */
+  pop?: boolean;
 }
 
 export interface CaptionWord {
@@ -122,6 +124,24 @@ export const CAPTION_STYLES: CaptionStyle[] = [
     maxLines: 2,
     maxCharsPerLine: { "16:9": 28, "9:16": 15, "1:1": 17 },
     highlightMode: "karaoke",
+  },
+  {
+    id: "pop",
+    label: "Pop",
+    fontName: FONT,
+    fontSize: 66,
+    bold: true,
+    primary: "#FFFFFF",
+    highlight: "#FFE14D",
+    outline: "#101010",
+    outlineWidth: 6,
+    shadow: 3,
+    uppercase: true,
+    position: "center",
+    maxLines: 2,
+    maxCharsPerLine: { "16:9": 28, "9:16": 15, "1:1": 17 },
+    highlightMode: "word",
+    pop: true,
   },
   {
     id: "minimal",
@@ -291,6 +311,11 @@ function geometryOf(canvas: Canvas, style: CaptionStyle): Geometry {
   const safe = safeArea(canvas);
   return { scale, em, assSize: em * LINE_PER_EM, lineHeight: em * LINE_PER_EM, inset, safe, cx: safe.x + safe.w / 2, maxWidth: safe.w - 2 * inset - 2 };
 }
+
+/** The bump of the "pop" preset: the word grows to this percentage in POP_UP_MS, then settles back in POP_DOWN_MS. */
+const POP_SCALE = 118;
+const POP_UP_MS = 70;
+const POP_DOWN_MS = 130;
 
 const displayText = (text: string, style: CaptionStyle): string => (style.uppercase ? text.toUpperCase() : text);
 
@@ -645,7 +670,8 @@ function eventText(event: CaptionLine, style: CaptionStyle, startMs: number): st
       if (style.highlightMode === "word") {
         const on = Math.max(0, Math.round(word.s - startMs));
         const off = Math.max(on + 1, Math.round(word.e - startMs));
-        tags = `{\\1c${primary}\\t(${on},${on + 1},\\1c${highlight})\\t(${off},${off + 1},\\1c${primary})}`;
+        const bump = style.pop === true ? `\\fscx100\\fscy100\\t(${on},${on + POP_UP_MS},\\fscx${POP_SCALE}\\fscy${POP_SCALE})\\t(${on + POP_UP_MS},${on + POP_UP_MS + POP_DOWN_MS},\\fscx100\\fscy100)` : "";
+        tags = `{\\1c${primary}${bump}\\t(${on},${on + 1},\\1c${highlight})\\t(${off},${off + 1},\\1c${primary})}`;
       } else if (style.highlightMode === "karaoke") {
         const on = Math.max(0, Math.round((word.s - startMs) / 10));
         const off = Math.max(on + 1, Math.round((word.e - startMs) / 10));
@@ -661,7 +687,7 @@ function eventText(event: CaptionLine, style: CaptionStyle, startMs: number): st
 }
 
 /** A complete ASS file (PlayRes = canvas) with one Dialogue per event, positioned inside the safe area. */
-export function toAss(lines: CaptionLine[], canvas: Canvas, style: CaptionStyle): string {
+export function toAss(lines: CaptionLine[], canvas: Canvas, style: CaptionStyle, extras: { hook?: HookCard } = {}): string {
   const geometry = geometryOf(canvas, style);
   const { safe } = geometry;
   const box = style.box;
@@ -708,6 +734,7 @@ export function toAss(lines: CaptionLine[], canvas: Canvas, style: CaptionStyle)
     "[V4+ Styles]",
     "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
     `Style: ${styleLine}`,
+    ...(extras.hook ? [`Style: ${hookStyleLine(canvas)}`] : []),
     "",
     "[Events]",
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -720,7 +747,93 @@ export function toAss(lines: CaptionLine[], canvas: Canvas, style: CaptionStyle)
     const position = `{\\an${placement.an}\\pos(${num(placement.x)},${num(placement.y)})${fit}}`;
     return `Dialogue: 0,${assTime(startCs * 10)},${assTime(endCs * 10)},${name},,0,0,0,,${position}${eventText(event, style, startCs * 10)}`;
   });
+  if (extras.hook) dialogues.push(hookDialogue(extras.hook, canvas));
   return `${[...header, ...dialogues].join("\n")}\n`;
+}
+
+// ---- the hook card ----------------------------------------------------------------------------------------------------
+
+/** A title or hook shown over the start of a short, as a box at the top of the safe area that slides in. */
+export interface HookCard {
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
+const HOOK_STYLE = "Hook";
+const HOOK_FONT_SIZE = 54;
+const HOOK_PADDING = 18;
+/** The card slides in from the left over this long, and fades out over the next. */
+const HOOK_SLIDE_MS = 250;
+const HOOK_FADE_MS = 200;
+const HOOK_MAX_CHARS = 90;
+const HOOK_MAX_LINES = 3;
+
+/** The lines of a hook card and the box it occupies on `canvas` (px), inside the safe area. Long text is cut at a word with an ellipsis. */
+export function hookCardLayout(text: string, canvas: Canvas): { lines: string[]; rect: Rect; em: number; pad: number } {
+  const scale = Math.min(canvas.width, canvas.height) / 1080;
+  const em = HOOK_FONT_SIZE * scale;
+  const pad = HOOK_PADDING * scale;
+  const safe = safeArea(canvas);
+  const maxWidth = safe.w - 2 * pad - 2;
+  const clean = text.replace(/\s+/g, " ").trim();
+  const words = (clean.length > HOOK_MAX_CHARS ? `${clean.slice(0, HOOK_MAX_CHARS).replace(/\s+\S*$/, "")}…` : clean).split(" ").filter((word) => word !== "");
+  const width = (line: string): number => (textUnits(line, true) / 1000) * em;
+  const lines: string[] = [];
+  let current = "";
+  for (const word of words) {
+    const next = current === "" ? word : `${current} ${word}`;
+    if (current !== "" && width(next) > maxWidth) {
+      lines.push(current);
+      current = word;
+    } else current = next;
+  }
+  if (current !== "") lines.push(current);
+  const shown = lines.slice(0, HOOK_MAX_LINES);
+  const widest = Math.min(maxWidth, Math.max(0, ...shown.map(width)));
+  const rect: Rect = { x: safe.x, y: safe.y, w: Math.ceil(widest + 2 * pad), h: Math.ceil(shown.length * em * LINE_PER_EM + 2 * pad) };
+  return { lines: shown, rect, em, pad };
+}
+
+function hookStyleLine(canvas: Canvas): string {
+  const { em, pad } = hookCardLayout("x", canvas);
+  const safe = safeArea(canvas);
+  return [
+    HOOK_STYLE,
+    FONT,
+    num(em * LINE_PER_EM),
+    assColor("#FFFFFF"),
+    assColor("#FFFFFF"),
+    assColor("#000000", 0.72),
+    assColor("#000000", 0.55),
+    -1,
+    0,
+    0,
+    0,
+    100,
+    100,
+    0,
+    0,
+    3,
+    num(pad),
+    0,
+    7,
+    safe.x,
+    canvas.width - (safe.x + safe.w),
+    safe.y,
+    1,
+  ].join(",");
+}
+
+function hookDialogue(hook: HookCard, canvas: Canvas): string {
+  const layout = hookCardLayout(hook.text, canvas);
+  const x = layout.rect.x + layout.pad;
+  const y = layout.rect.y + layout.pad;
+  const slide = Math.round(canvas.width * 0.06);
+  const startCs = Math.round(hook.startMs / 10);
+  const endCs = Math.max(startCs + 1, Math.round(hook.endMs / 10));
+  const text = layout.lines.map((line) => escapeAssText(line)).join("\\N");
+  return `Dialogue: 1,${assTime(startCs * 10)},${assTime(endCs * 10)},${HOOK_STYLE},,0,0,0,,{\\an7\\move(${num(x - slide)},${num(y)},${num(x)},${num(y)},0,${HOOK_SLIDE_MS})\\fad(0,${HOOK_FADE_MS})}${text}`;
 }
 
 // ---- sidecars ---------------------------------------------------------------------------------------------------------

@@ -309,7 +309,7 @@ activity, scenes, silences, the transcript, the preview mix and the export compa
 
 ### Captions
 
-Exports can burn in captions (four presets, bundled Noto Sans, Polish diacritics included, word highlighting on two of
+Exports can burn in captions (five presets, bundled Noto Sans, Polish diacritics included, word highlighting on three of
 them) laid out inside the safe area, and write matching `.srt` and `.vtt` files next to the video. Captions follow the
 cuts: removed words are dropped and times are moved onto the edited timeline. Rendering uses libass through ffmpeg; see
 `docs/captions.md`.
@@ -334,12 +334,12 @@ with the same renderer, captions included. **Publish** drafts chapters (checked 
 and makes thumbnails (3840x2160, or 2160x3840 for a Short, under 50 MB; see [Thumbnails](#thumbnails)). All of it works
 without a language model; the optional one is described under [Optional language model](#optional-language-model).
 
-On the project page the **Shorts** panel lists the proposals (made by the rules when the transcript is written and kept on the server, so they are there when the step opens and after a refresh; a discarded one stays discarded; they are made again when the transcript or the episode edit changed) with their reasons, hook and text excerpts; every proposal and every approved short can be
+On the project page the **Shorts** panel lists the proposals (made by the rules when the transcript is written and kept on the server, so they are there when the step opens and after a refresh; a discarded one stays discarded, also after an edit; they are made again when the transcript or the episode edit changed, which also replaces a list the model made) with their reasons, hook and text excerpts; every proposal and every approved short can be
 played as **Preview in 9:16**: the excerpts play in order in the browser inside the vertical frame, with the captions (the same layout the
 render burns in) and the hook card over the picture, and nothing is rendered on the server. Any proposal can also get a **rough cut** (a small
 vertical file made by ffmpeg that plays the excerpts in the short's order, without captions; it is the fallback for a file you can send), every excerpt's start and end move one word at a time, **Approve** saves the short (excerpts, title, hook), and
-the approved short is rendered (vertical 1080x1920 with captions by default; a compilation plays its excerpts in its own order) and
-the file is in the exports list. The **Export** panel gains burned-in captions in four styles (with captions on, .srt and
+the approved short is rendered (vertical 1080x1920 with captions by default; a compilation plays its excerpts in its own order; its **Effects** fold offers a hook card over the first two seconds (on by default), a crossfade or a slide at the joins of a compilation, a slow push-in, a progress bar and a 1.5 s end card, all made by ffmpeg in the same render, see `docs/shorts.md` "Effects") and
+the file is in the exports list. The **Export** panel gains burned-in captions in five styles (with captions on, .srt and
 .vtt files are also written next to a video) and audio cleanup (level the speakers, reduce bleed between microphones, reduce
 background noise); every option is off by default, and the noise model is downloaded only when you ask for it. The
 **Publish** panel shows the chapters with YouTube's rules checked and a copy button, the title and description draft, and the

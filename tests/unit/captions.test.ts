@@ -82,7 +82,7 @@ const display = (text: string, style: CaptionStyle): string => (style.uppercase 
 
 describe("styles and the bundled font", () => {
   it("has four presets that all use the bundled font", () => {
-    expect(CAPTION_STYLES.map((style) => style.id)).toEqual(["clean", "bold-box", "karaoke-pop", "minimal"]);
+    expect(CAPTION_STYLES.map((style) => style.id)).toEqual(["clean", "bold-box", "karaoke-pop", "pop", "minimal"]);
     expect(new Set(CAPTION_STYLES.map((style) => style.fontName))).toEqual(new Set(["Noto Sans"]));
     expect(captionStyleById("bold-box")?.highlightMode).toBe("word");
     expect(captionStyleById("karaoke-pop")?.highlightMode).toBe("karaoke");
