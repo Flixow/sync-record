@@ -4,7 +4,8 @@
 // request. The model call is the slow part (up to SHORTS_TIMEOUT_MS), which is why the HTTP request does not wait for it.
 //
 // A run asks the language model only when its params say `llm: true`, which the page sends only from the priced control; a run
-// without it is "propose again" by the rules. Either way the proposals it ends with are stored by `ShortsProposals`.
+// without it is "propose again" by the rules. Either way the proposals it ends with are stored by `ShortsProposals`: a model list
+// replaces the model's earlier list only, a rules run never touches the model's list.
 
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -118,7 +119,7 @@ export class ShortsRuns {
     const llmUsed = agent !== null && agent.failure === null;
     if (llmUsed) await post.proposals.storeModel(sid, runId, agent.clips);
     else await stage("rules");
-    const suggestions = llmUsed ? agent.clips : ((await post.proposals.refresh(sid, runId))?.proposals ?? []);
+    const suggestions = llmUsed ? agent.clips : ((await post.proposals.refresh(sid, runId))?.rules?.proposals ?? []);
     return { suggestions, source: llmUsed ? "agent" : "rule", llmUsed, llmAvailable: post.config.post.llm !== null, llmAsked: llm.enabled, llmFailure: agent?.failure ?? null };
   }
 }

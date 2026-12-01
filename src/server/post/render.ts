@@ -6,7 +6,7 @@ import { END_CARD_MS, HOOK_CARD_MS, joinOverlapFrames, NO_EFFECTS, parseEffects,
 import { complement, keptRanges, normalize, type Edl, type Range } from "../../shared/edl.js";
 import type { Background } from "../../shared/layout.js";
 import { remapScenes, type Scene } from "../../shared/scenes.js";
-import { parseSegments, scenesOnSegments, segmentsAfterEdl, snapSegments, wordsOnSegments } from "../../shared/segments.js";
+import { excerptPieces, parseSegments, scenesOnSegments, wordsOnSegments } from "../../shared/segments.js";
 import { gopFrames, presetAspect, presetById, type AudioPreset, type Preset, type VideoPreset } from "../../shared/presets.js";
 import type { JobRecord, ProjectFile, ProjectSource } from "../../shared/project.js";
 import { frameMs } from "../../shared/project.js";
@@ -66,7 +66,7 @@ const sec = (ms: number): string => (ms / 1000).toFixed(6);
  * stereo. With `overlapMs` the joins are crossfades of that length (the pieces overlap: the program is shorter by that much per
  * join). Returns the graph text and the label of its output.
  */
-export function audioProgramGraph(inputs: number, kept: Range[], totalMs: number, fadeMs = FADE_MS, wired?: { lines: string[]; labels: string[] }, overlapMs = 0): { graph: string; label: string } {
+export function audioProgramGraph(inputs: number, kept: Range[], totalMs: number, fadeMs = FADE_MS, wired?: { lines: string[]; labels: string[] }, overlapMs = 0, sizes?: number[]): { graph: string; label: string } {
   const lines: string[] = [...(wired?.lines ?? [])];
   const pads = wired?.labels ?? Array.from({ length: inputs }, (_, i) => `[${i}:a]`);
   const mix = inputs === 1 ? `${pads[0]}alimiter=limit=0.95[mix]` : `${pads.join("")}amix=inputs=${inputs}:normalize=0:duration=longest,alimiter=limit=0.95[mix]`;
@@ -75,30 +75,43 @@ export function audioProgramGraph(inputs: number, kept: Range[], totalMs: number
     lines.push(`[mix]atrim=start=${sec((kept[0] as Range).s)}:end=${sec((kept[0] as Range).e)},asetpts=PTS-STARTPTS[cat]`);
   } else {
     lines.push(`[mix]asplit=${kept.length}${kept.map((_, i) => `[s${i}]`).join("")}`);
-    // where each piece starts in the program (ms): the joins overlap
-    const starts: number[] = [];
-    kept.forEach((range, i) => starts.push(i === 0 ? 0 : (starts[i - 1] as number) + (kept[i - 1] as Range).e - (kept[i - 1] as Range).s - overlapMs));
-    kept.forEach((range, i) => {
-      const length = range.e - range.s;
-      const fade = Math.min(fadeMs, length / 2);
-      const f = [`atrim=start=${sec(range.s)}:end=${sec(range.e)}`, "asetpts=PTS-STARTPTS"];
-      // with crossfaded joins each piece fades over the overlap at the joins and is delayed to its place, and the pieces are mixed:
-      // the same linear crossfade as acrossfade, without it (acrossfade after an asplit deadlocks ffmpeg 6.1)
-      const inner = overlapMs > 0;
-      if (fade > 0 && range.s > 0 && (!inner || i === 0)) f.push(`afade=t=in:st=0:d=${sec(fade)}`);
-      if (fade > 0 && range.e < totalMs && (!inner || i === kept.length - 1)) f.push(`afade=t=out:st=${sec(length - fade)}:d=${sec(fade)}`);
-      if (inner) {
-        if (i > 0) f.push(`afade=t=in:st=0:d=${sec(overlapMs)}`);
-        if (i < kept.length - 1) f.push(`afade=t=out:st=${sec(length - overlapMs)}:d=${sec(overlapMs)}`);
-        if (starts[i]) f.push(`adelay=delays=${(starts[i] as number).toFixed(3)}:all=1`);
-      }
-      lines.push(`[s${i}]${f.join(",")}[k${i}]`);
-    });
-    if (overlapMs > 0) {
-      lines.push(`${kept.map((_, i) => `[k${i}]`).join("")}amix=inputs=${kept.length}:normalize=0:duration=longest[cat]`);
-    } else {
-      lines.push(`${kept.map((_, i) => `[k${i}]`).join("")}concat=n=${kept.length}:v=0:a=1[cat]`);
+    // The pieces of one excerpt (a cut of the episode inside it) meet in a plain cut; only the excerpts overlap at a transition.
+    const groups: Range[][] = [];
+    let at = 0;
+    for (const size of sizes ?? kept.map(() => 1)) {
+      groups.push(kept.slice(at, at + size));
+      at += size;
     }
+    const length = (range: Range): number => range.e - range.s;
+    const groupMs = groups.map((group) => group.reduce((sum, range) => sum + length(range), 0));
+    // where each excerpt starts in the program (ms)
+    const starts: number[] = [];
+    groupMs.forEach((ms, g) => starts.push(g === 0 ? 0 : (starts[g - 1] as number) + (groupMs[g - 1] as number) - overlapMs));
+    const overlapping = overlapMs > 0;
+    let index = 0;
+    const joined: string[] = [];
+    groups.forEach((group, g) => {
+      const labels: string[] = [];
+      group.forEach((range, k) => {
+        const i = index++;
+        const fade = Math.min(fadeMs, length(range) / 2);
+        const f = [`atrim=start=${sec(range.s)}:end=${sec(range.e)}`, "asetpts=PTS-STARTPTS"];
+        // a piece fades at a plain cut and at the ends of the program; where the excerpts overlap, the excerpt fades over the overlap instead
+        // (the same linear crossfade as acrossfade, without it: acrossfade after an asplit deadlocks ffmpeg 6.1)
+        if (fade > 0 && range.s > 0 && (!overlapping || k > 0 || g === 0)) f.push(`afade=t=in:st=0:d=${sec(fade)}`);
+        if (fade > 0 && range.e < totalMs && (!overlapping || k < group.length - 1 || g === groups.length - 1)) f.push(`afade=t=out:st=${sec(length(range) - fade)}:d=${sec(fade)}`);
+        lines.push(`[s${i}]${f.join(",")}[k${i}]`);
+        labels.push(`[k${i}]`);
+      });
+      if (!overlapping) return void joined.push(...labels);
+      const f = group.length > 1 ? [`concat=n=${group.length}:v=0:a=1`] : ["anull"];
+      if (g > 0) f.push(`afade=t=in:st=0:d=${sec(overlapMs)}`);
+      if (g < groups.length - 1) f.push(`afade=t=out:st=${sec((groupMs[g] as number) - overlapMs)}:d=${sec(overlapMs)}`);
+      if (starts[g]) f.push(`adelay=delays=${(starts[g] as number).toFixed(3)}:all=1`);
+      lines.push(`${labels.join("")}${f.join(",")}[g${g}]`);
+      joined.push(`[g${g}]`);
+    });
+    lines.push(overlapping ? `${joined.join("")}amix=inputs=${joined.length}:normalize=0:duration=longest[cat]` : `${joined.join("")}concat=n=${joined.length}:v=0:a=1[cat]`);
   }
   lines.push("[cat]pan=stereo|c0=c0|c1=c0[stereo]");
   return { graph: lines.join(";\n"), label: "[stereo]" };
@@ -194,12 +207,24 @@ export function renderHandler(deps: RenderDeps) {
     const segments = job.params.segments === undefined ? null : parseSegments(job.params.segments, project.durationMs);
     const range = segments ? null : parseRenderRange(job.params.range, project.durationMs);
     const effective: Edl = range ? { removed: normalize([...edl.removed, { s: 0, e: range.s }, { s: range.e, e: project.durationMs }], project.durationMs) } : edl;
-    const kept = segments ? snapSegments(segmentsAfterEdl(segments, edl), fps) : snapRanges(keptRanges(effective, project.durationMs), fps);
+    // `kept` are the pieces that play; of a short, `sizes` says how many pieces each excerpt has (a cut of the episode inside an excerpt splits it into pieces that meet in a plain cut)
+    const shortPieces = segments ? excerptPieces(segments, edl, fps) : null;
+    const kept = shortPieces ? shortPieces.pieces : snapRanges(keptRanges(effective, project.durationMs), fps);
+    const sizes = shortPieces ? shortPieces.sizes : undefined;
     if (kept.length === 0) throw new Error("everything is removed");
     const keptMs = kept.reduce((sum, range) => sum + (range.e - range.s), 0);
     // effects (a video only): the push-in and the joins work on the excerpts of a compilation; a single stretch is one piece
     const effects: ShortEffects = preset.kind === "video" ? parseEffects(job.params.effects) : NO_EFFECTS;
-    const pieceFrames = segments ? kept.map((range) => Math.round((range.e - range.s) / frameMs(fps))) : [kept.reduce((sum, range) => sum + Math.round((range.e - range.s) / frameMs(fps)), 0)];
+    // the effects see excerpts, not pieces: a transition goes between two excerpts, and the push-in runs across the cut inside one
+    const framesOf = (range: Range): number => Math.round((range.e - range.s) / frameMs(fps));
+    const pieceFrames: number[] = [];
+    if (sizes) {
+      let from = 0;
+      for (const size of sizes) {
+        pieceFrames.push(kept.slice(from, from + size).reduce((sum, range) => sum + framesOf(range), 0));
+        from += size;
+      }
+    } else pieceFrames.push(kept.reduce((sum, range) => sum + framesOf(range), 0));
     const overlapFrames = segments ? joinOverlapFrames(effects.transitions, fps, pieceFrames) : 0;
     const overlapMs = (overlapFrames / fps) * 1000;
     const endMs = effects.endCard ? END_CARD_MS : 0;
@@ -232,7 +257,7 @@ export function renderHandler(deps: RenderDeps) {
       mics.forEach(({ index }, k) => { labels[index] = cleaned.labels[k] as string; });
       wired = { lines: [...(wired?.lines ?? []), ...cleaned.lines], labels };
     }
-    const audio = audioProgramGraph(audioSources.length, kept, project.durationMs, undefined, wired, overlapMs);
+    const audio = audioProgramGraph(audioSources.length, kept, project.durationMs, undefined, wired, overlapMs, sizes);
     let measured: Measured | null = null;
     ctx.progress(0.01, "loudness");
     if (loudnessOn) measured = await measureLoudness(ctx, deps, dir, inputs, audio.graph, audio.label, target);
@@ -256,7 +281,7 @@ export function renderHandler(deps: RenderDeps) {
     const cleanup: string[] = [];
     // the words of the program: those of the kept ranges moved to where they play
     const removed = segments ? [] : complement(kept, 0, project.durationMs);
-    const programWords = (all: TranscriptFile["words"]): TranscriptFile["words"] => (segments ? wordsOnSegments(all, kept, overlapMs) : all);
+    const programWords = (all: TranscriptFile["words"]): TranscriptFile["words"] => (segments ? wordsOnSegments(all, kept, overlapMs, sizes) : all);
     if (preset.kind === "video") {
       const scenes = await programScenes(project, dir, kept, job.params.source, segments !== null);
       const used = new Set(scenes.flatMap((scene) => scene.sources));

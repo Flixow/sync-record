@@ -185,7 +185,13 @@ function run(status: "running" | "done" | "failed", rest: Record<string, unknown
 }
 const result = (suggestions: unknown[]): Record<string, unknown> => ({ suggestions, source: "rule", llmUsed: false, llmAvailable: false, llmAsked: false, llmFailure: null });
 /** What the server's proposals answer: a recorded list by the rules; `stamp` is a new list when it changes. */
-const proposals = (list: unknown[], stamp: number): Record<string, unknown> => ({ status: "ready", proposals: list, source: "rule", runId: null, createdAtMs: stamp, model: { available: false, local: false, model: null, estimate: null } });
+// What the server answers: the rules' list (empty here) and, once a run ended with proposals, the model's list beside it
+const proposals = (list: unknown[], stamp: number): Record<string, unknown> => ({
+  status: "ready",
+  rules: { proposals: [], runId: null, createdAtMs: stamp },
+  modelList: list.length === 0 ? null : { proposals: list, runId: "shell-done-2", createdAtMs: stamp, staleness: { edited: false, transcriptChanged: false, outdated: [] } },
+  model: { available: false, local: false, model: null, estimate: null, replaces: null },
+});
 const proposal = (id: string, title: string): Record<string, unknown> => ({ id, s: 2000, e: 12_000, score: 7, reasons: ["pause"], title, speakers: [] });
 
 test("Suggest shorts never stays silent: progress, an error with a retry, an empty result and the proposals", async () => {
