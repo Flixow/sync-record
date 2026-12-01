@@ -1,7 +1,7 @@
 // What each place says about its kept model answer: the estimate of the next click and the staleness of the kept one. Pure reads of
 // `model-results.json` and of the episode as it is now; nothing here calls the model or writes a file.
 
-import { applyKeptTitles, chapterLines, matchRanges, stalenessOf, type KeptInfo, type Kept, type ModelPlaceView, type ModelResultsFile, type ResultKey } from "../../shared/model-results.js";
+import { applyKeptTitles, chapterLines, keptDraftBlock, matchRanges, stalenessOf, type KeptInfo, type Kept, type ModelPlaceView, type ModelResultsFile, type ResultKey } from "../../shared/model-results.js";
 import type { Chapter } from "../../shared/chapters.js";
 import type { DraftInput } from "../../shared/publish.js";
 import type { PlanSegment } from "../../shared/scene-plan.js";
@@ -31,12 +31,13 @@ export function chaptersPlace(llm: LlmSettings | null, results: ModelResultsFile
   };
 }
 
-/** The draft place: the kept draft says what chapter list it was written with; the estimate is for the draft as it would be asked for now. */
+/** The draft place: the kept draft says what chapter list it was written with and what became of the chapter block of its description; the estimate is for the draft as it would be asked for now. */
 export function draftPlace(llm: LlmSettings | null, results: ModelResultsFile, key: ResultKey, input: DraftInput): ModelPlaceView {
   const kept = results.draft;
   const basisChanged = kept !== null && JSON.stringify(kept.value.chapters) !== JSON.stringify(chapterLines(input.chapters));
   const stale = kept === null ? null : stalenessOf(kept.key, key, { total: 1, fits: basisChanged || kept.key.transcript !== key.transcript ? 0 : 1, basisChanged });
-  return { offer: promptOffer(llm, draftPrompt(input), replacesOf(kept, 1)), kept: kept === null || stale === null ? null : infoOf(kept, stale) };
+  const block = kept === null ? null : keptDraftBlock(kept.value, input.chapters, input.language);
+  return { offer: promptOffer(llm, draftPrompt(input), replacesOf(kept, 1)), kept: kept === null || stale === null || block === null ? null : { ...infoOf(kept, stale), chapterBlock: { status: block.status, reason: block.reason } } };
 }
 
 /** The headline ideas of one frame: kept for that frame only; "basis" is the words spoken around it. */

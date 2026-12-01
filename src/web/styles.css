@@ -734,6 +734,10 @@ canvas.timeline { display: block; width: 100%; height: 76px; border: 1px solid v
 .ex-block h4, .ex-block h5 { margin: 0; }
 .ex-block select, .clip-row select { width: auto; min-height: 36px; padding: 0.3rem 0.6rem; }
 .ex-hint { display: block; font-weight: 400; }
+/* the one disclosure under a model button: what is sent, where it goes, how the estimate is made, the counts */
+.model-details > summary { color: var(--muted); font-size: 0.88rem; cursor: pointer; width: fit-content; }
+.model-details[open] > summary { margin-bottom: 0.4rem; }
+.model-details > div { gap: 0.4rem; }
 
 /* Post-production: clips and publishing */
 .clip-card { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.9rem 1rem; border: 1px solid var(--input-border); border-radius: var(--r-base); background: rgb(255 255 255 / 70%); }

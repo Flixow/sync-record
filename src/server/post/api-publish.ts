@@ -22,7 +22,7 @@ import type { PostProduction } from "./index.js";
 import { createLlmClient, llmChapterTitles, llmDraft, llmThumbnailHooks } from "./llm.js";
 import { chaptersPlace, draftPlace, hooksPlace } from "./model-places.js";
 import { currentKey, discard, isPlace, keep, readResults, setUse, textBasis } from "./model-results.js";
-import { chapterLines, type ResultKey } from "../../shared/model-results.js";
+import { chapterLines, keptDraftBlock, type ResultKey } from "../../shared/model-results.js";
 import { writeJson } from "./projects.js";
 import { TRANSCRIPT_FILE } from "./transcribe.js";
 
@@ -227,8 +227,12 @@ export async function handlePublishRoutes(post: PostProduction, sid: string, res
     const results = await readResults(dir);
     const kept = results.draft;
     // in effect: the draft this request made; else, for a read or a failed request, the kept one when it is selected; a plain request without the model is the rules' draft
-    const shown = improved !== null ? improved : kept !== null && kept.use === "model" && (method === "GET" || llm.enabled) ? kept.value.draft : method === "GET" && kept === null ? null : draftTitleAndDescription(input);
-    http.json(res, 200, { draft: shown, llmUsed: improved !== null, keptShown: improved === null && shown !== null && kept !== null && kept.use === "model" && (method === "GET" || llm.enabled), llmAvailable: llmSettings !== null, llmAsked: llm.enabled, llmFailure: improved !== null ? null : (llm.lastFailure ?? null), chapters, validation: validateChapters(chapters, project.durationMs - edl.removed.reduce((sum, range) => sum + range.e - range.s, 0)), model: draftPlace(llmSettings, results, key, input) });
+    const keptShown = improved === null && kept !== null && kept.use === "model" && (method === "GET" || llm.enabled);
+    const fresh = improved !== null ? improved : keptShown && kept !== null ? kept.value.draft : method === "GET" && kept === null ? null : draftTitleAndDescription(input);
+    // the kept draft is the person's paid result and stays as the model wrote it, except the chapter block of its description: that follows the cut as it is now (computed on every read, the file is not touched)
+    const block = keptShown && kept !== null ? keptDraftBlock(kept.value, chapters, language) : null;
+    const shown = fresh !== null && block !== null ? { ...fresh, description: block.description } : fresh;
+    http.json(res, 200, { draft: shown, chapterBlock: block === null ? { status: "current", reason: null } : { status: block.status, reason: block.reason }, language, llmUsed: improved !== null, keptShown: keptShown && fresh !== null, llmAvailable: llmSettings !== null, llmAsked: llm.enabled, llmFailure: improved !== null ? null : (llm.lastFailure ?? null), chapters, validation: validateChapters(chapters, project.durationMs - edl.removed.reduce((sum, range) => sum + range.e - range.s, 0)), model: draftPlace(llmSettings, results, key, input) });
     return true;
   }
   if (rest[0] === "model-results" && rest.length === 3 && rest[2] === "use" && method === "POST") {

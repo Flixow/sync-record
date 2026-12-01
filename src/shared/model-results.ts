@@ -7,7 +7,8 @@
 
 import type { Chapter } from "./chapters.js";
 import type { SceneOverride } from "./scenes.js";
-import type { PublishDraft } from "./publish.js";
+import { refreshChapterBlock, type ChapterBlockResult, type PublishDraft } from "./publish.js";
+import type { Lang } from "./lexicon.js";
 import type { ModelOffer } from "./shorts-proposals.js";
 
 export const MODEL_PLACES = ["chapters", "draft", "hooks", "scenes"] as const;
@@ -87,6 +88,8 @@ export interface KeptInfo {
   createdAtMs: number;
   use: ResultUse;
   staleness: Staleness;
+  /** The draft only: what became of the chapter block of the description against the cut as it is now (see `keptDraftBlock`). */
+  chapterBlock?: Pick<ChapterBlockResult, "status" | "reason">;
 }
 
 /** What the page needs of one place: the estimate of the next click (with what it would replace), and the kept answer. */
@@ -102,6 +105,27 @@ export const sameResultKey = (a: ResultKey, b: ResultKey): boolean => a.transcri
 
 export function stalenessOf(made: ResultKey, now: ResultKey, counts: { total: number; fits: number; added?: number; basisChanged?: boolean }): Staleness {
   return { edited: made.edlRev !== now.edlRev, transcriptChanged: made.transcript !== now.transcript, total: counts.total, fits: counts.fits, added: counts.added ?? 0, basisChanged: counts.basisChanged ?? false };
+}
+
+/** The chapters a kept draft was written with, from its `chapterLines`; null when a line is not one. */
+export function parseChapterLines(lines: string[]): Chapter[] | null {
+  const chapters: Chapter[] = [];
+  for (const line of lines) {
+    const match = /^(\d+) ([\s\S]*)$/u.exec(line);
+    if (match === null) return null;
+    chapters.push({ startMs: Number(match[1]), title: match[2] ?? "" });
+  }
+  return chapters;
+}
+
+/**
+ * The chapter block of a kept draft's description for the chapters in effect now. Computed whenever the draft is read; the file keeps what the
+ * model wrote. Blocked (`changed`) when the chapter list the draft was written with cannot be read back.
+ */
+export function keptDraftBlock(kept: KeptDraft, now: Chapter[], language: Lang): ChapterBlockResult {
+  const written = parseChapterLines(kept.chapters);
+  if (written === null) return { status: "blocked", reason: "changed", description: kept.draft.description };
+  return refreshChapterBlock(kept.draft.description, written, now, language);
 }
 
 /** One line per chapter, as the draft prompt lists them: what a draft was written with. */

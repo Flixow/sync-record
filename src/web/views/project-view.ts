@@ -117,6 +117,8 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
       if (built) syncEditor();
       // the episode edit may have changed since the proposals were made: the server recomputes stale ones when asked
       if (built && id === "shorts") clPanel?.refresh();
+      // the same for the chapters and the draft: the chapter times of a description follow the cut as it is now
+      if (built && id === "cover") pubPanel?.refresh();
     },
   );
   /** The language of the conversation: Polish on a Polish screen, otherwise detected. Remembered per project in this tab. */

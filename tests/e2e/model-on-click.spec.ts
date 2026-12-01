@@ -47,6 +47,8 @@ let scratch = "";
 let dataDir = "";
 let collector: ChildProcess | undefined;
 let standIn: Server | undefined;
+/** The description of the model's draft as it was before the episode was edited. */
+let descriptionBeforeEdit = "";
 /** Every request the stand-in model server received. */
 const modelRequests: string[] = [];
 
@@ -215,6 +217,34 @@ test("with a model configured, opening the cover step, the frames, picking frame
     expect(modelRequests).toEqual([]);
   });
 
+  await test.step("under each button only the estimate is in view; the rest is behind one closed disclosure that the keyboard opens", async () => {
+    for (const control of ["pj-pub-chapters-llm", "pj-pub-llm", "pj-pub-hooks-llm"]) {
+      // nothing kept yet: one visible line (the estimate), the other facts are in the details
+      await expect(page.getByTestId(`${control}-info`).locator("p")).toHaveCount(1);
+      const details = page.getByTestId(`${control}-details`);
+      await expect(details).toBeVisible();
+      await expect(details).not.toHaveJSProperty("open", true);
+      for (const hidden of ["sent", "one-click", "cost-why"]) await expect(page.getByTestId(`${control}-${hidden}`)).toBeHidden();
+      // the line is short enough not to wrap at 1280 px: one text line high
+      const box = await page.getByTestId(`${control}-cost`).boundingBox();
+      expect(box?.height ?? 999).toBeLessThan(30);
+    }
+    await shoot("okladka-krotkie-linie-szczegoly-zamkniete");
+    // keyboard: focus the summary, Enter opens, Enter closes; the browser exposes the state of a details element to assistive technology
+    const summary = page.getByTestId("pj-pub-llm-details").locator("summary");
+    await summary.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("pj-pub-llm-details")).toHaveJSProperty("open", true);
+    await expect(page.getByTestId("pj-pub-llm-sent")).toContainText("Wysyła tekst transkrypcji");
+    await expect(page.getByTestId("pj-pub-llm-one-click")).toContainText("Jedno kliknięcie to jedno zapytanie");
+    await expect(page.getByTestId("pj-pub-llm-cost-why")).toContainText("nie ma ceny za wywołanie");
+    await page.getByTestId("pj-pub-llm-details").scrollIntoViewIfNeeded();
+    await shoot("okladka-jeden-przycisk-szczegoly-otwarte");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("pj-pub-llm-details")).not.toHaveJSProperty("open", true);
+    expect(modelRequests).toEqual([]);
+  });
+
   await test.step("press the three controls: one request each, the model's results", async () => {
     const answered = hooksResponse("POST");
     await page.getByTestId("pj-pub-hooks-llm").click();
@@ -230,6 +260,14 @@ test("with a model configured, opening the cover step, the frames, picking frame
     // the chain: the draft was written with the kept chapter titles, no request for titles of its own
     expect(modelRequests.filter((line) => line.includes("title the chapters"))).toHaveLength(1);
     for (const control of ["pj-pub-chapters-llm", "pj-pub-llm", "pj-pub-hooks-llm"]) await expect(page.getByTestId(`${control}-made`)).toHaveAttribute("data-showing", "model");
+    // a kept result shows its estimate and what a new click replaces, in view, and says in one line that it is the model's
+    for (const control of ["pj-pub-chapters-llm", "pj-pub-llm", "pj-pub-hooks-llm"]) {
+      await expect(page.getByTestId(`${control}-cost`)).toBeVisible();
+      await expect(page.getByTestId(`${control}-replaces`)).toContainText("tylko gdy się uda");
+      await expect(page.getByTestId(`${control}-made`)).toContainText("Wynik modelu językowego, zrobiony");
+    }
+    descriptionBeforeEdit = await page.getByTestId("pj-pub-description").inputValue();
+    expect(descriptionBeforeEdit).toContain("Chapters:");
   });
 
   await test.step("reload: the model's results are still there, in words, and the stand-in saw no further request", async () => {
@@ -286,11 +324,73 @@ test("with a model configured, opening the cover step, the frames, picking frame
       const stale = page.getByTestId(`${control}-stale`);
       await expect(stale).toBeVisible();
       await expect(stale).toHaveAttribute("data-edited", "true");
-      await expect(stale).toContainText("Model nie był pytany ponownie");
+      // one short line in view; the counts and "the model was not asked again" are behind the details
+      await expect(stale).not.toContainText("Model nie był pytany ponownie");
+      await expect(page.getByTestId(`${control}-stale-more`)).toBeHidden();
+      await page.getByTestId(`${control}-details`).locator("summary").click();
+      await expect(page.getByTestId(`${control}-stale-more`)).toContainText("Model nie był pytany ponownie");
+      await page.getByTestId(`${control}-details`).locator("summary").click();
     }
-    await expect(page.getByTestId("pj-pub-llm-stale")).toContainText("wcześniejszego montażu");
-    await shoot("okladka-po-montazu-nieaktualne");
+    // the kept draft: the chapter times follow the cut, the rest is the model's; the line says so
+    const stale = page.getByTestId("pj-pub-llm-stale");
+    await expect(stale).toHaveAttribute("data-block", "updated");
+    await expect(stale).toContainText("Czasy rozdziałów zaktualizowane");
+    await expect(page.getByTestId("pj-pub-title").first()).toHaveValue("Tytuł z modelu jeden");
+    const description = page.getByTestId("pj-pub-description");
+    const chaptersNow = await page.getByTestId("pj-pub-chapters-text").inputValue();
+    const copied = await description.inputValue();
+    expect(copied).toContain("Opis napisany przez stand-in.");
+    expect(copied).toContain(chaptersNow);
+    expect(copied).not.toBe(descriptionBeforeEdit);
+    const oldBlock = descriptionBeforeEdit.slice(descriptionBeforeEdit.indexOf("Chapters:"));
+    expect(copied).not.toContain(oldBlock.split("\n\n")[0] ?? "");
+    // what Copy puts on the clipboard is that text
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.getByTestId("pj-pub-description-copy").click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(copied);
+    await page.getByTestId("pj-pub-llm-stale").scrollIntoViewIfNeeded();
+    await shoot("okladka-po-montazu-czasy-rozdzialow-zaktualizowane");
+    await page.getByTestId("pj-pub-llm-details").locator("summary").click();
+    await shoot("okladka-po-montazu-szczegoly-otwarte");
+    await page.getByTestId("pj-pub-llm-details").locator("summary").click();
     await shootHooks("okladka-po-montazu-pomysly-na-napis");
+    expect(modelRequests).toHaveLength(3);
+  });
+
+  await test.step("a description whose chapter block was changed by hand cannot be copied; a new draft is on offer, and nothing asks the model", async () => {
+    const file = path.join(dataDir, "post", SID, "model-results.json");
+    const stored = await readFile(file, "utf8");
+    const results = JSON.parse(stored) as { draft: { value: { draft: { description: string } } } };
+    results.draft.value.draft.description = results.draft.value.draft.description.replace(/^00:00 .*$/mu, "00:00 Wpisane ręcznie");
+    await writeFile(file, JSON.stringify(results));
+    await page.reload();
+    await openStep(page, "cover");
+    await expect(page.getByTestId("pj-pub-moment").first()).toBeVisible({ timeout: 90_000 });
+    const blocked = page.getByTestId("pj-pub-draft-blocked");
+    await expect(blocked).toBeVisible();
+    await expect(blocked).toContainText("Kopiowanie opisu jest zablokowane");
+    await expect(blocked).toContainText("nie da się bezpiecznie wstawić czasów");
+    await expect(page.getByTestId("pj-pub-description-copy")).toBeDisabled();
+    await expect(page.getByTestId("pj-pub-description")).toHaveCount(0);
+    await expect(page.getByTestId("pj-pub-llm-stale")).toHaveAttribute("data-block", "blocked");
+    await expect(page.getByTestId("pj-pub-llm-stale")).toContainText("Kopiowanie opisu jest zablokowane");
+    // the titles and the tags are still the model's
+    await expect(page.getByTestId("pj-pub-title").first()).toHaveValue("Tytuł z modelu jeden");
+    await blocked.scrollIntoViewIfNeeded();
+    await shoot("okladka-kopiowanie-zablokowane");
+    expect(modelRequests).toHaveLength(3);
+    // the free way out: the rules' draft, with the current times
+    await page.getByTestId("pj-pub-draft-blocked-rules").click();
+    const rulesText = await page.getByTestId("pj-pub-chapters-text").inputValue();
+    await expect.poll(async () => page.getByTestId("pj-pub-description").inputValue()).toContain(rulesText);
+    await expect(page.getByTestId("pj-pub-description-copy")).toBeEnabled();
+    expect(modelRequests).toHaveLength(3);
+    // the file is put back as the model wrote it
+    await writeFile(file, stored);
+    await page.reload();
+    await openStep(page, "cover");
+    await expect(page.getByTestId("pj-pub-moment").first()).toBeVisible({ timeout: 90_000 });
+    await expect(page.getByTestId("pj-pub-draft-blocked")).toHaveCount(0);
     expect(modelRequests).toHaveLength(3);
   });
 
