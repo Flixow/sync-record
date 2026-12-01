@@ -146,7 +146,7 @@ describe.runIf(hasFfmpeg())("proposals of a project, and the model only on an ex
     const fresh = await startServer({ POST_MIN_FREE_GB: "0", POST_RETENTION: "keep-all" });
     try {
       await prepare(fresh);
-      expect(await proposals(fresh)).toMatchObject({ status: "no_transcript", proposals: [] });
+      expect(await proposals(fresh)).toMatchObject({ status: "no_transcript", rules: { proposals: [] }, modelList: null });
     } finally {
       await fresh.close();
     }
@@ -155,20 +155,20 @@ describe.runIf(hasFfmpeg())("proposals of a project, and the model only on an ex
   it("opens with 2 or 3 rule proposals and no click, stores them, shows them again after a reload, and never calls the model", async () => {
     const first = await proposals(server);
     expect(first.status).toBe("ready");
-    expect(first.source).toBe("rule");
-    expect(first.proposals.length).toBeGreaterThanOrEqual(2);
-    expect(first.proposals.length).toBeLessThanOrEqual(AUTO_PROPOSALS_MAX);
-    for (const clip of first.proposals) {
+    expect(first.modelList).toBeNull();
+    expect(first.rules.proposals.length).toBeGreaterThanOrEqual(2);
+    expect(first.rules.proposals.length).toBeLessThanOrEqual(AUTO_PROPOSALS_MAX);
+    for (const clip of first.rules.proposals) {
       expect(clip.e - clip.s).toBeGreaterThanOrEqual(20_000);
       expect(clip.source).toBeUndefined();
     }
     const file = await stored(server);
-    expect(file).toMatchObject({ schemaVersion: 1, source: "rule", runId: null, discarded: [] });
-    expect(file.proposals.map((clip) => clip.id)).toEqual(first.proposals.map((clip) => clip.id));
+    expect(file).toMatchObject({ schemaVersion: 2, model: null, rules: { runId: null, discarded: [] } });
+    expect(file.rules?.proposals.map((clip) => clip.id)).toEqual(first.rules.proposals.map((clip) => clip.id));
     // a reload: the same list, not a new one
     const again = await proposals(server);
-    expect(again.proposals).toEqual(first.proposals);
-    expect(again.createdAtMs).toBe(first.createdAtMs);
+    expect(again.rules.proposals).toEqual(first.rules.proposals);
+    expect(again.rules.createdAtMs).toBe(first.rules.createdAtMs);
     expect(mock.calls).toHaveLength(0);
   });
 
@@ -182,7 +182,7 @@ describe.runIf(hasFfmpeg())("proposals of a project, and the model only on an ex
     expect(estimate?.usdTypical).toBeCloseTo(((estimate?.inputTokens ?? 0) * 5 + (estimate?.typicalOutputTokens ?? 0) * 25) / 1e6, 10);
     expect(estimate?.usdMax).toBeGreaterThan(estimate?.usdTypical ?? 0);
     // no model: no offer, and no estimate
-    expect((await proposals(bare)).model).toEqual({ available: false, local: false, model: null, estimate: null });
+    expect((await proposals(bare)).model).toEqual({ available: false, local: false, model: null, estimate: null, replaces: null });
     expect(mock.calls).toHaveLength(0);
   });
 
@@ -205,46 +205,45 @@ describe.runIf(hasFfmpeg())("proposals of a project, and the model only on an ex
 
   it("a discard persists across a reload, and propose again skips it, without the model", async () => {
     const before = await proposals(server);
-    const gone = before.proposals[0]?.id as string;
-    const after = (await api(server, "POST", url("/clips/proposals/discard"), { token, json: { id: gone } })).body as unknown as ProposalsView;
-    expect(after.proposals.map((clip) => clip.id)).not.toContain(gone);
-    expect((await proposals(server)).proposals.map((clip) => clip.id)).not.toContain(gone);
-    expect((await stored(server)).discarded).toEqual([gone]);
+    const gone = before.rules.proposals[0]?.id as string;
+    const after = (await api(server, "POST", url("/clips/proposals/discard"), { token, json: { id: gone, list: "rule" } })).body as unknown as ProposalsView;
+    expect(after.rules.proposals.map((clip) => clip.id)).not.toContain(gone);
+    expect((await proposals(server)).rules.proposals.map((clip) => clip.id)).not.toContain(gone);
+    expect((await stored(server)).rules?.discarded).toEqual([gone]);
     expect((await api(server, "POST", url("/clips/proposals/discard"), { token, json: { id: "no-such-clip" } })).status).toBe(404);
     // "propose again": a run by the rules, with the model off
     const run = await start(server, { llm: false });
     expect(run.params.llm).toBe(false);
     await server.app.post.idle();
     const next = await proposals(server);
-    expect(next.proposals.map((clip) => clip.id)).not.toContain(gone);
-    expect(next.proposals.length).toBeGreaterThan(0);
-    expect(next.source).toBe("rule");
+    expect(next.rules.proposals.map((clip) => clip.id)).not.toContain(gone);
+    expect(next.rules.proposals.length).toBeGreaterThan(0);
     expect(mock.calls).toHaveLength(0);
   });
 
   it("recomputes when the transcript changed, and never shows the old list as current", async () => {
     const before = await proposals(server);
     const oldFile = await stored(server);
-    const oldKey = oldFile.key;
+    const oldKey = oldFile.rules?.key as { transcript: string };
     await writeTranscript(server, "Changed.");
     const after = await proposals(server);
-    expect((await stored(server)).key.transcript).not.toBe(oldKey.transcript);
+    expect((await stored(server)).rules?.key.transcript).not.toBe(oldKey.transcript);
     // what the host discarded stays discarded: the ids are the words' own
-    expect((await stored(server)).discarded).toEqual(oldFile.discarded);
-    expect(after.createdAtMs).toBeGreaterThanOrEqual(before.createdAtMs);
+    expect((await stored(server)).rules?.discarded).toEqual(oldFile.rules?.discarded);
+    expect(after.rules.createdAtMs).toBeGreaterThanOrEqual(before.rules.createdAtMs);
     await writeTranscript(server);
     expect(mock.calls).toHaveLength(0);
   });
 
   it("recomputes when the episode edit changed, leaving out what the edit removed", async () => {
     const before = await proposals(server);
-    const target = before.proposals[0] as ClipSuggestion;
+    const target = before.rules.proposals[0] as ClipSuggestion;
     const rev = ((await api(server, "GET", url("/edl"), { token })).body as { rev: number }).rev;
     const saved = await api(server, "PUT", url("/edl"), { token, json: { baseRev: rev, removed: [{ s: target.s, e: target.e }] } });
     expect(saved.status).toBe(200);
     const after = await proposals(server);
-    expect((await stored(server)).key.edlRev).toBe(rev + 1);
-    for (const clip of after.proposals) expect(clip.e <= target.s || clip.s >= target.e, `${clip.s}-${clip.e} lies in the removed ${target.s}-${target.e}`).toBe(true);
+    expect((await stored(server)).rules?.key.edlRev).toBe(rev + 1);
+    for (const clip of after.rules.proposals) expect(clip.e <= target.s || clip.s >= target.e, `${clip.s}-${clip.e} lies in the removed ${target.s}-${target.e}`).toBe(true);
     await api(server, "PUT", url("/edl"), { token, json: { baseRev: rev + 1, removed: [] } });
     expect(mock.calls).toHaveLength(0);
   });
@@ -265,9 +264,9 @@ describe.runIf(hasFfmpeg())("proposals of a project, and the model only on an ex
     await server.app.post.idle();
     expect(mock.calls).toHaveLength(1);
     const view = await proposals(server);
-    expect(view).toMatchObject({ source: "agent" });
-    expect(view.proposals[0]?.title).toBe("A migration in one weekend");
-    expect((await stored(server)).runId).toBe(run.id);
+    expect(view.modelList?.proposals[0]?.title).toBe("A migration in one weekend");
+    expect((await stored(server)).model?.runId).toBe(run.id);
+    expect(view.rules.proposals.length).toBeGreaterThan(0);
     // reading it again, or opening the page again, costs nothing
     await proposals(server);
     expect(mock.calls).toHaveLength(1);
@@ -275,11 +274,87 @@ describe.runIf(hasFfmpeg())("proposals of a project, and the model only on an ex
     await start(server, { llm: true });
     await server.app.post.idle();
     expect(mock.calls).toHaveLength(2);
-    // a new transcript replaces the model's list with the rules' by itself, still without a request
-    await writeTranscript(server, "Changed.");
-    expect((await proposals(server)).source).toBe("rule");
-    await writeTranscript(server);
     expect(mock.calls).toHaveLength(2);
+  });
+
+  it("keeps the model's list beside the rules' across a reload, an edit of the episode and propose again, says what the edit did to it, and replaces it only on the next priced click", async () => {
+    await writeTranscript(server);
+    const edl = async () => ((await api(server, "GET", url("/edl"), { token })).body as { rev: number }).rev;
+    const setCuts = async (removed: { s: number; e: number }[]) => expect((await api(server, "PUT", url("/edl"), { token, json: { baseRev: await edl(), removed } })).status).toBe(200);
+    await setCuts([]);
+    mock.calls.length = 0;
+    await start(server, { llm: true });
+    await server.app.post.idle();
+    expect(mock.calls).toHaveLength(1);
+    const made = (await proposals(server)).modelList;
+    if (!made) throw new Error("the model's list was not stored");
+    const only = made.proposals[0] as ClipSuggestion;
+    expect(made.proposals).toHaveLength(1);
+    expect(made.staleness).toEqual({ edited: false, transcriptChanged: false, outdated: [] });
+
+    // a reload and "propose again" (rules, no model): the list is still there, as it was made, beside the rules' own
+    expect((await proposals(server)).modelList).toEqual(made);
+    await start(server, { llm: false });
+    await server.app.post.idle();
+    const again = await proposals(server);
+    expect(again.modelList).toEqual(made);
+    expect(again.rules.proposals.length).toBeGreaterThan(0);
+    expect(mock.calls).toHaveLength(1);
+
+    // an edit that removes a stretch inside the model's excerpt: the list stays, says it was made before the edit, and marks that proposal
+    const part = (only.segments ?? [{ s: only.s, e: only.e }])[0] as { s: number; e: number };
+    await setCuts([{ s: part.s + 2000, e: part.s + 4000 }]);
+    const edited = await proposals(server);
+    expect(edited.modelList?.proposals.map((clip) => clip.id)).toEqual([only.id]);
+    expect(edited.modelList?.staleness).toEqual({ edited: true, transcriptChanged: false, outdated: [{ id: only.id, reason: "cut" }] });
+    expect((await stored(server)).model?.key.edlRev).toBeLessThan((await stored(server)).rules?.key.edlRev ?? 0);
+    await start(server, { llm: false });
+    await server.app.post.idle();
+    expect((await proposals(server)).modelList?.proposals.map((clip) => clip.id)).toEqual([only.id]);
+
+    // an edit elsewhere: the list says it was made before the edit, and nothing is marked
+    await setCuts([{ s: 0, e: 1000 }]);
+    expect((await proposals(server)).modelList?.staleness).toEqual({ edited: true, transcriptChanged: false, outdated: [] });
+
+    // a new transcript: the words may differ, so every proposal is marked and none is dropped
+    await writeTranscript(server, "Changed.");
+    const rewritten = (await proposals(server)).modelList;
+    expect(rewritten?.staleness).toMatchObject({ transcriptChanged: true, outdated: [{ id: only.id, reason: "transcript" }] });
+    await writeTranscript(server);
+
+    // a discard of a model proposal persists, across a reload and "propose again", like a rules proposal's
+    const before = await proposals(server);
+    expect(before.model.replaces).toEqual({ createdAtMs: made.createdAtMs, count: 1 });
+    const discarded = (await api(server, "POST", url("/clips/proposals/discard"), { token, json: { id: only.id, list: "model" } })).body as unknown as ProposalsView;
+    expect(discarded.modelList?.proposals).toEqual([]);
+    await start(server, { llm: false });
+    await server.app.post.idle();
+    const gone = await proposals(server);
+    expect(gone.modelList?.proposals).toEqual([]);
+    expect((await stored(server)).model?.discarded).toEqual([only.id]);
+    expect((await api(server, "POST", url("/clips/proposals/discard"), { token, json: { id: only.id, list: "other" } })).status).toBe(400);
+    expect(mock.calls).toHaveLength(1);
+
+    // the next priced click is the only thing that replaces the list: a new one, with no discards and current
+    await start(server, { llm: true });
+    await server.app.post.idle();
+    expect(mock.calls).toHaveLength(2);
+    const replaced = (await proposals(server)).modelList;
+    expect(replaced?.createdAtMs).toBeGreaterThan(made.createdAtMs);
+    expect(replaced?.proposals.map((clip) => clip.id)).toEqual([only.id]);
+    expect(replaced?.staleness).toEqual({ edited: false, transcriptChanged: false, outdated: [] });
+    await setCuts([]);
+  });
+
+  it("reads a list that an earlier version stored (one list, made by the model) as the model's list", async () => {
+    const file = path.join(server.dir, "post", SID, "shorts-proposals.json");
+    const current = await stored(server);
+    const old = current.model as NonNullable<ShortsProposalsFile["model"]>;
+    await writeFile(file, JSON.stringify({ schemaVersion: 1, source: "agent", ...old }));
+    const view = await proposals(server);
+    expect(view.modelList?.proposals.map((clip) => clip.id)).toEqual(old.proposals.map((clip) => clip.id));
+    expect(view.rules.proposals.length).toBeGreaterThan(0);
+    expect((await stored(server)).schemaVersion).toBe(2);
   });
 
   it("on a project with no run file, two requests that arrive together start one run and at most one model request", async () => {
@@ -364,10 +439,10 @@ describe.runIf(hasFfmpeg())("the transcript job proposes shorts when it succeeds
     expect(queued.status).toBe(202);
     await server.app.post.idle();
     const file = JSON.parse(await readFile(path.join(server.dir, "post", sid, "shorts-proposals.json"), "utf8")) as ShortsProposalsFile;
-    expect(file.source).toBe("rule");
-    expect(file.runId).toBeNull();
-    expect(file.proposals.length).toBeGreaterThanOrEqual(1);
-    expect(file.proposals.length).toBeLessThanOrEqual(AUTO_PROPOSALS_MAX);
+    expect(file.model).toBeNull();
+    expect(file.rules?.runId).toBeNull();
+    expect(file.rules?.proposals.length).toBeGreaterThanOrEqual(1);
+    expect(file.rules?.proposals.length).toBeLessThanOrEqual(AUTO_PROPOSALS_MAX);
     expect(mock.calls).toHaveLength(0);
   }, 120_000);
 });

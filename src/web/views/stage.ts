@@ -1,5 +1,6 @@
 import { keptDuration, toOutput, type Edl, type Range } from "../../shared/edl.js";
-import { segmentsAfterEdl } from "../../shared/segments.js";
+import { END_CARD_MS } from "../../shared/effects.js";
+import { excerptPieces } from "../../shared/segments.js";
 import type { TranscriptWord } from "../../shared/transcript.js";
 import type { Aspect } from "../../shared/layout.js";
 import type { ProjectFile } from "../../shared/project.js";
@@ -11,7 +12,7 @@ import type { EdlFile, ProjectApi } from "../lib/project-api.js";
 import { attachSkipPlayer, type SkipPlayer } from "../lib/skip-player.js";
 import { formatClock } from "../lib/time.js";
 import { t } from "../i18n/index.js";
-import { buildOverlayModel, type ClipOverlayModel } from "./caption-overlay.js";
+import { buildOverlayModel, NO_PREVIEW_EFFECTS, type ClipOverlayModel, type PreviewEffects } from "./caption-overlay.js";
 import { banner } from "./layout.js";
 import { combinePeaks, timeline, type Timeline } from "./timeline.js";
 
@@ -62,6 +63,8 @@ export interface ClipRequest {
   hook: string | null;
   /** The caption style of the render, or null for none. */
   captionStyle: string | null;
+  /** The effects the render would apply (none when absent); the preview draws them as it can. */
+  effects?: PreviewEffects;
 }
 
 /** A short that is being played as a preview: the segments left after the episode's cuts, the shape of the picture and what is drawn over it. */
@@ -90,6 +93,9 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
   let clip: ClipPlayback | null = null;
   /** The segment of `clip` that plays now. */
   let clipIndex = 0;
+  /** The end card holds the picture after the last excerpt: when it appeared (performance.now), and the frame that drives it. */
+  let endCardAt: number | null = null;
+  let endFrame = 0;
   let disposed = false;
 
   const tl = timeline({ durationMs, highlights: project.highlights.map((highlight) => highlight.atMs), onSeek: (ms) => seek(ms) });
@@ -100,8 +106,27 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
   const undoButton = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-ed-undo", onclick: () => edit.undo() }, t("pj.ed.undo"));
   const redoButton = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-ed-redo", onclick: () => edit.redo() }, t("pj.ed.redo"));
 
+  /** After the last excerpt the end card stays over the picture for as long as the render's card lasts, then the preview ends. The sound is stopped meanwhile (the card is silent). */
+  function holdEndCard(mine: ClipPlayback): void {
+    if (endCardAt !== null) return;
+    endCardAt = performance.now();
+    const step = (): void => {
+      endFrame = 0;
+      if (clip !== mine || endCardAt === null || disposed) return;
+      const elapsed = performance.now() - endCardAt;
+      if (elapsed >= END_CARD_MS) return setClip(null);
+      mine.overlay.endElapsedMs = elapsed;
+      for (const listener of [...listeners]) listener((mine.segments.at(-1)?.e ?? 0) + elapsed);
+      endFrame = requestAnimationFrame(step);
+    };
+    step();
+  }
+
   function setClip(next: ClipPlayback | null): void {
     if (next === clip) return;
+    cancelAnimationFrame(endFrame);
+    endFrame = 0;
+    endCardAt = null;
     clip = next;
     for (const listener of [...clipListeners]) listener(clip);
   }
@@ -114,7 +139,8 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
       if (ms < segment.e) break;
       const next = clip.segments[clipIndex + 1];
       if (!next) {
-        setClip(null);
+        if (clip.overlay.effects.endCard) holdEndCard(clip);
+        else setClip(null);
         audio.pause();
         break;
       }
@@ -146,12 +172,13 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
 
   function playClip(request: ClipRequest, aspect: Aspect): void {
     setClip(null);
-    const segments = segmentsAfterEdl(request.segments, edit.edl);
+    // the pieces left after the episode's cuts, with how many belong to each excerpt: a join with a transition is between excerpts only
+    const { pieces: segments, sizes } = excerptPieces(request.segments, edit.edl);
     const first = segments[0];
     if (!first) return;
     moveTo(first.s);
     clipIndex = 0;
-    const mine: ClipPlayback = { key: request.key, segments, aspect, overlay: buildOverlayModel(request.words, segments, request.captionStyle, request.hook) };
+    const mine: ClipPlayback = { key: request.key, segments, aspect, overlay: buildOverlayModel(request.words, segments, request.captionStyle, request.hook, request.effects ?? NO_PREVIEW_EFFECTS, sizes) };
     setClip(mine);
     showPreview();
     void audio.play().catch(() => {
@@ -185,7 +212,9 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
   audio.addEventListener("timeupdate", refresh);
   audio.addEventListener("seeked", refresh);
   // a pause by the user (or the end of the recording) ends a clip preview; the end of the clip itself is handled in `refresh`
-  audio.addEventListener("pause", () => setClip(null));
+  audio.addEventListener("pause", () => {
+    if (endCardAt === null) setClip(null);
+  });
   audio.addEventListener("loadedmetadata", refresh);
 
   // The waveform comes from the peaks of every audio track; the strip stays empty when they are not there (removed media).

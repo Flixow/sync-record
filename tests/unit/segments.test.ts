@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { adjustClip, clipLengthMs, clipSegments, clipText, splitSentences, type ClipSuggestion } from "../../src/shared/clips.js";
-import { MAX_SEGMENTS, parseSegments, scenesOnSegments, segmentsAfterEdl, segmentsBounds, segmentsId, segmentsLengthMs, snapSegments, wordsOnSegments } from "../../src/shared/segments.js";
+import { excerptPieces, MAX_SEGMENTS, parseSegments, scenesOnSegments, segmentsAfterEdl, segmentsBounds, segmentsId, segmentsLengthMs, snapSegments, wordsOnSegments } from "../../src/shared/segments.js";
 import type { Scene } from "../../src/shared/scenes.js";
 import { script, SPEAKERS, type Line } from "../support/talk.js";
 
@@ -101,5 +101,24 @@ describe("adjusting one excerpt of a compilation", () => {
     const text = clipText(words, clip, (pid) => pid);
     expect(text.indexOf("number 30")).toBeLessThan(text.indexOf("number 5 "));
     expect(text).toContain("…");
+  });
+});
+
+describe("excerpt pieces", () => {
+  it("groups the pieces an edit made of an excerpt, drops an excerpt that lies in a cut, and keeps the order", () => {
+    const edl = { removed: [{ s: 26_000, e: 27_000 }, { s: 40_000, e: 50_000 }] };
+    const out = excerptPieces([{ s: 20_000, e: 30_000 }, { s: 41_000, e: 45_000 }, { s: 2000, e: 5000 }], edl);
+    expect(out.pieces).toEqual([{ s: 20_000, e: 26_000 }, { s: 27_000, e: 30_000 }, { s: 2000, e: 5000 }]);
+    expect(out.sizes).toEqual([2, 1]);
+  });
+
+  it("only overlaps the joins between excerpts when the words are placed", () => {
+    const words = [{ t: "a", s: 21_000, e: 21_400 }, { t: "b", s: 28_000, e: 28_400 }, { t: "c", s: 3000, e: 3400 }].map((word) => ({ ...word, src: "s", pid: "p" }));
+    const pieces = [{ s: 20_000, e: 26_000 }, { s: 27_000, e: 30_000 }, { s: 2000, e: 5000 }];
+    // the cut between the first two pieces overlaps nothing; the join before the third piece (the second excerpt) overlaps by 300 ms
+    const placed = wordsOnSegments(words, pieces, 300, [2, 1]);
+    expect(placed.map((word) => word.s)).toEqual([1000, 7000, 8700 + 1000]);
+    // the same pieces as three excerpts overlap at both joins, as before
+    expect(wordsOnSegments(words, pieces, 300).map((word) => word.s)).toEqual([1000, 6700, 9400]);
   });
 });

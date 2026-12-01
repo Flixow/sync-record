@@ -5,6 +5,7 @@
 
 import { buildSignalContext, DEFAULT_SIGNAL_WEIGHTS, DIVERSITY_RATIO, pickDiverse, type SignalWeights } from "./clip-signals.js";
 import { keepOnly, type Edl, type Range } from "./edl.js";
+import type { ShortStyle } from "./effects.js";
 import { isBackchannel, ABBREVIATION_SOFT, ABBREVIATION_TITLES, capitalize, detectLanguage, joinWords, startsWithConnective, trimTo, type Lang } from "./lexicon.js";
 import { segmentsBounds, segmentsId, segmentsLengthMs } from "./segments.js";
 import { meanLevelDb, sentenceEnd, wordKey, type TranscriptWord } from "./transcript.js";
@@ -268,8 +269,10 @@ export interface ClipProject {
   e: number;
   preset: string;
   name: string;
-  /** The opening line of the short, in the model's words, when it wrote one. */
+  /** The hook text of the short: filled from the proposal (the model's or the rules' opening line, else the title) and editable. Empty: no hook card. Absent (saved before it was editable): the name. At most `HOOK_TEXT_MAX` characters. */
   hook?: string;
+  /** The effect choices and the caption preset; absent: the defaults (only the hook card). */
+  style?: ShortStyle;
   /** The excerpts of a compilation in playing order, as `ClipSuggestion.segments`; absent for one stretch. */
   segments?: Range[];
 }

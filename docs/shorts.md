@@ -13,7 +13,8 @@ flowchart LR
   F --> P[Proposal cards: the step opens with them]
   P -->|priced click, explicit| M[Model: JSON of shorts]
   M --> V[Validation against the transcript]
-  V --> F
+  V --> F2[(the model's list, kept beside the rules')]
+  F --- F2
   P --> C[Rough cut: ffmpeg, small, no captions]
   C --> A[Approve]
   A --> X[Render: captions, format, loudness]
@@ -26,13 +27,15 @@ flowchart LR
    scores below 0.6 times the first) and writes them to `shorts-proposals.json`. `GET /api/sessions/:sid/project/clips/proposals`
    returns them with the discarded ones left out and the price offer of the model (below); the step opens with the cards, no click.
    Stretches the episode edit removed are left out of the words the rules see.
-3. **Staleness.** The file carries a key `{transcript, edlRev}`: the first 16 hex digits of the SHA-1 of `transcript.json` and the
-   revision of `edl.json`. A read finds the key differing from the current one and recomputes by the rules before answering, so
-   a list made for an older transcript or an older cut is never shown as current (the ids a host discarded are carried over to the new list: a rule proposal keeps its id while its words are the same). The
-   page also asks again when the Shorts step is opened and when the transcript changes.
-4. **Discard** (`POST .../clips/proposals/discard {id}`) is stored in the file's `discarded` list and survives a reload. **Propose
-   again** (`POST .../clips/suggest` without `llm: true`) runs the rules again and shows the best of the rest: discarded ones are skipped.
-5. **Model, only on a priced click.** `POST /api/sessions/:sid/project/clips/suggest` with `llm: true` starts a run on the server (`src/server/post/shorts-suggest.ts`, stored in `shorts-suggest.json` next to the project) and answers at once with `{ run }`; `GET` returns the newest run (`running`, `done`, or `failed` with `transcript_missing`, `interrupted` or `server_error`). Any other body (no `llm`, `false`, a string) never reaches the model. One run per project, checked in memory before the run file is written: two requests that arrive together get the same run. The run makes one request (`src/server/post/shorts-agent.ts`); the proposals it makes replace the rules' list in `shorts-proposals.json` (`source: "agent"`) until the transcript or the edit changes, when the rules' list comes back. A failed run's retry button runs the rules again, never the model.
+3. **Staleness of the rules' list.** Both lists in the file carry a key `{transcript, edlRev}`: the first 16 hex digits of the SHA-1 of
+   `transcript.json` and the revision of `edl.json`. A read finds the rules' key differing from the current one and recomputes the
+   rules' list before answering, so a rules proposal is never shown for an older transcript or an older cut (the ids a host
+   discarded are carried over: a rule proposal keeps its id while its words are the same). The page also asks again when the Shorts step is opened and when the transcript changes.
+   **The model's list is never recomputed, replaced or removed by any of this** (see "The model's list" below).
+4. **Discard** (`POST .../clips/proposals/discard {list: "rule" | "model", id}`; `list` defaults to `rule`) is stored in the `discarded` list of
+   that list and survives a reload. **Propose again** (`POST .../clips/suggest` without `llm: true`) runs the rules again and shows the best
+   of the rest: discarded ones are skipped. It does not touch the model's list and does not call the model.
+5. **Model, only on a priced click.** `POST /api/sessions/:sid/project/clips/suggest` with `llm: true` starts a run on the server (`src/server/post/shorts-suggest.ts`, stored in `shorts-suggest.json` next to the project) and answers at once with `{ run }`; `GET` returns the newest run (`running`, `done`, or `failed` with `transcript_missing`, `interrupted` or `server_error`). Any other body (no `llm`, `false`, a string) never reaches the model. One run per project, checked in memory before the run file is written: two requests that arrive together get the same run. The run makes one request (`src/server/post/shorts-agent.ts`); the list it makes is stored as the model's list in `shorts-proposals.json` and replaces the model's earlier list, and only that one (the rules' list is not touched). The page says so before the click ("A new request replaces the model's list from ... "), next to the estimate.
    The model gets the transcript text and timings (speakers anonymised, flagged moments, the length), never audio or video.
    Stretches the episode edit removed are left out.
 6. **Validation** (`validateShorts`, `src/shared/shorts.ts`): see the README section "The shorts agent". The length is measured after the episode edit's cuts. Anything invalid is dropped
@@ -41,29 +44,52 @@ flowchart LR
    saved short plays the segments in order on the page's player (after the episode's cuts; a jump to the next segment at the end of one,
    stop at the end of the last) inside the 9:16 layout preview. Over the picture the overlay draws the caption events that
    `layoutCaptions(wordsOnSegments(...))` gives, at the boxes `captionPlacements` (the placement code behind `captionBoxes`) gives, with the
-   style chosen for the short (the default `clean` for a proposal) and, for the first two seconds, the hook card (the hook, or the title).
+   style chosen for the short (the default `clean` for a proposal) and, for the first two seconds, the hook card (the short's hook text, laid out by `hookCardLayout` as in the render).
+   For a saved short it also draws the effects the person chose, as the browser can ("Preview and render" below).
    It needs the editing copies and the transcript. It differs from the render by the browser's font rendering (no libass), the
-   480p pictures, the audio without loudness normalisation and fades, and a jump between segments that can overshoot by one frame; it
-   does not show render effects.
+   480p pictures, the audio without loudness normalisation and fades, and a jump between segments that can overshoot by one frame.
    **Rough cut** (`short-preview` job, `src/server/post/short-preview.ts`): ffmpeg joins the segments in the short's order
    from the editing copies (480p pictures and the mixed audio) into one 540x960 H.264/AAC file (`previews/<id>.mp4`, `.m4a` for an
    audio-only project). No captions, no loudness pass, no export record. The cut follows the episode edit and the scene layout.
    The editing copies are deleted after an export under the default retention (`keep-exports`), and the rough cuts with them;
    **Prepare again** on the details step brings them back.
-8. **Approve** saves a clip project (`clips.json`): `{ id, parentSid, s, e, preset, name, hook?, segments? }`. `s`/`e` are where the
-   short lies in the recording; `segments` (two or more, in playing order) is present only for a compilation.
+8. **Approve** saves a clip project (`clips.json`): `{ id, parentSid, s, e, preset, name, hook, style?, segments? }`. `s`/`e` are where the
+   short lies in the recording; `segments` (two or more, in playing order) is present only for a compilation. `hook` and `style` are
+   the choices of the short, below ("Stored with a short").
 9. **Render** is the existing `render` job with `params.segments` (or `params.range` for a single moment) plus the caption style and the
    vertical preset. Captions and the sidecar `.srt`/`.vtt` follow the short's own timeline.
 
 ## `shorts-proposals.json`
 
 ```json
-{"schemaVersion":1,"key":{"transcript":"9f2c0a41be77d1c3","edlRev":4},"createdAtMs":1796070000000,"source":"rule","runId":null,"proposals":[],"discarded":["clip-181440-213000"]}
+{"schemaVersion":2,
+ "rules":{"key":{"transcript":"9f2c0a41be77d1c3","edlRev":4},"createdAtMs":1796070000000,"runId":null,"proposals":[],"discarded":["clip-181440-213000"]},
+ "model":{"key":{"transcript":"9f2c0a41be77d1c3","edlRev":2},"createdAtMs":1796060000000,"runId":"3f9a1c","proposals":[],"discarded":[]}}
 ```
 
-`source` is `rule` or `agent`; `runId` is the model run that made an `agent` list (or the "propose again" run), `null` for the one the
-transcript job made. `proposals` are `ClipSuggestion`s as before; edits of a card's points (word by word) are not stored: they live
-on the page until the shorts are approved.
+`rules` is the rules' list (the transcript job's, or the "propose again" run's: `runId`); `model` is the list a priced click made, or
+`null`. `proposals` are `ClipSuggestion`s; edits of a card's points (word by word) are not stored: they live on the page until the
+shorts are approved. A file of the first schema (one list with `source: "rule" | "agent"`) is read as the list it was and written back in this shape.
+
+## The model's list
+
+A list the model made is paid for, so it is never thrown away by anything but the next priced click, and it is never shown as if it were
+current when it is not.
+
+- **Stored beside, not instead.** `ShortsProposals.storeModel` writes `model` and leaves `rules`; a rules run (`refresh`) writes `rules` and
+  leaves `model`. A failed model run (no usable answer) stores nothing: the earlier model list stays. The page shows two groups: the rules'
+  proposals, and "From the language model" under it.
+- **After a reload, an edit of the episode and "Propose again"** the list is read from the file as it was made. `GET .../clips/proposals`
+  returns it as `modelList` with `staleness`: `edited` (the file's `edlRev` is not the current one), `transcriptChanged` (the transcript hash
+  differs) and `outdated`, the proposals an excerpt of which crosses a range the episode edit removes now (`outdatedProposals`; with a
+  changed transcript every proposal, because the words cannot be checked). The step says so in words ("The episode was edited after this list was
+  made. N of its proposals now cross a cut ... The model was not asked again.") and marks each such proposal; it does not drop them. A proposal
+  that crosses a cut still previews and renders: the render plays it without the removed stretch (`segmentsAfterEdl`).
+- **Discards** of model proposals are stored in the model list's own `discarded` and survive a reload and "propose again".
+- **Replacement.** A new priced click replaces the list, including its discards. The page says so before the click, from `model.replaces`
+  (`{createdAtMs, count}`) of the same response, next to the estimate.
+- **Never without a click.** Nothing in this path calls the model: the counting stand-in in `tests/unit/post-shorts-proposals.test.ts` sees 0 requests for open,
+  reload, edit, "propose again" and the transcript hook, and one per priced click.
 
 ## The model's JSON
 
@@ -88,11 +114,14 @@ unchanged). Everything is ffmpeg and libass in the existing render, no new depen
 | E5 | Progress bar | `progressBar: true` | A white bar at the bottom edge, 10 px at 1080, that grows with `overlay x='-w+w*t/D'` (`drawbox` cannot take time in its width). |
 | E6 | End card | `endCard: {title, line}` | 1.5 s card (title and a line on a plain background, drawtext, Noto Sans) appended after the last frame, with 1.5 s of silence. Appended, not overlaid: an overlay would hide the last 1.5 s of the short. |
 
-Decisions: the transitions and the push-in work on the pieces of the kept list, so a cut of the episode inside one excerpt also becomes
-a join of the short (the doc's "never inside one excerpt" holds for the excerpts as the model or the rules chose them, not for an episode
-edit made inside one). The optional punch-in on the hook sentence is not built. The end card takes its two lines from the page (the
+Decisions: the transitions and the push-in work on **excerpts**, not on the pieces an episode edit makes of them (`excerptPieces`,
+`src/shared/segments.ts`). A cut of the episode inside one excerpt is a plain cut: no transition, and the push-in runs on across it
+instead of restarting. For two excerpts, the first split by an edit, the render has exactly one transition, at the join, and the file is
+the sum of the kept parts minus that one overlap (`tests/unit/post-shorts-effects.test.ts`). The audio joins the pieces of one
+excerpt first, then overlaps the excerpts (`audioProgramGraph`'s `sizes`), and `wordsOnSegments(..., overlapMs, sizes)` overlaps only
+those joins. The optional punch-in on the hook sentence is not built. The end card takes its two lines from the page (the
 short's name and a fixed line in the page's language); a project-level brand setting is not built. The panel's defaults add only the hook card;
-the preview in the browser does not draw the effects (it shows the captions and the hook card).
+the choices are stored with the short and the preview in the browser draws them ("Preview and render").
 
 **Measured** (`tests/unit/post-shorts-effects.test.ts`, printed as `effects bench:`, shared 4-core node under load, synthetic 1280x720
 recording; the numbers vary with the load of the shared node, so a range of runs is given):
@@ -109,9 +138,51 @@ A/V sync is the difference between where the barcode puts the picture of a tone 
 is heard, within one frame (33.3 ms) for a hard cut, a crossfade and a slide (measured: 7.6, 13.0 and 15.6 ms for the three tones of a hard cut and of a crossfade, 7.6, 13.0 and -17.7 ms for a slide). The test asserts the length (the sum of the excerpts less
 the overlaps, plus the end card) to within one frame and the caption boxes and the hook card inside the 9:16 safe area.
 
+## Stored with a short
+
+Everything the person chooses for a saved short is stored with it in `clips.json` (`ClipProject`, `src/shared/clips.ts`), on the server,
+so it survives a reload and a second browser, and is what both the preview and the render use. Other server code (the studio render of
+shorts) reads exactly these fields; read them through the helpers of `src/shared/effects.ts`, which fill the defaults:
+
+| Field | Type | Meaning | Default when absent |
+| --- | --- | --- | --- |
+| `hook` | string, at most 70 characters (`HOOK_TEXT_MAX`) | The hook text: filled from the proposal's hook (the title when it has none) when the short is approved, editable. An empty string is a choice: no hook card. | The short's `name` (a short saved before the field was editable): `hookTextOf` |
+| `style.hookCard` | boolean | The hook card over the first 2 s; with it on, an empty `hook` still means no card | `true` |
+| `style.captions` | caption preset id or `"off"` or `null` | The caption preset (`pop`, `clean`, ...) | `null`: `clean` when the project has a transcript, otherwise `off` |
+| `style.transitions` | `"cut" \| "crossfade" \| "slide"` | The join between excerpts (only a compilation has joins) | `"cut"` |
+| `style.pushIn` | boolean | Slow push-in on each excerpt | `false` |
+| `style.progressBar` | boolean | Progress bar | `false` |
+| `style.endCard` | boolean | The 1.5 s end card (title and a fixed line in the language of the page that orders the render) | `false` |
+
+`style` is absent while every choice is the default (the API does not store a style equal to the defaults). `effectsOfShort(clip, endLine)`
+turns a stored short into the `ShortEffects` the render takes (`hook` is `null` for an empty text or a switched-off card). The save is
+`PUT .../clips` on the revision the page knows; the API refuses a hook over 70 characters and a style with an unknown key, an unknown
+transition or an unknown caption preset (400 `invalid_field`).
+
+**The limit of the hook text.** The hook card is a box inside the safe area of 9:16 (864 px of 1080 at the top left, 54 px type, at most three
+lines). 70 characters of ordinary prose fill two or three lines; the card itself cuts at 90 characters and three lines, so a text of 70 never gets an
+ellipsis (`tests/unit/post-shorts-style.test.ts` lays out prose, Polish and an all-capitals text at the limit). The field has `maxlength` 70 and a counter.
+
+## Preview and render
+
+The 9:16 preview in the browser (no server render) draws the effects a short has chosen. It approximates the render; the step says so in one
+line (the hint in the Effects fold) and this is the list of the differences:
+
+| Effect | In the preview | In the render |
+| --- | --- | --- |
+| Pop captions | The word spoken now is coloured and held at 118 % for as long as it is spoken | The word is coloured and bumps to 118 % in 70 ms, back in 130 ms |
+| Hook card | The same lines and box (`hookCardLayout`), shown for 2 s, without the slide-in and the fade | Slides in from the left in 250 ms, fades out |
+| Push-in | The picture grows from 1.00 to 1.06 over each excerpt, restarting at the join between excerpts only; the captions do not scale | The same, by `scale` and `crop` before the captions are burned in |
+| Progress bar | A white bar, 10 px at 1080, filling over the short's own length | The same, over the program (the joins overlap, so the program is shorter by the overlaps) |
+| Crossfade at a join | A dip to dark of 0.3 s centred on the join, between excerpts only | `xfade=fade`: both excerpts visible for 0.3 s |
+| Slide at a join | A dark seam crossing the frame right to left in 0.25 s, between excerpts only | `xfade=slideleft`: the next excerpt pushes the last out |
+| End card | A still card with the title and the line for 1.5 s after the last excerpt, the sound stopped | Drawn with drawtext on a plain background, 1.5 s of silence |
+| Sound | The page's player on the mix: no loudness normalisation, no fades, no overlap at joins | Normalised, faded, overlapping at transitions |
+| Length | The sum of the excerpts: the joins do not overlap, so the time axis is longer by the overlaps | Shorter by the overlap of every join between excerpts |
+
 ## Hand-off to a caption and visual stage
 
-The hand-off is the approved clip project plus the `render` job parameters above: an ordered list of segments on the project timeline,
+The hand-off is the approved clip project (with its stored `hook` and `style`, above) plus the `render` job parameters above: an ordered list of segments on the project timeline,
 a title and a hook. Anything that polishes a short (animated captions, transitions, overlays) can take that list and the transcript and
 render on its own; the words of a short on its own timeline are `wordsOnSegments` (`src/shared/segments.ts`).
 

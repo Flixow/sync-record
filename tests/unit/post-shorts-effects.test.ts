@@ -4,7 +4,7 @@
 // and a barcode in the picture that says which source frame each output frame came from.
 
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { captionBoxes, captionStyleById, hookCardLayout, layoutCaptions, toAss } from "../../src/shared/captions.js";
@@ -12,6 +12,8 @@ import { END_CARD_MS, joinOverlapFrames, NO_EFFECTS, parseEffects } from "../../
 import { insideRect, safeArea } from "../../src/shared/safe-area.js";
 import { wordsOnSegments } from "../../src/shared/segments.js";
 import { issueToken } from "../../src/server/tokens.js";
+import { audioProgramGraph } from "../../src/server/post/render.js";
+import { programEffectsGraph, programFrames } from "../../src/server/post/render-effects.js";
 import { api, hasFfmpeg, SECRET, startServer, type TestServer } from "./helpers.js";
 import { audioOnsets, barcodeFrames, probeJson } from "../support/measure.js";
 import { makeSyntheticSession } from "../support/synthetic.js";
@@ -40,6 +42,27 @@ describe("effects parameters", () => {
     expect(joinOverlapFrames("crossfade", 30, [90])).toBe(0);
     expect(joinOverlapFrames("crossfade", 30, [90, 12])).toBe(4);
     expect(joinOverlapFrames("crossfade", 30, [90, 5])).toBe(0);
+  });
+});
+
+describe("transitions and the push-in belong between excerpts", () => {
+  it("the video graph has one join for two excerpts, however many pieces an edit made of the first", () => {
+    // two excerpts: the first is 270 + 90 frames in two pieces (frames of the excerpt, not of the piece), the second 90 frames
+    const graph = programEffectsGraph({ label: "[v]", canvas: { width: 1080, height: 1920 }, fps: 30, pieceFrames: [360, 90], overlapFrames: 9, transition: "crossfade", pushIn: true, progressBar: false });
+    expect(graph.lines.filter((line) => line.includes("xfade="))).toHaveLength(1);
+    expect(graph.lines.filter((line) => line.includes("trim=start_frame="))).toHaveLength(2);
+    expect(programFrames([360, 90], 9)).toBe(441);
+  });
+
+  it("the sound overlaps once: the pieces of one excerpt are joined plainly, then the excerpts are mixed with one delay", () => {
+    const kept = [{ s: 20_000, e: 26_000 }, { s: 27_000, e: 30_000 }, { s: 2000, e: 5000 }];
+    const audio = audioProgramGraph(1, kept, 40_000, undefined, undefined, 300, [2, 1]);
+    expect(audio.graph.match(/adelay=/g)).toHaveLength(1);
+    expect(audio.graph).toContain("concat=n=2:v=0:a=1,afade=t=out:st=8.700000:d=0.300000[g0]");
+    expect(audio.graph).toContain("[g0][g1]amix=inputs=2");
+    // without transitions the pieces are joined as before, whatever the excerpts
+    const plain = audioProgramGraph(1, kept, 40_000, undefined, undefined, 0, [2, 1]);
+    expect(plain.graph).toContain("[k0][k1][k2]concat=n=3:v=0:a=1[cat]");
   });
 });
 
@@ -117,6 +140,28 @@ describe.runIf(hasFfmpeg())("effects of a rendered short", () => {
     console.info(`effects bench: ${transitions} sync errors ${errors.map((e) => e.toFixed(1)).join(", ")} ms, wall ${out.wallMs} ms`);
     for (const error of errors) expect(Math.abs(error)).toBeLessThanOrEqual(FRAME_MS);
   }, 180_000);
+
+  it("an excerpt split by an edit of the episode and a second excerpt give exactly one transition, at the join: the length is the kept parts minus that one overlap", async () => {
+    // the episode edit removes 26 s to 27 s, inside the first excerpt (20 s to 30 s): it plays as 20 s to 26 s and 27 s to 30 s, a plain cut between them
+    await writeFile(path.join(dir(), "edl.json"), JSON.stringify({ schemaVersion: 1, rev: 1, updatedAtMs: 0, removed: [{ s: 26_000, e: 27_000 }] }));
+    try {
+      const segments = [{ s: 20_000, e: 30_000 }, { s: 2000, e: 5000 }];
+      const out = await render({ preset: "youtube-1080p30", segments, effects: { transitions: "crossfade", pushIn: true } });
+      // 6 s + 3 s + 3 s of sound and picture, less one 0.3 s overlap (the join between the excerpts); a transition at the cut inside the first excerpt would make it 11.4 s
+      expect(Math.abs(out.durationMs - 11_700)).toBeLessThanOrEqual(FRAME_MS + 1);
+      const probed = (await probeJson(out.file, ["-show_format"])) as { format: { duration: string } };
+      expect(Math.abs(Number(probed.format.duration) * 1000 - out.durationMs)).toBeLessThanOrEqual(FRAME_MS * 2);
+      // the tone of the first excerpt (25 s of the recording) plays 5 s in; the tone of the second (3 s) 1 s into an excerpt that starts at 9 s less the overlap
+      const tones = await audioOnsets(out.file);
+      expect(tones).toHaveLength(2);
+      [5000, 9700].forEach((expected, index) => expect(Math.abs((tones[index] as number) - expected), `tone ${index}`).toBeLessThanOrEqual(FRAME_MS + 40));
+      // with hard cuts the same short is the sum of the kept parts
+      const cut = await render({ preset: "youtube-1080p30", segments });
+      expect(Math.abs(cut.durationMs - 12_000)).toBeLessThanOrEqual(FRAME_MS + 1);
+    } finally {
+      await rm(path.join(dir(), "edl.json"), { force: true });
+    }
+  }, 240_000);
 
   it("the end card is appended after the program and the push-in and progress bar do not change its length", async () => {
     const out = await render({ preset: "youtube-1080p30", effects: { pushIn: true, progressBar: true, endCard: { title: "The late tone first", line: "Full episode in the description" } } });
