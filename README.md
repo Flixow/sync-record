@@ -343,8 +343,11 @@ the file is in the exports list. The **Export** panel gains burned-in captions i
 .vtt files are also written next to a video) and audio cleanup (level the speakers, reduce bleed between microphones, reduce
 background noise); every option is off by default, and the noise model is downloaded only when you ask for it. The
 **Publish** panel shows the chapters with YouTube's rules checked and a copy button, the title and description draft, and the
-thumbnails (a strip of ranked frames, a headline with ideas, then a picture you can download). The "language model"
-boxes of Publish and the scene-plan box of the layout editor are ticked by default when a model is configured (`LLM_URL`, or `LLM_PROVIDER=anthropic` with a key) and do nothing without one; untick a box to use the built-in rules for that request. The Shorts panel has no such box: the model is reached there only from its own button, which shows the estimated price first.
+thumbnails (a strip of ranked frames, a headline with ideas, then a picture you can download). Everything
+in them is made by built-in rules. The language model, where one is configured (`LLM_URL`, or `LLM_PROVIDER=anthropic` with a key), is reached only from
+a button that names it, one per use: "Title the chapters with the language model", "Write the title and description with the language model",
+"Ask the language model for headline ideas" (Publish) and "Choose the layouts with the language model" (the scene plan of the layout editor), plus the Shorts panel's
+own button, which shows the estimated price first. Every such button is off until pressed, says what it sends, and one click is one request; without a configured model it is disabled and says why.
 
 ### Thumbnails
 
@@ -361,8 +364,9 @@ and text step goes through three things:
    0.8 s either side of the picked one (a blink is over by then). The pictures live in `thumbs/<jobId>/` of the project; the
    newest 24 jobs are kept.
 2. **Headline.** At most five words. The ideas come from the words spoken at the frame: the first complete clause of the
-   sentence, keyword headlines (English and Polish), generic ones for a recording without speech; none repeats the title. With a
-   language model configured and the box ticked, one text-only request (the sentences around the frame and the title) returns
+   sentence, keyword headlines (English and Polish), generic ones for a recording without speech; none repeats the title. Opening the step, picking a frame
+   and a reload show the built-in ideas and make no model request. With a language model configured, the button "Ask the language model for
+   headline ideas" makes one text-only request (the sentences around the frame and the title) for the picked frame and returns
    three hooks; they are checked (five words, no title repeat, no duplicates) and the built-in ones fill the gaps. The letters
    are white or yellow. The headline takes the third opposite the speaker, left or right as you choose, and the top of a Short; the page
    shows it on the chosen frame the way the server will place it.
@@ -373,21 +377,25 @@ and text step goes through three things:
    goes behind the text only when the picture under it is bright (mean luma above 110).
 
 Routes of this step: `POST .../project/thumbnail/previews` (`{kind, around?}`, queues the frames job and answers 202 with it) and
-`POST .../project/thumbnail/hooks` (`{atMs, title?, llm?}`, answers `{hooks, sentence, title, llmUsed, llmAvailable, llmFailure}`);
+`POST .../project/thumbnail/hooks` (`{atMs, title?, llm?}`, answers `{hooks, sentence, title, llmUsed, llmAvailable, llmAsked, llmFailure}`; the model only with `llm: true`);
 the former `GET .../project/thumbnails` is gone.
 
 ### Optional language model
 
-Off unless a model is configured: `LLM_URL` is set, or `LLM_PROVIDER=anthropic` with a key. It is then used only for the
-request whose box is ticked (the boxes of Publish and the scene plan start ticked and an API request for them that omits `llm` uses the model too, `llm: false` opts out; the shorts are the exception: `POST /clips/suggest` asks the model only with `llm: true`). Five things use it, each with a built-in fallback: **assembling the shorts** (the shorts agent,
-below), retitling the chapters (start times and count never change), the title and description draft, the three
-**headline ideas** of a thumbnail, and a **scene-plan suggestion** (layout per stretch of the recording). Any failure (refused, timeout, overload, an answer that
+Off unless a model is configured: `LLM_URL` is set, or `LLM_PROVIDER=anthropic` with a key. It is then used only when a
+request says so with `llm: true` in the body of a POST, and the page sends that only from a button that names the language model
+(one click is one request, nothing is ticked by default). A GET never calls the model; a POST without the field, with `false` or with
+anything else gets the built-in rules. Five things use it, each with a built-in fallback: **assembling the shorts** (the shorts agent,
+below), the **chapter titles** (`POST /chapters`; start times and count never change; `GET /chapters` is the rules), the **title and description draft**
+(`POST /publish/draft`, one request), the three **headline ideas** of a thumbnail (`POST /thumbnail/hooks`), and a **scene-plan suggestion**
+(`POST /scenes/suggest`, layout per stretch of the recording). Opening a project, a step, the frame job, picking frames and a reload never call it
+(tests with a counting stand-in for the model server pin this: `tests/unit/post-model-on-click.test.ts`, `tests/e2e/model-on-click.spec.ts`). Any failure (refused, timeout, overload, an answer that
 does not validate) returns the built-in result and a short reason; nothing is retried.
 
 What the model receives: transcript text and timings (for the thumbnail headlines only the sentences around the chosen frame and the title) and, for the scene plan, a few numbers per stretch (speech, overlap and
 silence share, loudness, speaker changes, screen share yes/no). Never audio, video or frames. **The transcript text leaves
 this machine whenever the provider is not on it** (`anthropic`, or an `LLM_URL` that is not loopback or the Docker host); the
-boxes say so. Point it only at a service you may send it to.
+buttons say so. Point it only at a service you may send it to.
 
 The model chooses from a fixed list per stretch (never timestamps) and its layouts are written as ordinary scene overrides
 in one undoable step, so the plan stays hand-editable. Highlights and cut suggestions are only listed, never applied.

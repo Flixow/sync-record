@@ -17,6 +17,7 @@ import { clipOverlay } from "./caption-overlay.js";
 import { lookNoticeLines, projectHasStudio } from "../lib/look-notice.js";
 import { SCENE_LOOKS, type SceneLook } from "../../shared/studio-scene.js";
 import type { Stage } from "./stage.js";
+import { modelControl } from "./model-control.js";
 
 const ASPECTS: readonly Aspect[] = ["16:9", "9:16", "1:1"];
 const ASPECT_LABEL: Record<Aspect, MessageKey> = { "16:9": "pj.lay.aspect.wide", "9:16": "pj.lay.aspect.vertical", "1:1": "pj.lay.aspect.square" };
@@ -307,9 +308,11 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
 
   // ---- a suggested plan -------------------------------------------------------------------------------------------------
   let gone = false;
-  const sugLlm = h("input", { type: "checkbox", "data-testid": "pj-lay-suggest-llm" });
-  sugLlm.checked = settings.llm;
-  const sugButton = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-lay-suggest", onclick: () => void suggest() }, t("pj.lay.sug"));
+  const sugButton = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-lay-suggest", onclick: () => void suggest(false) }, t("pj.lay.sug"));
+  // the only place the scene plan can reach the language model: one request per click
+  const sugModel = modelControl("scenes", "pj-lay-suggest-llm", () => void suggest(true));
+  sugModel.configure(settings);
+  sugModel.allow(true, false);
   const sugHost = h("div", { class: "stack", "data-testid": "pj-lay-suggest-result" });
 
   const spanList = (title: MessageKey, spans: Span[], fromModel: boolean): HTMLElement | null =>
@@ -333,9 +336,9 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
           ),
         );
 
-  async function suggest(): Promise<void> {
+  async function suggest(wantModel: boolean): Promise<void> {
     sugButton.disabled = true;
-    const wantModel = sugLlm.checked;
+    sugModel.allow(true, true);
     try {
       const result = await api.suggestScenePlan(wantModel);
       if (gone) return;
@@ -344,14 +347,17 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
       state.addOverrides(result.overrides);
       const status = fromModel
         ? banner("info", result.overrides.length > 0 ? t("pj.lay.sug.applied", { count: result.overrides.length }) : t("pj.lay.sug.same"), "pj-lay-suggest-note")
-        : banner(wantModel ? "warn" : "info", wantModel ? t(result.llmAvailable ? "pj.lay.sug.failed" : "pj.lay.sug.unavailable") : t("pj.lay.sug.rules"), "pj-lay-suggest-note");
-      status.setAttribute("data-state", fromModel ? "used" : wantModel ? (result.llmAvailable ? "failed" : "unavailable") : "rules");
+        : banner(wantModel ? "warn" : "info", wantModel ? t("pj.lay.sug.failed") : t("pj.lay.sug.rules"), "pj-lay-suggest-note");
+      status.setAttribute("data-state", fromModel ? "used" : wantModel ? "failed" : "rules");
       const lists = [spanList("pj.lay.sug.highlights", result.highlights, fromModel), spanList("pj.lay.sug.cuts", result.cuts, fromModel)];
       setChildren(sugHost, status, ...(lists.every((list) => list === null) ? [h("p", { class: "hint" }, t("pj.lay.sug.none"))] : lists));
     } catch (error) {
       if (!gone) setChildren(sugHost, banner("error", error instanceof ApiError && error.code === "transcript_missing" ? t("pj.cl.needTranscript") : t("err.generic", { message: error instanceof Error ? error.message : "?" }), "pj-lay-suggest-error"));
     } finally {
-      if (!gone) sugButton.disabled = false;
+      if (!gone) {
+        sugButton.disabled = false;
+        sugModel.allow(true, false);
+      }
     }
   }
 
@@ -376,7 +382,8 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
       hasScreen ? h("label", { class: "check", "data-testid": "pj-lay-screen-off-row" }, screenOff, h("span", {}, t("pj.lay.screenOff"), h("span", { class: "hint ex-hint" }, t("pj.lay.screenOff.hint")))) : null,
     ),
     h("div", { class: "row editor-toolbar" }, undoButton, redoButton, clearButton, saveStatus),
-    h("div", { class: "row", "data-testid": "pj-lay-suggest-row" }, sugButton, h("label", { class: "check" }, sugLlm, h("span", {}, t("pj.lay.sug.llm"), h("span", { class: "hint ex-hint" }, t(settings.llmRemote ? "pj.lay.sug.hint.remote" : "pj.lay.sug.hint"))))),
+    h("div", { class: "row", "data-testid": "pj-lay-suggest-row" }, sugButton),
+    sugModel.el,
     sugHost,
     conflictHost,
     h("h4", {}, t("pj.lay.scenes")),

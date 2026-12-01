@@ -1,9 +1,10 @@
-import { formatChapters, MIN_CHAPTERS, type ChapterIssue } from "../../shared/chapters.js";
+import { MIN_CHAPTERS, type ChapterIssue } from "../../shared/chapters.js";
 import { copyField } from "../lib/clipboard.js";
 import { h, setChildren } from "../lib/dom.js";
 import type { ChaptersReport, ProjectApi, ProjectState, PublishDraftReport } from "../lib/project-api.js";
 import { t } from "../i18n/index.js";
 import { banner } from "./layout.js";
+import { modelControl } from "./model-control.js";
 import { thumbnailSection } from "./thumbnail-section.js";
 
 export interface PublishPanelHooks {
@@ -74,7 +75,7 @@ function copyButton(field: HTMLInputElement | HTMLTextAreaElement, testId: strin
 /**
  * Publishing helpers: the chapters of the edited program as YouTube wants them, a draft title and description, and the
  * thumbnail (thumbnail-section.ts). Everything is made on the server from the transcript and the recording; the local
- * language model is only asked when the user ticks the box.
+ * language model is only asked by the buttons that name it, one request per click (model-control.ts).
  */
 export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): PublishPanel {
   let ready = false;
@@ -84,7 +85,7 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
   let draft: PublishDraftReport | null = null;
   let drafting = false;
   let draftWithModel = false;
-  let initialised = false;
+  let titling = false;
   let disposed = false;
 
   const needTranscript = h("p", { class: "hint", "data-testid": "pj-pub-need-transcript", hidden: true }, t("pj.pub.needTranscript"));
@@ -98,15 +99,37 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
     if (!disposed) renderChapters();
   }
 
+  // the chapter titles by the language model: one request per click
+  const chaptersModel = modelControl("chapters", "pj-pub-chapters-llm", () => titleChapters());
+
+  function titleChapters(): void {
+    titling = true;
+    chaptersModel.allow(ready, true);
+    void hooks.run(async () => {
+      try {
+        chapters = await api.titleChapters();
+      } finally {
+        titling = false;
+        if (!disposed) {
+          chaptersModel.allow(ready, false);
+          renderChapters();
+        }
+      }
+    });
+  }
+
   function renderChapters(): void {
     const report = chapters;
     if (!report) {
       setChildren(chaptersHost);
       return;
     }
+    const note = report.llmAsked ? banner(report.llmUsed ? "info" : "warn", t(report.llmUsed ? "pj.pub.chapters.llm.used" : "pj.pub.chapters.llm.failed"), "pj-pub-chapters-llm-note") : null;
+    note?.setAttribute("data-state", report.llmUsed ? "used" : "failed");
     const text = readonlyArea(report.text, Math.min(12, Math.max(3, report.chapters.length)), "pj-pub-chapters-text", t("pj.pub.chapters"));
     setChildren(
       chaptersHost,
+      note,
       report.chapters.length === 0 ? h("p", { class: "hint", "data-testid": "pj-pub-chapters-none" }, t("pj.pub.chapters.none")) : text,
       report.validation.ok
         ? banner("ok", t("pj.pub.chapters.ok"), "pj-pub-chapters-ok")
@@ -116,26 +139,24 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
   }
 
   // title and description
-  const llmToggle = h("input", { type: "checkbox", "data-testid": "pj-pub-llm" });
-  const draftButton = h("button", { type: "button", class: "btn btn-primary", "data-testid": "pj-pub-draft", disabled: true, onclick: () => makeDraft() }, t("pj.pub.draft.make"));
+  const draftButton = h("button", { type: "button", class: "btn btn-primary", "data-testid": "pj-pub-draft", disabled: true, onclick: () => makeDraft(false) }, t("pj.pub.draft.make"));
+  const draftModel = modelControl("draft", "pj-pub-llm", () => makeDraft(true));
   const draftHost = h("div", { class: "stack", "data-testid": "pj-pub-draft-result" });
-  const llmHint = h("span", { class: "hint ex-hint", "data-testid": "pj-pub-llm-hint" }, t("pj.pub.llm.hint"));
 
-  function makeDraft(): void {
+  function makeDraft(model: boolean): void {
     drafting = true;
     draftButton.disabled = true;
+    draftModel.allow(ready, true);
     renderDraft();
     void hooks.run(async () => {
       try {
-        draftWithModel = llmToggle.checked;
-        draft = await api.publishDraft(draftWithModel);
-        // chapters the model retitled replace the list shown above, so the list and the description agree
-        if (draft.llmUsed && chapters) chapters = { chapters: draft.chapters, validation: draft.validation, text: formatChapters(draft.chapters), llmUsed: draft.llmUsed, llmAvailable: draft.llmAvailable };
+        draftWithModel = model;
+        draft = await api.publishDraft(model);
       } finally {
         drafting = false;
         if (!disposed) {
-          renderChapters();
           draftButton.disabled = !ready;
+          draftModel.allow(ready, false);
           renderDraft();
         }
       }
@@ -152,10 +173,10 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
       setChildren(draftHost);
       return;
     }
-    const llm = result.llmUsed ? "used" : result.llmAvailable ? "failed" : "unavailable";
+    const llm = result.llmUsed ? "used" : "failed";
     const description = readonlyArea(result.draft.description, 10, "pj-pub-description", t("pj.pub.description"));
     const tags = readonlyInput(result.draft.tags.join(", "), "pj-pub-tags", t("pj.pub.tags"));
-    const note = draftWithModel ? banner(llm === "used" ? "info" : "warn", t(`pj.pub.llm.${llm}`), "pj-pub-llm-note") : null;
+    const note = draftWithModel ? banner(llm === "used" ? "info" : "warn", t(llm === "used" ? "pj.pub.llm.used" : "pj.pub.llm.failed"), "pj-pub-llm-note") : null;
     note?.setAttribute("data-state", llm);
     setChildren(
       draftHost,
@@ -174,8 +195,7 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
   }
 
   // thumbnail
-  const thumbnail = thumbnailSection(api, { run: hooks.run, useModel: () => llmToggle.checked, title: () => draft?.draft.titles[0] });
-  llmToggle.addEventListener("change", () => thumbnail.refreshIdeas());
+  const thumbnail = thumbnailSection(api, { run: hooks.run, title: () => draft?.draft.titles[0] });
 
   function update(next: ProjectState): void {
     ready = next.project.transcript.status === "done";
@@ -183,11 +203,10 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
     needTranscript.hidden = ready;
     refreshButton.disabled = !ready;
     draftButton.disabled = !ready || drafting;
-    if (!initialised) {
-      llmToggle.checked = next.settings.llm;
-      llmHint.textContent = t(next.settings.llmRemote ? "pj.pub.llm.hint.remote" : "pj.pub.llm.hint");
-      initialised = true;
-    }
+    chaptersModel.configure(next.settings);
+    chaptersModel.allow(ready, titling);
+    draftModel.configure(next.settings);
+    draftModel.allow(ready, drafting);
     if (ready) {
       const at = String(next.project.transcript.atMs);
       if (at !== chaptersKey) {
@@ -206,12 +225,13 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
     { class: "stack", "data-testid": "pj-publish" },
     h("p", { class: "hint" }, t("pj.pub.lead")),
     needTranscript,
-    h("div", { class: "ex-block", "data-testid": "pj-pub-chapters-block" }, h("div", { class: "row" }, h("h4", {}, t("pj.pub.chapters")), refreshButton), h("p", { class: "hint" }, t("pj.pub.chapters.hint")), chaptersHost),
+    h("div", { class: "ex-block", "data-testid": "pj-pub-chapters-block" }, h("div", { class: "row" }, h("h4", {}, t("pj.pub.chapters")), refreshButton), h("p", { class: "hint" }, t("pj.pub.chapters.hint")), chaptersModel.el, chaptersHost),
     h(
       "div",
       { class: "ex-block", "data-testid": "pj-pub-draft-block" },
       h("h4", {}, t("pj.pub.draft")),
-      h("div", { class: "row" }, draftButton, h("label", { class: "check" }, llmToggle, h("span", {}, t("pj.pub.llm"), llmHint))),
+      h("div", { class: "row" }, draftButton),
+      draftModel.el,
       draftHost,
     ),
     thumbnail.el,

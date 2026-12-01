@@ -184,33 +184,32 @@ describe.runIf(hasFfmpeg())("project API through a fake gateway", () => {
     expect((project.body as { settings: { llm: boolean; llmRemote: boolean } }).settings).toMatchObject({ llm: true, llmRemote: false });
   });
 
-  it("retitles the chapters (times and count unchanged), writes the draft and says the model was used", async () => {
-    const plain = (await api(server, "GET", url("/chapters?llm=0"), { token })).body as { chapters: { startMs: number; title: string }[]; llmUsed: boolean };
+  it("titles the chapters on a click only (times and count unchanged); a read gives the rules' titles and makes no request", async () => {
+    gateway.calls.length = 0;
+    const plain = (await api(server, "GET", url("/chapters"), { token })).body as { chapters: { startMs: number; title: string }[]; llmUsed: boolean; llmAsked: boolean };
     expect(plain.llmUsed).toBe(false);
+    expect(plain.llmAsked).toBe(false);
+    expect(gateway.calls.length).toBe(0);
+    const response = await api(server, "POST", url("/chapters"), { token, json: { llm: true } });
+    const body = response.body as { chapters: { startMs: number; title: string }[]; validation: { ok: boolean }; text: string; llmUsed: boolean; llmFailure: string | null };
+    expect(gateway.calls.length).toBe(1);
+    expect(body.llmUsed).toBe(true);
+    expect(body.llmFailure).toBeNull();
+    expect(body.chapters.map((chapter) => chapter.startMs)).toEqual(plain.chapters.map((chapter) => chapter.startMs));
+    expect(body.chapters.map((chapter) => chapter.title)).toEqual(plain.chapters.map((_, index) => `Gateway chapter ${index + 1}`));
+    expect(body.text).toContain("Gateway chapter 1");
+    expect(body.validation.ok).toBe(true);
+  });
+
+  it("writes the draft with one request on a click and says the model was used", async () => {
+    gateway.calls.length = 0;
     const response = await api(server, "POST", url("/publish/draft"), { token, json: { language: "en", llm: true } });
-    const body = response.body as { draft: { titles: string[]; description: string }; chapters: { startMs: number; title: string }[]; validation: { ok: boolean }; llmUsed: boolean; llmFailure: string | null };
+    const body = response.body as { draft: { titles: string[]; description: string }; llmUsed: boolean; llmFailure: string | null };
+    expect(gateway.calls.length).toBe(1);
     expect(body.llmUsed).toBe(true);
     expect(body.llmFailure).toBeNull();
     expect(body.draft.titles[0]).toBe("Gateway title one");
-    expect(body.chapters.map((chapter) => chapter.startMs)).toEqual(plain.chapters.map((chapter) => chapter.startMs));
-    expect(body.chapters.map((chapter) => chapter.title)).toEqual(plain.chapters.map((_, index) => `Gateway chapter ${index + 1}`));
-    expect(body.validation.ok).toBe(true);
-    expect(body.draft.description).toContain("Gateway chapter 1");
     expect(body.draft.description).toContain("A summary written by the gateway.");
-  });
-
-  it("titles the chapters list the page shows with the model too, once per distinct list", async () => {
-    const plain = (await api(server, "GET", url("/chapters?llm=0"), { token })).body as { chapters: { startMs: number; title: string }[] };
-    gateway.calls.length = 0;
-    const first = (await api(server, "GET", url("/chapters"), { token })).body as { chapters: { startMs: number; title: string }[]; llmUsed: boolean; text: string };
-    expect(first.llmUsed).toBe(true);
-    expect(first.chapters.map((chapter) => chapter.startMs)).toEqual(plain.chapters.map((chapter) => chapter.startMs));
-    expect(first.chapters.map((chapter) => chapter.title)).toEqual(plain.chapters.map((_, index) => `Gateway chapter ${index + 1}`));
-    expect(first.text).toContain("Gateway chapter 1");
-    const calls = gateway.calls.length;
-    expect(calls).toBeGreaterThan(0);
-    await api(server, "GET", url("/chapters"), { token });
-    expect(gateway.calls.length).toBe(calls);
   });
 
   it("suggests a scene plan: valid layouts become overrides, an invalid one is dropped, a highlight is advisory, the saved plan is untouched", async () => {
@@ -237,21 +236,18 @@ describe.runIf(hasFfmpeg())("project API through a fake gateway", () => {
     expect(after.plan.overrides).toEqual(before.plan.overrides);
   });
 
-  it("uses the model for the scene plan and the publish draft when the request does not say, for the clips only with llm: true, and makes no request with llm: false", async () => {
+  it("makes no request for the scene plan, the chapters, the draft or the hooks unless the body says llm: true, and for the clips likewise", async () => {
     gateway.calls.length = 0;
-    const scene = (await api(server, "POST", url("/scenes/suggest"), { token, json: {} })).body as { source: string };
-    const draft = (await api(server, "POST", url("/publish/draft"), { token, json: { language: "en" } })).body as { llmUsed: boolean };
-    await suggestShorts(server, url("/clips/suggest"), token, { limit: 3, llm: true });
-    expect(scene.source).toBe("llm");
-    expect(draft.llmUsed).toBe(true);
-    // the scene plan, the chapter titles, the draft and the clips: at least one request each
-    expect(gateway.calls.length).toBeGreaterThanOrEqual(4);
-    const calls = gateway.calls.length;
-    const optedOut = (await api(server, "POST", url("/scenes/suggest"), { token, json: { llm: false } })).body as { source: string };
-    expect(optedOut.source).toBe("rules");
-    expect(((await api(server, "POST", url("/publish/draft"), { token, json: { language: "en", llm: false } })).body as { llmUsed: boolean }).llmUsed).toBe(false);
-    await suggestShorts(server, url("/clips/suggest"), token, { limit: 3, llm: false });
-    expect(gateway.calls.length).toBe(calls);
+    const unasked: unknown[] = [undefined, {}, { llm: false }, { llm: "true" }, { llm: 1 }, { llm: null }];
+    for (const json of unasked) {
+      const scene = (await api(server, "POST", url("/scenes/suggest"), { token, json: json ?? {} })).body as { source: string };
+      expect(scene.source).toBe("rules");
+      expect(((await api(server, "POST", url("/publish/draft"), { token, json: { language: "en", ...(json as object | undefined) } })).body as { llmUsed: boolean }).llmUsed).toBe(false);
+      expect(((await api(server, "POST", url("/chapters"), { token, json: json ?? {} })).body as { llmUsed: boolean }).llmUsed).toBe(false);
+      expect(((await api(server, "POST", url("/thumbnail/hooks"), { token, json: { atMs: 4000, ...(json as object | undefined) } })).body as { llmUsed: boolean }).llmUsed).toBe(false);
+      await suggestShorts(server, url("/clips/suggest"), token, { limit: 3, ...(json as object | undefined) });
+    }
+    expect(gateway.calls.length).toBe(0);
   });
 
   it("falls back to the rules, with a reason code, when the gateway refuses, is overloaded, answers rubbish or is gone", async () => {

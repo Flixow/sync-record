@@ -30,7 +30,7 @@ export const NOT_RECORDING_RULE: NotRecordingRule = {
   windowSeconds: 180,
   returnAfterMs: 5 * 60 * 1000,
   maxShows: 2,
-  fewSecondsBelow: 10,
+  fewSecondsBelow: 60,
   readyAtLeastMs: 30 * 1000,
 };
 

@@ -13,17 +13,16 @@ import { formatClock } from "../lib/time.js";
 import { t } from "../i18n/index.js";
 import { failureBanner, progressBar } from "./job-status.js";
 import { banner } from "./layout.js";
+import { modelControl } from "./model-control.js";
 
 const KINDS: ThumbnailKind[] = ["video", "short"];
 const ACTIVE = new Set(["queued", "running"]);
-/** Headline ideas are asked for this long after the last frame was picked, so flipping through frames does not ask the model for each. */
+/** Headline ideas (the rules' own) are made this long after the last frame was picked, so flipping through frames does not make one per frame. */
 const IDEAS_DELAY_MS = 400;
 
 export interface ThumbnailSectionHooks {
   /** Runs a call that changes the project or reads from it: shows its error and refreshes the page's state. */
   run: (action: () => Promise<unknown>) => Promise<void>;
-  /** Whether the language model may write the headline ideas: the page's checkbox. */
-  useModel: () => boolean;
   /** The draft title the ideas must not repeat, when there is one. */
   title: () => string | undefined;
 }
@@ -32,8 +31,6 @@ export interface ThumbnailSection {
   el: HTMLElement;
   /** The page's latest state, whether the transcript is done and whether the recording has a picture. */
   update(state: ProjectState, ready: boolean, picture: boolean): void;
-  /** The page's checkbox for the model changed: ask for ideas again. */
-  refreshIdeas(): void;
   dispose(): void;
 }
 
@@ -83,6 +80,8 @@ export function thumbnailSection(api: ProjectApi, hooks: ThumbnailSectionHooks):
   const input = h("input", { type: "text", maxlength: String(HOOK_MAX_CHARS), placeholder: t("thumb.headline.placeholder"), "data-testid": "pj-pub-thumb-text", "aria-label": t("thumb.headline"), oninput: () => onTyped() });
   const counter = h("span", { class: "hint", "data-testid": "pj-pub-thumb-words" });
   const ideasHost = h("div", { class: "stack", "data-testid": "pj-pub-hooks" });
+  // the only place the headline ideas can reach the language model: one request per click, for the picked frame
+  const ideasModel = modelControl("hooks", "pj-pub-hooks-llm", () => askModelForIdeas());
   const colorButtons = THUMBNAIL_COLORS.map((value) =>
     h(
       "button",
@@ -134,6 +133,7 @@ export function thumbnailSection(api: ProjectApi, hooks: ThumbnailSectionHooks):
     stage,
     h("div", { class: "field" }, h("span", {}, t("thumb.headline")), input, counter),
     ideasHost,
+    ideasModel.el,
     h("div", { class: "row", role: "group", "aria-label": t("thumb.color") }, h("span", { class: "hint" }, t("thumb.color")), ...colorButtons),
     sideRow,
     shortNote,
@@ -261,6 +261,7 @@ export function thumbnailSection(api: ProjectApi, hooks: ThumbnailSectionHooks):
     kind = next;
     picked = null;
     nearbyFor = null;
+    ideasModel.allow(false, false);
     kindButtons.forEach((button, index) => button.setAttribute("aria-pressed", String(KINDS[index] === kind)));
     sideRow.hidden = kind === "short";
     shortNote.hidden = kind !== "short";
@@ -353,17 +354,28 @@ export function thumbnailSection(api: ProjectApi, hooks: ThumbnailSectionHooks):
     );
   }
 
-  /** Asks for headline ideas for the picked frame once the picking has settled; an answer for a frame that is no longer picked is dropped. */
+  /** Makes the rules' headline ideas for the picked frame once the picking has settled; an answer for a frame that is no longer picked is dropped. */
   function scheduleIdeas(): void {
     if (!ready || !picture || picked === null) return;
     const atMs = picked;
-    const model = hooks.useModel();
-    const key = `${atMs}|${model}`;
+    const key = String(atMs);
     if (key === ideasKey) return;
     ideasKey = key;
+    requestIdeas(atMs, false, IDEAS_DELAY_MS);
+  }
+
+  /** The click on the model control: one request to the language model for the picked frame. */
+  function askModelForIdeas(): void {
+    if (!ready || !picture || picked === null) return;
+    ideasKey = String(picked);
+    requestIdeas(picked, true, 0);
+  }
+
+  function requestIdeas(atMs: number, model: boolean, delayMs: number): void {
     const seq = ++ideasSeq;
     window.clearTimeout(ideasTimer);
     ideasStatus = "loading";
+    ideasModel.allow(ready && picture && picked !== null, true);
     renderIdeas();
     ideasTimer = window.setTimeout(() => {
       void api
@@ -380,9 +392,11 @@ export function thumbnailSection(api: ProjectApi, hooks: ThumbnailSectionHooks):
           ideasStatus = "failed";
         })
         .finally(() => {
-          if (!disposed && seq === ideasSeq) renderIdeas();
+          if (disposed || seq !== ideasSeq) return;
+          ideasModel.allow(ready && picture && picked !== null, false);
+          renderIdeas();
         });
-    }, IDEAS_DELAY_MS);
+    }, delayMs);
   }
 
   // ---- the picture ----
@@ -451,6 +465,8 @@ export function thumbnailSection(api: ProjectApi, hooks: ThumbnailSectionHooks):
     state = next;
     ready = isReady;
     picture = hasPicture;
+    ideasModel.configure(next.settings);
+    ideasModel.allow(ready && picture && picked !== null, ideasStatus === "loading");
     noPicture.hidden = picture;
     controls.hidden = !picture;
     if (!initialised) {
@@ -479,10 +495,6 @@ export function thumbnailSection(api: ProjectApi, hooks: ThumbnailSectionHooks):
   return {
     el,
     update,
-    refreshIdeas() {
-      ideasKey = "";
-      scheduleIdeas();
-    },
     dispose() {
       disposed = true;
       window.clearTimeout(ideasTimer);
