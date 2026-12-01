@@ -22,7 +22,7 @@ export interface ParticipantRecord {
   seat?: number;
   /** Generation of the participant's tokens: bumping it revokes every token issued before. Absent = 0. */
   tokenGen?: number;
-  /** Start of the bounded token lifetime (first issue, or the last revocation or claim). Absent = joinedAtMs. */
+  /** Start of the bounded token lifetime (first issue, or the last revocation or claim). Absent in older sessions: set at the next token issue. */
   tokenSinceMs?: number;
 }
 

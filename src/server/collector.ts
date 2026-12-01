@@ -950,10 +950,15 @@ export class Collector {
     return this.inviteToken(record.id, latest);
   }
 
-  /** Renewal never goes past the participant's absolute cap: `tokenSinceMs` (first issue, last revocation or claim) plus TOKEN_MAX_LIFETIME_HOURS. */
+  /**
+   * Renewal never goes past the participant's absolute cap: `tokenSinceMs` (first issue, last revocation or claim) plus
+   * TOKEN_MAX_LIFETIME_HOURS. A participant saved before the cap existed starts it at this issue (stored with the next save),
+   * so an upgrade does not end the sign-ins of people who joined long ago.
+   */
   private participantToken(sid: string, participant: ParticipantRecord): string {
     const now = Date.now();
-    const cap = (participant.tokenSinceMs ?? participant.joinedAtMs) + this.config.tokenMaxLifetimeMs;
+    participant.tokenSinceMs ??= now;
+    const cap = participant.tokenSinceMs + this.config.tokenMaxLifetimeMs;
     return issueToken(this.config.tokenSecret, {
       sid,
       role: "participant",
