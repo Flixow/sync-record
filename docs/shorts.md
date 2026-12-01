@@ -176,7 +176,7 @@ line (the hint in the Effects fold) and this is the list of the differences:
 | Progress bar | A white bar, 10 px at 1080, filling over the short's own length | The same, over the program (the joins overlap, so the program is shorter by the overlaps) |
 | Crossfade at a join | A dip to dark of 0.3 s centred on the join, between excerpts only | `xfade=fade`: both excerpts visible for 0.3 s |
 | Slide at a join | A dark seam crossing the frame right to left in 0.25 s, between excerpts only | `xfade=slideleft`: the next excerpt pushes the last out |
-| End card | A still card with the title and the line for 1.5 s after the last excerpt, the sound stopped | Drawn with drawtext on a plain background, 1.5 s of silence |
+| End card | A still card with the title (cut at 48 characters, as the file does) and the line for 1.5 s after the last excerpt, the sound stopped; wrapped, not shrunk to one line | Drawn with drawtext on a plain background, 1.5 s of silence |
 | Sound | The page's player on the mix: no loudness normalisation, no fades, no overlap at joins | Normalised, faded, overlapping at transitions |
 | Length | The sum of the excerpts: the joins do not overlap, so the time axis is longer by the overlaps | Shorter by the overlap of every join between excerpts |
 

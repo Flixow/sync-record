@@ -604,7 +604,8 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
       failureBlock(),
       result ? modelNote(result) : null,
       ready ? group("rule") : null,
-      ready && view?.modelList ? group("model") : null,
+      // a list that was paid for stays on the page while the transcript is made again or has failed
+      view?.modelList ? group("model") : null,
     );
     syncCardRenders();
   }
@@ -736,9 +737,10 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
         captionStyle: captions.value,
         effects: {
           transitions: several ? (joins.value as JoinTransition) : "cut",
-          pushIn: boxes.get("pushIn")?.checked ?? false,
-          progressBar: boxes.get("progressBar")?.checked ?? false,
-          endCard: boxes.get("endCard")?.checked ? { title: clip.name.trim(), line: t("pj.cl.fx.endLine") } : null,
+          // an audio-only format has none of the effects (the render sends none)
+          pushIn: video && (boxes.get("pushIn")?.checked ?? false),
+          progressBar: video && (boxes.get("progressBar")?.checked ?? false),
+          endCard: video && boxes.get("endCard")?.checked ? { title: clip.name.trim().slice(0, 48), line: t("pj.cl.fx.endLine") } : null,
         },
       };
     };

@@ -832,7 +832,7 @@ export const en = {
   "pj.cl.discard": "Discard",
   "pj.cl.handoff": "An approved short goes on to the caption stage: pick the captions, the format and the effects, then render it. Effects are simple ones (hook card, join transitions, push-in, progress bar, end card); 3D and studio effects are not part of this version.",
   "pj.cl.fx.title": "Effects",
-  "pj.cl.fx.hint": "Your choices are saved with the short. The preview draws them as the browser can; the render is the exact result. A crossfade shows as a dip and a slide as a moving seam at the join, the push-in and the bar follow each excerpt, and the curves differ from the file. The defaults add only the hook card over the first two seconds.",
+  "pj.cl.fx.hint": "Your choices are saved with the short. The preview draws them as the browser can; the render is the exact result. A crossfade shows as a dip and a slide as a moving seam at the join, the push-in restarts at each excerpt and the bar fills over the whole short. The pop of a caption is held, not bumped; the sound has no loudness pass, fades or overlap, so the preview is longer than the file by the overlaps; a long end-card title is cut in the file. The defaults add only the hook card over the first two seconds.",
   "pj.cl.fx.hook": "Hook card over the first 2 seconds",
   "pj.cl.fx.joins": "Joins between excerpts",
   "pj.cl.fx.joinsOne": "Only a short of several excerpts has joins",

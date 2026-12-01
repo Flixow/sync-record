@@ -668,7 +668,7 @@ export const pl: Record<MessageKey, string> = {
   "pj.cl.discard": "Odrzuć",
   "pj.cl.handoff": "Zatwierdzony short trafia do etapu napisów: wybierz napisy, format i efekty, potem go wyrenderuj. Efekty są proste (karta z hookiem, przejścia między fragmentami, powolne przybliżenie, pasek postępu, plansza końcowa); efektów 3D i studyjnych w tej wersji nie ma.",
   "pj.cl.fx.title": "Efekty",
-  "pj.cl.fx.hint": "Twoje wybory zapisują się razem z shortem. Podgląd rysuje je tak, jak potrafi przeglądarka; dokładny wynik daje render. Płynne przejście widać jako przyciemnienie, a przesunięcie jako przesuwającą się krawędź na złączeniu; przybliżenie i pasek idą za fragmentem, a krzywe różnią się od pliku. Domyślnie dochodzi tylko karta z haczykiem przez pierwsze dwie sekundy.",
+  "pj.cl.fx.hint": "Twoje wybory zapisują się razem z shortem. Podgląd rysuje je tak, jak potrafi przeglądarka; dokładny wynik daje render. Płynne przejście widać jako przyciemnienie, a przesunięcie jako przesuwającą się krawędź na złączeniu; przybliżenie zaczyna się od nowa w każdym fragmencie, a pasek wypełnia się przez cały short. Pop napisu jest podtrzymany, a nie „odbijany”; dźwięk nie ma normalizacji, zaniku ani nakładania, więc podgląd jest dłuższy od pliku o nakładki; długi tytuł planszy końcowej plik ucina. Domyślnie dochodzi tylko karta z haczykiem przez pierwsze dwie sekundy.",
   "pj.cl.fx.hook": "Karta z hookiem przez pierwsze 2 sekundy",
   "pj.cl.fx.joins": "Złączenia między fragmentami",
   "pj.cl.fx.joinsOne": "Złączenia ma tylko short z kilku fragmentów",
