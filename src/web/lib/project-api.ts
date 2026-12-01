@@ -6,7 +6,7 @@ import type { JobRecord, ProjectFile } from "../../shared/project.js";
 import type { PublishDraft, ThumbnailKind } from "../../shared/publish.js";
 import type { Span } from "../../shared/scene-plan.js";
 import type { Scene, SceneOverride, ScenePlan } from "../../shared/scenes.js";
-import type { ProposalsView } from "../../shared/shorts-proposals.js";
+import type { ProposalList, ProposalsView } from "../../shared/shorts-proposals.js";
 import type { ShortsRun } from "../../shared/shorts-run.js";
 import type { Silence } from "../../shared/silence.js";
 import type { PartialTranscript, TranscriptFile } from "../../shared/transcript.js";
@@ -195,7 +195,7 @@ export class ProjectApi implements EdlBackend, ScenesBackend {
   /** The proposals the server keeps (recomputed first when the transcript or the episode edit changed), and what asking the model would cost. */
   proposals = () => call<ProposalsView>(this.token, "GET", this.path("/clips/proposals"));
   /** Discards one proposal for good; answers with the list as it is now. */
-  discardProposal = (id: string) => call<ProposalsView>(this.token, "POST", this.path("/clips/proposals/discard"), { id });
+  discardProposal = (list: ProposalList, id: string) => call<ProposalsView>(this.token, "POST", this.path("/clips/proposals/discard"), { list, id });
   /** The newest run of "Suggest shorts" of the project, finished or not (null: none yet). */
   shortsRun = () => call<{ run: ShortsRun | null }>(this.token, "GET", this.path("/clips/suggest"));
   chapters = () => call<ChaptersReport>(this.token, "GET", this.path("/chapters"));

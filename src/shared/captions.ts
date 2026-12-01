@@ -313,7 +313,7 @@ function geometryOf(canvas: Canvas, style: CaptionStyle): Geometry {
 }
 
 /** The bump of the "pop" preset: the word grows to this percentage in POP_UP_MS, then settles back in POP_DOWN_MS. */
-const POP_SCALE = 118;
+export const POP_SCALE = 118;
 const POP_UP_MS = 70;
 const POP_DOWN_MS = 130;
 

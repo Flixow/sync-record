@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { captionBoxes, captionStyleById, layoutCaptions } from "../../src/shared/captions.js";
 import { safeArea, insideRect } from "../../src/shared/safe-area.js";
 import { wordsOnSegments } from "../../src/shared/segments.js";
-import { buildOverlayModel, eventAt, locate, SHORT_CANVAS, shortTime } from "../../src/web/views/caption-overlay.js";
+import { PUSH_IN_END, TRANSITION_MS } from "../../src/shared/effects.js";
+import { buildOverlayModel, eventAt, excerptSpans, locate, pushInScale, SHORT_CANVAS, shortTime, transitionProgress } from "../../src/web/views/caption-overlay.js";
 import { script } from "../support/talk.js";
 
 const words = script([
@@ -49,5 +50,44 @@ describe("the preview overlay", () => {
     const model = buildOverlayModel(words, segments, null, "  ");
     expect(model.events).toEqual([]);
     expect(model.hook).toBeNull();
+  });
+});
+
+describe("the effects the preview draws", () => {
+  // excerpt 1 is two pieces of 6 s and 3 s (an edit of the episode removed a stretch of it), excerpt 2 is one piece of 3 s
+  const pieces = [{ s: 20_000, e: 26_000 }, { s: 27_000, e: 30_000 }, { s: 2000, e: 5000 }];
+  const spans = excerptSpans(pieces, [2, 1]);
+
+  it("knows where each excerpt starts on the timeline of the short, whatever the pieces", () => {
+    expect(spans).toEqual({ starts: [0, 9000], lengths: [9000, 3000], total: 12_000 });
+  });
+
+  it("has a transition only at the join between excerpts, never at the cut inside one", () => {
+    expect(transitionProgress(spans, "crossfade", 6000)).toBeNull();
+    expect(transitionProgress(spans, "crossfade", 6100)).toBeNull();
+    expect(transitionProgress(spans, "crossfade", 9000)).toBeCloseTo(0.5, 5);
+    expect(transitionProgress(spans, "crossfade", 9000 - TRANSITION_MS.crossfade / 2)).toBe(0);
+    expect(transitionProgress(spans, "slide", 9000 + 10)).toBeGreaterThan(0.5);
+    expect(transitionProgress(spans, "crossfade", 8000)).toBeNull();
+    expect(transitionProgress(spans, "cut", 9000)).toBeNull();
+  });
+
+  it("restarts the push-in at each excerpt, not at a cut inside one", () => {
+    expect(pushInScale(spans, 0)).toBe(1);
+    // the cut at 6 s is inside excerpt 1: the zoom just goes on growing across it
+    expect(pushInScale(spans, 5999)).toBeLessThan(pushInScale(spans, 6001));
+    expect(pushInScale(spans, 6001)).toBeCloseTo(1 + (PUSH_IN_END - 1) * (6001 / 9000), 5);
+    expect(pushInScale(spans, 8999)).toBeCloseTo(PUSH_IN_END, 2);
+    expect(pushInScale(spans, 9000)).toBe(1);
+    expect(pushInScale(spans, 12_000)).toBeCloseTo(PUSH_IN_END, 5);
+  });
+
+  it("carries the chosen effects in the model, and none when none is chosen", () => {
+    const none = buildOverlayModel(words, [range(0, 1)], "clean", null);
+    expect(none.effects).toEqual({ transitions: "cut", pushIn: false, progressBar: false, endCard: null });
+    const some = buildOverlayModel(words, pieces, "pop", "A hook", { transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T", line: "L" } }, [2, 1]);
+    expect(some.effects).toMatchObject({ transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T" } });
+    expect(some.sizes).toEqual([2, 1]);
+    expect(some.style?.pop).toBe(true);
   });
 });

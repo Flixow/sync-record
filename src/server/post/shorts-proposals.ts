@@ -1,7 +1,9 @@
-// The proposals of a project, kept on the server (`shorts-proposals.json`): the two or three shorts the rules find as soon as the
-// transcript exists (no model, no click), the list a priced model run replaced them with, and which of them the host discarded.
-// Every list carries the key it was made from (hash of the transcript, revision of the episode edit): a list whose key is not
-// the current one is recomputed by the rules before anyone sees it, so a stale proposal is never shown as current.
+// The proposals of a project, kept on the server (`shorts-proposals.json`): two lists side by side. The rules' list (the two or three
+// shorts found as soon as the transcript exists: no model, no click) and the model's list (what a priced click made), each with the
+// proposals the host discarded from it. Both carry the key they were made from (hash of the transcript, revision of the episode edit).
+// A rules list whose key is not the current one is recomputed before anyone sees it. A model list is never recomputed, replaced
+// or removed by anything but the next priced click: when the episode changed since, the view says so and marks the proposals that no
+// longer fit, without asking the model again.
 //
 // Nothing here calls a language model. The model is only reached by `ShortsRuns` (shorts-suggest.ts), on an explicit request.
 
@@ -11,7 +13,7 @@ import path from "node:path";
 import { DEFAULT_CLIP_LIMIT, suggestClips, type ClipSuggestion } from "../../shared/clips.js";
 import { isRemoved } from "../../shared/edl.js";
 import { buildShortsPrompt } from "../../shared/shorts.js";
-import { estimateRun, KNOWN_PRICES, pickAutomatic, sameKey, type ModelOffer, type ModelPrice, type ProposalsKey, type ProposalsView, type ShortsProposalsFile } from "../../shared/shorts-proposals.js";
+import { estimateRun, KNOWN_PRICES, outdatedProposals, pickAutomatic, sameKey, type ModelOffer, type ModelPrice, type ProposalList, type ProposalsKey, type ProposalsView, type ShortsProposalsFile, type StoredList } from "../../shared/shorts-proposals.js";
 import { SHORTS_DEFAULT_COUNT } from "../../shared/shorts.js";
 import { languageOf, speakerLevels } from "./api-publish.js";
 import { readEdl } from "./edl-store.js";
@@ -50,10 +52,16 @@ export class ShortsProposals {
     return next;
   }
 
+  /** The stored file; null when there is none. A file of the first schema (one list, rules or model) is read as the list it was. */
   private async read(sid: string): Promise<ShortsProposalsFile | null> {
     try {
-      const file = JSON.parse(await readFile(this.file(sid), "utf8")) as ShortsProposalsFile;
-      return file.schemaVersion === 1 && Array.isArray(file.proposals) ? file : null;
+      const file = JSON.parse(await readFile(this.file(sid), "utf8")) as ShortsProposalsFile | LegacyFile;
+      if (file.schemaVersion === 2) return Array.isArray(file.rules?.proposals ?? []) ? file : null;
+      if (file.schemaVersion === 1 && Array.isArray(file.proposals)) {
+        const list: StoredList = { key: file.key, createdAtMs: file.createdAtMs, runId: file.runId, proposals: file.proposals, discarded: file.discarded };
+        return file.source === "agent" ? { schemaVersion: 2, rules: null, model: list } : { schemaVersion: 2, rules: list, model: null };
+      }
+      return null;
     } catch {
       return null;
     }
@@ -88,55 +96,86 @@ export class ShortsProposals {
     );
   }
 
-  private async computeRules(sid: string, inputs: Inputs, discarded: string[], runId: string | null): Promise<ShortsProposalsFile> {
-    const file: ShortsProposalsFile = { schemaVersion: 1, key: inputs.key, createdAtMs: Date.now(), source: "rule", runId, proposals: pickAutomatic(await this.candidates(sid, inputs), discarded), discarded };
+  /** Recomputes the rules' list and stores it next to the model's list (which stays as it is). */
+  private async computeRules(sid: string, inputs: Inputs, old: ShortsProposalsFile | null, runId: string | null): Promise<ShortsProposalsFile> {
+    const discarded = old?.rules?.discarded ?? [];
+    const rules: StoredList = { key: inputs.key, createdAtMs: Date.now(), runId, proposals: pickAutomatic(await this.candidates(sid, inputs), discarded), discarded };
+    const file: ShortsProposalsFile = { schemaVersion: 2, rules, model: old?.model ?? null };
     await writeJson(this.file(sid), file);
     return file;
   }
 
   /**
-   * Computes the rule proposals for the project as it is now and stores them (the transcript job calls this when it succeeds).
-   * Discarded proposals stay discarded, also across a change of the transcript or the edit (their ids stay while the words do). Resolves to null when there is no transcript.
+   * Computes the rules' proposals for the project as it is now and stores them (the transcript job and "propose again" call this).
+   * Discarded proposals stay discarded, also across a change of the transcript or the edit (their ids stay while the words do). The
+   * model's list is not touched. Resolves to null when there is no transcript.
    */
   refresh(sid: string, runId: string | null = null): Promise<ShortsProposalsFile | null> {
     return this.locked(sid, async () => {
       const inputs = await this.inputs(sid);
       if (inputs === null) return null;
-      const old = await this.read(sid);
-      // a discard is the host's decision about a short, and a rule proposal keeps its id while its words are the same: it carries over an edit
-      return this.computeRules(sid, inputs, old?.discarded ?? [], runId);
+      return this.computeRules(sid, inputs, await this.read(sid), runId);
     });
   }
 
-  /** Stores the list a priced model run made (it replaces the rules' list until the transcript or the edit changes). */
+  /** Stores the list a priced model run made. It replaces the model's earlier list (the page said so before the click) and nothing else: the rules' list stays. */
   storeModel(sid: string, runId: string, proposals: ClipSuggestion[]): Promise<void> {
     return this.locked(sid, async () => {
       const inputs = await this.inputs(sid);
       if (inputs === null) return;
       const old = await this.read(sid);
-      await writeJson(this.file(sid), { schemaVersion: 1, key: inputs.key, createdAtMs: Date.now(), source: "agent", runId, proposals, discarded: old?.discarded ?? [] } satisfies ShortsProposalsFile);
+      const model: StoredList = { key: inputs.key, createdAtMs: Date.now(), runId, proposals, discarded: [] };
+      await writeJson(this.file(sid), { schemaVersion: 2, rules: old?.rules ?? null, model } satisfies ShortsProposalsFile);
     });
   }
 
-  /** Takes one proposal off the list for good (an id stays on the list of discards across a change of the transcript or the edit). Resolves to whether the id was on it. */
-  discard(sid: string, id: string): Promise<boolean> {
+  /** Takes one proposal off a list for good (the rules' list keeps its discards across a change of the transcript or the edit). Resolves to whether the id was on that list. */
+  discard(sid: string, list: ProposalList, id: string): Promise<boolean> {
     return this.locked(sid, async () => {
       const inputs = await this.inputs(sid);
       const file = await this.read(sid);
-      if (inputs === null || file === null || !sameKey(file.key, inputs.key) || !file.proposals.some((clip) => clip.id === id)) return false;
-      if (!file.discarded.includes(id)) await writeJson(this.file(sid), { ...file, discarded: [...file.discarded, id] });
+      if (inputs === null || file === null) return false;
+      const target = list === "rule" ? file.rules : file.model;
+      // a rules list that is stale is recomputed by the next view: its ids are only good against the current key
+      if (target === null || (list === "rule" && !sameKey(target.key, inputs.key)) || !target.proposals.some((clip) => clip.id === id)) return false;
+      if (!target.discarded.includes(id)) {
+        const next = { ...target, discarded: [...target.discarded, id] };
+        await writeJson(this.file(sid), { ...file, ...(list === "rule" ? { rules: next } : { model: next }) } satisfies ShortsProposalsFile);
+      }
       return true;
     });
   }
 
-  /** What the Shorts step shows: the stored list (recomputed first when stale or missing) and what asking the model would cost. */
+  /**
+   * What the Shorts step shows: the rules' list (recomputed first when stale or missing), the model's list as it was made with what
+   * the episode edit since has done to it, and what asking the model again would cost (and replace).
+   */
   view(sid: string): Promise<ProposalsView> {
     return this.locked(sid, async () => {
       const inputs = await this.inputs(sid);
-      if (inputs === null) return { status: "no_transcript", proposals: [], source: "rule", runId: null, createdAtMs: 0, model: this.offer(null) } satisfies ProposalsView;
+      const empty = { proposals: [], runId: null, createdAtMs: 0 };
+      if (inputs === null) return { status: "no_transcript", rules: empty, modelList: null, model: this.offer(null, null) } satisfies ProposalsView;
       let file = await this.read(sid);
-      if (file === null || !sameKey(file.key, inputs.key)) file = await this.computeRules(sid, inputs, file?.discarded ?? [], null);
-      return { status: "ready", proposals: file.proposals.filter((clip) => !file.discarded.includes(clip.id)), source: file.source, runId: file.runId, createdAtMs: file.createdAtMs, model: await this.estimate(sid, inputs) } satisfies ProposalsView;
+      if (!file?.rules || !sameKey(file.rules.key, inputs.key)) file = await this.computeRules(sid, inputs, file, null);
+      const rules = file.rules as StoredList;
+      const kept = (list: StoredList) => list.proposals.filter((clip) => !list.discarded.includes(clip.id));
+      const made = file.model;
+      const modelList = made === null ? null : {
+        proposals: kept(made),
+        runId: made.runId,
+        createdAtMs: made.createdAtMs,
+        staleness: {
+          edited: made.key.edlRev !== inputs.key.edlRev,
+          transcriptChanged: made.key.transcript !== inputs.key.transcript,
+          outdated: outdatedProposals({ proposals: kept(made) }, inputs.removed, made.key.transcript !== inputs.key.transcript),
+        },
+      };
+      return {
+        status: "ready",
+        rules: { proposals: kept(rules), runId: rules.runId, createdAtMs: rules.createdAtMs },
+        modelList,
+        model: await this.estimate(sid, inputs, modelList === null ? null : { createdAtMs: modelList.createdAtMs, count: modelList.proposals.length }),
+      } satisfies ProposalsView;
     });
   }
 
@@ -149,20 +188,31 @@ export class ShortsProposals {
     return KNOWN_PRICES[llm.model] ?? null;
   }
 
-  private offer(estimate: ModelOffer["estimate"]): ModelOffer {
+  private offer(estimate: ModelOffer["estimate"], replaces: ModelOffer["replaces"]): ModelOffer {
     const llm = this.post().config.post.llm;
     return { available: llm !== null, // a loopback address in front of the Anthropic API (a proxy) is still the paid service
-      local: llm !== null && llm.provider !== "anthropic" && !HOSTED_MODEL.test(llm.model) && llm.url !== null && llmTransport(llm.url)?.local === true, model: llm?.model ?? null, estimate: llm === null ? null : estimate };
+      local: llm !== null && llm.provider !== "anthropic" && !HOSTED_MODEL.test(llm.model) && llm.url !== null && llmTransport(llm.url)?.local === true, model: llm?.model ?? null, estimate: llm === null ? null : estimate, replaces };
   }
 
   /** The estimate for the run as it would be sent now: the same prompt the run builds, from the words the episode edit keeps. */
-  private async estimate(sid: string, inputs: Inputs): Promise<ModelOffer> {
+  private async estimate(sid: string, inputs: Inputs, replaces: ModelOffer["replaces"]): Promise<ModelOffer> {
     const llm = this.post().config.post.llm;
-    if (llm === null) return this.offer(null);
+    if (llm === null) return this.offer(null, replaces);
     const project = await this.post().store.require(sid);
     const prompt = buildShortsPrompt({ words: this.keptWords(inputs), highlights: project.highlights.map((h) => ({ tMs: h.atMs })), durationMs: project.durationMs, count: SHORTS_DEFAULT_COUNT, removed: inputs.removed });
-    if (prompt === null) return this.offer(null);
+    if (prompt === null) return this.offer(null, replaces);
     const maxOutputTokens = MAX_ANSWER_TOKENS + (llm.provider === "anthropic" ? ANTHROPIC_THINKING_HEADROOM_TOKENS : 0);
-    return this.offer(estimateRun({ promptChars: prompt.system.length + prompt.user.length, maxOutputTokens, price: this.priceOf() }));
+    return this.offer(estimateRun({ promptChars: prompt.system.length + prompt.user.length, maxOutputTokens, price: this.priceOf() }), replaces);
   }
+}
+
+/** The first schema of the file: one list, made by the rules or by the model. */
+interface LegacyFile {
+  schemaVersion: 1;
+  key: ProposalsKey;
+  createdAtMs: number;
+  source: "rule" | "agent";
+  runId: string | null;
+  proposals: ClipSuggestion[];
+  discarded: string[];
 }
