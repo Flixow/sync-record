@@ -725,8 +725,11 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(lines.join("\n"));
   });
 
-  await test.step("a title and description draft, copyable; the model is only asked when ticked", async () => {
-    await expect(page.getByTestId("pj-pub-llm")).not.toBeChecked();
+  await test.step("a title and description draft by the rules, copyable; where no model is configured the model controls are off, with the reason", async () => {
+    for (const control of ["pj-pub-chapters-llm", "pj-pub-llm", "pj-pub-hooks-llm"]) {
+      await expect(page.getByTestId(control)).toBeDisabled();
+      await expect(page.getByTestId(`${control}-hint`)).toHaveAttribute("data-state", "none");
+    }
     await page.getByTestId("pj-pub-draft").click();
     await expect(page.getByTestId("pj-pub-title")).toHaveCount(3);
     await expect(page.getByTestId("pj-pub-description")).toHaveValue(/00:00/);
@@ -735,10 +738,6 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     expect(title.length).toBeGreaterThan(5);
     await page.getByTestId("pj-pub-title-copy").first().click();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(title);
-    await page.getByTestId("pj-pub-llm").check();
-    await page.getByTestId("pj-pub-draft").click();
-    await expect(page.getByTestId("pj-pub-llm-note")).toHaveAttribute("data-state", "unavailable");
-    await expect(page.getByTestId("pj-pub-title")).toHaveCount(3);
   });
 
   await test.step("a thumbnail: moments, a shape, a text plate, then the picture and its download", async () => {

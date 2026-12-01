@@ -163,6 +163,11 @@ describe("the leave warning", () => {
     expect(leaveWarning(facts({ recorded: { ms: 4200, known: true } }))).toEqual({ kind: "short", seconds: 4 });
     expect(leaveWarning(facts({ runningMs: 3500 }))).toEqual({ kind: "short", seconds: 3 });
   });
+  it("only seconds means under 60 seconds: 59 s warns, 60 s does not", () => {
+    expect(rule.fewSecondsBelow).toBe(60);
+    expect(leaveWarning(facts({ recorded: { ms: 59_900, known: true } }))).toEqual({ kind: "short", seconds: 59 });
+    expect(leaveWarning(facts({ runningMs: 30_000 }))).toEqual({ kind: "short", seconds: 30 });
+  });
   it("a real take: no warning", () => {
     expect(leaveWarning(facts({ recorded: { ms: rule.fewSecondsBelow * 1000, known: true } }))).toBeNull();
     expect(leaveWarning(facts({ runningMs: 60_000 }))).toBeNull();

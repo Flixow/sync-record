@@ -291,6 +291,16 @@ and never call a model. The model is reached only by the control "Ask the model 
 off by default also where a model is configured (there is no checkbox to leave ticked). Opening the step, a refresh, **Propose again**,
 the transcript job and the retry of a failed run make no request (tests with a counting stand-in server pin this).
 
+The same holds for the whole editor, not only for shorts. The language model is used only when a request asks for it with `llm: true`
+in the body of a POST; a GET never calls it, and a request without the field, with `false` or with anything else gets the rules. The page
+sends `llm: true` only from a control whose label names the language model, one per use, off until pressed: the chapter titles ("Title the
+chapters with the language model", `POST /chapters`), the title and description draft ("Write the title and description with the language
+model", `POST /publish/draft`), the headline ideas of the thumbnail ("Ask the language model for headline ideas", `POST /thumbnail/hooks`), the scene plan
+("Choose the layouts with the language model", `POST /scenes/suggest`) and the shorts above. Each click is one request for one thing, and the
+text next to the control says what is sent and that one click is one request. Where no model is configured the controls are disabled with the
+reason. Opening the project or a step, the frame job, picking one or more frames and a reload make no request
+(`tests/unit/post-model-on-click.test.ts` counts the stand-in's requests; `tests/e2e/model-on-click.spec.ts` does it through the page).
+
 **The estimate shown before the click** is computed by the server (`estimateRun`, `src/shared/shorts-proposals.ts`) for the run as it
 would be sent now: the prompt is built exactly as the run builds it (system text plus transcript lines, after the episode edit), its
 characters are divided by 3 (the same characters-per-token the prompt budget assumes) for the input tokens, and the output is
