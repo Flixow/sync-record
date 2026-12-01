@@ -27,6 +27,7 @@ import { ClockSync, clientNowMs } from "./clock.js";
 import { measureBleed, type DeviceLists } from "./devices.js";
 import { followGuess, guessHeadphones, type BleedVerdict, type HeadphoneGuess } from "./headphones.js";
 import { LevelMonitor } from "./level-monitor.js";
+import { accrueRecorded, initialRecorded, leaveWarning, NOT_RECORDING_RULE, SpeechBannerGuard, speechEligible, type LeaveWarning, type RecordedTotal } from "./not-recording.js";
 import { MAX_ATTEMPTS, MicNotWanted, reacquireMic, RetryBudget, type AttemptReport, type MicLoss } from "./mic-recovery.js";
 import { MicWatch, type MicAlert } from "./mic-watch.js";
 import { MicReportBatch } from "./mic-report.js";
@@ -201,6 +202,12 @@ export class Room implements DeviceSource {
   private readonly screen: ScreenCapture;
   private readonly callCapture: CallCapture;
   private readonly levelMonitor: LevelMonitor;
+  /** "You are speaking and nothing is recorded": counts the host's speech while no take runs (ADR 0001, D5). */
+  private readonly speechBanner: SpeechBannerGuard;
+  /** How much of the session was recorded, as far as this page knows (the leave warning). */
+  private recordedTotal: RecordedTotal = { ms: 0, known: false };
+  /** When the host first had everything ready in this page's stay; null before. A host who never was ready is not warned when he leaves. */
+  private firstReadyAtMs: number | null = null;
   private monitored: MediaStream | null = null;
   private levelState: LevelState = "ok";
   private dismissedWarning: LevelState | null = null;
@@ -268,6 +275,7 @@ export class Room implements DeviceSource {
     this.callCapture = new CallCapture({ open: (deviceId) => env.openProcessedMic(deviceId), onChange: () => this.notify() });
     this.mainMeter = env.createStudio && typeof PerformanceObserver !== "undefined" ? new MainThreadMeter(env.now) : null;
     this.studio = new StudioController({ factory: env.createStudio, now: env.now, mainBusy: () => this.mainMeter?.read() ?? 0, onChange: () => this.notify() });
+    this.speechBanner = new SpeechBannerGuard(env.notRecordingRule ?? NOT_RECORDING_RULE);
     this.levelMonitor = new LevelMonitor({
       now: env.now,
       micActive: () => !(this.call?.connected && this.call.micMuted),
@@ -309,6 +317,7 @@ export class Room implements DeviceSource {
    */
   private onMicPeak(peakDb: number, state: LevelState): void {
     this.peakListeners.forEach((listener) => listener(peakDb));
+    if (this.speechBanner.push(this.env.now(), peakDb, this.speechEligibleNow())) this.notify();
     const call = this.call;
     if (this.isHost || !call?.connected) return;
     const report = this.reportBatch.push(this.env.now(), peakDb, state, !call.micMuted);
@@ -319,6 +328,7 @@ export class Room implements DeviceSource {
 
   notify(): void {
     if (this.disposed) return;
+    if (this.firstReadyAtMs === null && this.isHost && this.mode === "recorded" && this.isActive && this.missingToStartKeys.length === 0) this.firstReadyAtMs = this.env.now();
     this.call?.setHostView(this.isHost);
     for (const listener of this.listeners) listener();
     this.syncPresence();
@@ -397,7 +407,7 @@ export class Room implements DeviceSource {
   }
 
   private readonly onBeforeUnload = (event: BeforeUnloadEvent): void => {
-    if (this.recordingKinds.length > 0 || this.uploader.busy()) event.preventDefault();
+    if (this.recordingKinds.length > 0 || this.uploader.busy() || this.leaveWarning !== null) event.preventDefault();
   };
 
   private readonly onVisibility = (): void => {
@@ -530,6 +540,7 @@ export class Room implements DeviceSource {
     this.roster = view.roster;
     this.ended = view.ended;
     this.callEnabled = view.callEnabled;
+    if (!this.session.loaded) this.recordedTotal = initialRecorded(view.take);
     this.session = {
       loaded: true,
       settings: view.settings,
@@ -696,7 +707,8 @@ export class Room implements DeviceSource {
 
   /** Watches the recorded microphone while the conversation or a take runs; the recording itself is never touched. */
   private syncLevelMonitor(): void {
-    const watching = this.mode === "recorded" && this.isActive && !this.ended && (this.call?.connected === true || this.recordingKinds.length > 0);
+    // A ready host is watched without a conversation and without a take too: the banner "you are speaking and nothing is recorded" reads these levels.
+    const watching = this.mode === "recorded" && this.isActive && !this.ended && (this.call?.connected === true || this.recordingKinds.length > 0 || (this.isHost && this.missingToStartKeys.length === 0));
     const track = watching ? this.liveTrack("audio") : null;
     const stream = track ? (this.recorders.filter((item) => item.active && item.kind === "audio").at(-1)?.stream ?? this.micStream) : null;
     if (stream === this.monitored) return;
@@ -859,6 +871,45 @@ export class Room implements DeviceSource {
     return takeNotice(this.session.take, { mode, status, ended, ready, recording }, this.missingToStart);
   }
 
+  private speechEligibleNow(): boolean {
+    return speechEligible({
+      viewerIsHost: this.isHost,
+      recordedDevice: this.mode === "recorded",
+      active: this.isActive,
+      ended: this.ended,
+      running: this.session.take.state === "recording",
+      ready: this.missingToStartKeys.length === 0,
+    });
+  }
+
+  /** The host has spoken for about a minute with no take running and has not closed the banner: it says nothing is being recorded. */
+  get speechWarning(): boolean {
+    return this.speechBanner.shown && this.speechEligibleNow();
+  }
+
+  dismissSpeechWarning(): void {
+    this.speechBanner.dismiss(this.env.now());
+    this.notify();
+  }
+
+  /** What the host is told before he ends or leaves the session or closes the tab: nothing, or only a few seconds, was recorded. Null: no warning. */
+  get leaveWarning(): LeaveWarning | null {
+    const take = this.session.take;
+    const runningMs = take.state === "recording" && take.startedAtServerMs !== null ? Math.max(0, this.serverNowMs() - take.startedAtServerMs) : 0;
+    return leaveWarning(
+      {
+        viewerIsHost: this.isHost,
+        recordedDevice: this.mode === "recorded",
+        active: this.isActive,
+        ended: this.ended,
+        recorded: this.recordedTotal,
+        runningMs,
+        readyMs: this.firstReadyAtMs === null ? 0 : this.env.now() - this.firstReadyAtMs,
+      },
+      this.env.notRecordingRule,
+    );
+  }
+
   /** The collector's clock now, from the best clock sample (the take's start time is a server time). */
   serverNowMs(): number {
     return clientNowMs() + (this.clock.hasSamples() ? this.clock.best().offsetMs : 0);
@@ -867,6 +918,8 @@ export class Room implements DeviceSource {
   /** A take event (or the take of the view). A duplicate of the take already known does nothing unless `force`. */
   private applyTake(take: TakeView, force = false): void {
     const changed = !sameTake(this.session.take, take);
+    if (changed) this.recordedTotal = accrueRecorded(this.recordedTotal, this.session.take, take);
+    if (take.state === "recording") this.speechBanner.reset();
     this.session.take = take;
     if (take.state !== "recording") this.clearMicLoss();
     this.syncUploadMode();

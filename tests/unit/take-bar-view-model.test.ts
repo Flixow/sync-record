@@ -17,6 +17,7 @@ const facts = (patch: Partial<TakeBarFacts> = {}): TakeBarFacts => ({
   nowServerMs: 10_000,
   recording: false,
   missingToStart: [],
+  speechBanner: false,
   ...patch,
 });
 
@@ -169,5 +170,35 @@ describe("a take left running", () => {
   it("has no elapsed time while idle", () => {
     expect(takeBarModel(facts()).elapsedMs).toBeNull();
     expect(takeBarModel(facts()).longRunning).toBe(false);
+  });
+});
+
+describe("the \"nothing is being recorded\" chip and banner", () => {
+  const host = (patch: Partial<TakeBarFacts> = {}): TakeBarFacts => facts({ viewerIsHost: true, ...patch });
+  it("a host with no take: the chip, before the first take and between takes", () => {
+    expect(takeBarModel(host()).notRecording).toEqual({ chip: true, banner: false });
+    expect(takeBarModel(host({ take: idle(2) })).notRecording.chip).toBe(true);
+  });
+  it("a running take: no chip, the REC chip and the take chip stay as they were", () => {
+    const model = takeBarModel(host({ take: running(1), recording: true }));
+    expect(model.notRecording).toEqual({ chip: false, banner: false });
+    expect(model.own).toEqual({ kind: "recording" });
+  });
+  it("the banner needs the chip and the speech", () => {
+    expect(takeBarModel(host({ speechBanner: true })).notRecording).toEqual({ chip: true, banner: true });
+    expect(takeBarModel(host({ speechBanner: true, take: running(1) })).notRecording.banner).toBe(false);
+  });
+  it("a guest sees nothing, in every state", () => {
+    for (const take of [idle(0), idle(2), running(1)]) {
+      for (const recording of [false, true]) expect(takeBarModel(facts({ take, recording, speechBanner: true })).notRecording).toEqual({ chip: false, banner: false });
+    }
+    expect(takeBarModel(facts({ recordedDevice: false, speechBanner: true })).notRecording).toEqual({ chip: false, banner: false });
+  });
+  it("a host on a call-only device keeps today's texts: no chip", () => {
+    expect(takeBarModel(host({ recordedDevice: false, speechBanner: true })).notRecording).toEqual({ chip: false, banner: false });
+  });
+  it("no chip without a seat or after the end", () => {
+    expect(takeBarModel(host({ active: false })).notRecording.chip).toBe(false);
+    expect(takeBarModel(host({ ended: true })).notRecording.chip).toBe(false);
   });
 });

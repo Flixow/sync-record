@@ -478,6 +478,9 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .stage-toasts .clap { font-size: 0.92rem; }
 .stage-toasts .lobby-alert { margin-bottom: 0; }
 .stage-chip { margin: 0; width: auto; padding: 0.3rem 0.9rem; border-radius: 999px; font-size: 0.85rem; }
+/* "Nothing is being recorded": steady (no pulse) and neutral, red stays the colour of recording. The ring is the quiet counterpart of the REC dot. */
+.not-recording-chip { display: inline-flex; align-items: center; gap: 0.5rem; color: #fff; font-weight: 600; }
+.not-recording-chip .ring { flex: none; width: 0.6rem; height: 0.6rem; border: 2px solid currentColor; border-radius: 50%; }
 .stage-alerts { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; }
 .stage-messages { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; }
 
