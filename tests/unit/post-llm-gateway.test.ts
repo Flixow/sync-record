@@ -251,6 +251,8 @@ describe.runIf(hasFfmpeg())("project API through a fake gateway", () => {
   });
 
   it("falls back to the rules, with a reason code, when the gateway refuses, is overloaded, answers rubbish or is gone", async () => {
+    // nothing kept from the clicks above: with a kept answer a failed click leaves it in place instead (post-model-on-click.test.ts)
+    expect((await api(server, "POST", url("/model-results/scenes/discard"), { token, json: {} })).status).toBe(200);
     const check = async (expectedFailure: string): Promise<void> => {
       const scene = (await api(server, "POST", url("/scenes/suggest"), { token, json: { llm: true } })).body as { source: string; overrides: unknown[]; llmFailure: string | null; llmAvailable: boolean };
       expect(scene.source, expectedFailure).toBe("rules");

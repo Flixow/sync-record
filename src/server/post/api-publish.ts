@@ -20,6 +20,9 @@ import { microphoneLevels } from "./mic-levels.js";
 import type { Http } from "./api.js";
 import type { PostProduction } from "./index.js";
 import { createLlmClient, llmChapterTitles, llmDraft, llmThumbnailHooks } from "./llm.js";
+import { chaptersPlace, draftPlace, hooksPlace } from "./model-places.js";
+import { currentKey, discard, isPlace, keep, readResults, setUse, textBasis } from "./model-results.js";
+import { chapterLines, type ResultKey } from "../../shared/model-results.js";
 import { writeJson } from "./projects.js";
 import { TRANSCRIPT_FILE } from "./transcribe.js";
 
@@ -190,29 +193,61 @@ export async function handlePublishRoutes(post: PostProduction, sid: string, res
     const edl = await readEdl(dir);
     const duration = project.durationMs - edl.removed.reduce((sum, range) => sum + range.e - range.s, 0);
     const baseChapters = chaptersForYoutube(transcript.words, project.durationMs, edl);
+    const words = wordsThroughEdl(transcript.words, edl);
+    const key = (await currentKey(dir)) as ResultKey;
     // a read never reaches the model; POST with `llm: true` is the click on the control that names it, one request that titles this list
     const asked = method === "POST" && (await http.readJson(req)).llm === true;
     const llm = createLlmClient(asked ? post.config.post.llm : null);
-    const titled = llm.enabled ? await llmChapterTitles(llm, baseChapters, wordsThroughEdl(transcript.words, edl), languageOf(transcript)) : null;
-    const chapters = titled ?? baseChapters;
-    http.json(res, 200, { chapters, validation: validateChapters(chapters, duration), text: formatChapters(chapters), llmUsed: titled !== null, llmAvailable: post.config.post.llm !== null, llmAsked: llm.enabled, llmFailure: llm.enabled && titled === null ? (llm.lastFailure ?? null) : null });
+    const titled = llm.enabled ? await llmChapterTitles(llm, baseChapters, words, languageOf(transcript)) : null;
+    // only a successful answer replaces the kept one; a failed request leaves it where it is
+    if (titled !== null) await keep(dir, "chapters", key, titled);
+    const place = chaptersPlace(post.config.post.llm, await readResults(dir), key, baseChapters, words, languageOf(transcript));
+    const chapters = place.chapters;
+    http.json(res, 200, { chapters, validation: validateChapters(chapters, duration), text: formatChapters(chapters), llmUsed: titled !== null, llmAvailable: post.config.post.llm !== null, llmAsked: llm.enabled, llmFailure: llm.enabled && titled === null ? (llm.lastFailure ?? null) : null, model: place.model });
     return true;
   }
-  if (rest[0] === "publish" && rest[1] === "draft" && rest.length === 2 && method === "POST") {
+  if (rest[0] === "publish" && rest[1] === "draft" && rest.length === 2 && (method === "POST" || method === "GET")) {
     const project = await post.store.require(sid);
-    const body = await http.readJson(req);
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const body = method === "POST" ? await http.readJson(req) : { language: url.searchParams.get("language") ?? undefined, name: url.searchParams.get("name") ?? undefined };
     const transcript = await transcriptOf(post, sid);
     const edl = await readEdl(dir);
-    const baseChapters = chaptersForYoutube(transcript.words, project.durationMs, edl);
     const language = body.language === "pl" || body.language === "en" ? body.language : languageOf(transcript);
     const names = new Map(project.participants.map((p) => [p.id, p.name]));
-    // one request, for the titles and the summary; the chapter titles are a request of their own (POST /chapters)
-    const llm = createLlmClient(body.llm === true ? post.config.post.llm : null);
-    const chapters = baseChapters;
+    const key = (await currentKey(dir)) as ResultKey;
+    // the chapter list the draft is written with is the one the page shows: the model's titles where it has them (the chain), else the rules'
+    const baseChapters = chaptersForYoutube(transcript.words, project.durationMs, edl);
+    const llmSettings = post.config.post.llm;
+    const chapters = chaptersPlace(llmSettings, await readResults(dir), key, baseChapters, [], languageOf(transcript)).chapters;
     const input = { words: transcript.words, chapters, speakers: transcript.speakers.map((s) => names.get(s.pid) ?? s.name), language, ...(typeof body.name === "string" && body.name.trim() ? { name: body.name.trim().slice(0, 120) } : {}) } as const;
+    // one request, for the titles and the summary; the chapter titles are a request of their own (POST /chapters)
+    const llm = createLlmClient(method === "POST" && body.llm === true ? llmSettings : null);
     const improved = llm.enabled ? await llmDraft(llm, input) : null;
-    const llmUsed = improved !== null;
-    http.json(res, 200, { draft: improved ?? draftTitleAndDescription(input), llmUsed, llmAvailable: post.config.post.llm !== null, llmAsked: llm.enabled, llmFailure: llmUsed ? null : (llm.lastFailure ?? null), chapters, validation: validateChapters(chapters, project.durationMs - edl.removed.reduce((sum, range) => sum + range.e - range.s, 0)) });
+    if (improved !== null) await keep(dir, "draft", key, { draft: improved, chapters: chapterLines(chapters) });
+    const results = await readResults(dir);
+    const kept = results.draft;
+    // in effect: the draft this request made; else, for a read or a failed request, the kept one when it is selected; a plain request without the model is the rules' draft
+    const shown = improved !== null ? improved : kept !== null && kept.use === "model" && (method === "GET" || llm.enabled) ? kept.value.draft : method === "GET" && kept === null ? null : draftTitleAndDescription(input);
+    http.json(res, 200, { draft: shown, llmUsed: improved !== null, keptShown: improved === null && shown !== null && kept !== null && kept.use === "model" && (method === "GET" || llm.enabled), llmAvailable: llmSettings !== null, llmAsked: llm.enabled, llmFailure: improved !== null ? null : (llm.lastFailure ?? null), chapters, validation: validateChapters(chapters, project.durationMs - edl.removed.reduce((sum, range) => sum + range.e - range.s, 0)), model: draftPlace(llmSettings, results, key, input) });
+    return true;
+  }
+  if (rest[0] === "model-results" && rest.length === 3 && rest[2] === "use" && method === "POST") {
+    await post.store.require(sid);
+    const place = rest[1];
+    if (!isPlace(place)) throw new HttpError(404, "not_found");
+    const body = await http.readJson(req);
+    if (body.use !== "model" && body.use !== "rules") throw new HttpError(400, "invalid_field", { field: "use" });
+    await setUse(dir, place, body.use, place === "hooks" ? v.nonNegativeInt(body.atMs, "atMs") : undefined);
+    http.json(res, 200, { place, use: body.use });
+    return true;
+  }
+  if (rest[0] === "model-results" && rest.length === 3 && rest[2] === "discard" && method === "POST") {
+    await post.store.require(sid);
+    const place = rest[1];
+    if (!isPlace(place)) throw new HttpError(404, "not_found");
+    const body = await http.readJson(req);
+    await discard(dir, place, place === "hooks" ? v.nonNegativeInt(body.atMs, "atMs") : undefined);
+    http.json(res, 200, { place, discarded: true });
     return true;
   }
   if (rest[0] === "thumbnail" && rest[1] === "previews" && rest.length === 2 && method === "POST") {
@@ -228,20 +263,28 @@ export async function handlePublishRoutes(post: PostProduction, sid: string, res
     http.json(res, 202, await post.jobs.enqueue(sid, "thumbnail-previews", params));
     return true;
   }
-  if (rest[0] === "thumbnail" && rest[1] === "hooks" && rest.length === 2 && method === "POST") {
+  if (rest[0] === "thumbnail" && rest[1] === "hooks" && rest.length === 2 && (method === "POST" || method === "GET")) {
     const project = await post.store.require(sid);
-    const body = await http.readJson(req);
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const body = method === "POST" ? await http.readJson(req) : { atMs: Number(url.searchParams.get("atMs")), language: url.searchParams.get("language") ?? undefined, title: url.searchParams.get("title") ?? undefined };
     const atMs = v.num(body.atMs, "atMs");
     if (atMs < 0 || atMs > project.durationMs) throw new HttpError(400, "invalid_field", { field: "atMs" });
     const transcript = await transcriptOf(post, sid);
     const language = body.language === "pl" || body.language === "en" ? body.language : languageOf(transcript);
     const title = typeof body.title === "string" && body.title.trim() !== "" ? body.title.trim().slice(0, 120) : (draftTitleAndDescription({ words: transcript.words, chapters: [], speakers: [], language }).titles[0] ?? "");
     const { sentence, context } = sentenceContext(transcript.words, atMs);
+    const key = (await currentKey(dir)) as ResultKey;
+    const prompt = { sentenceAroundFrame: context, title, language } as const;
     // text only: the model reads the words spoken at the frame and the title, never a picture
-    const llm = createLlmClient(body.llm === true ? post.config.post.llm : null);
-    const written = llm.enabled ? await llmThumbnailHooks(llm, { sentenceAroundFrame: context, title, language }) : null;
+    const llm = createLlmClient(method === "POST" && body.llm === true ? post.config.post.llm : null);
+    const written = llm.enabled ? await llmThumbnailHooks(llm, prompt) : null;
+    if (written !== null) await keep(dir, "hooks", key, { atMs: Math.round(atMs), hooks: written, basis: textBasis(context) }, Math.round(atMs));
     const rules = fallbackHooks({ sentence, title, keywords: topKeywords(transcript.words, 12, language).map((keyword) => keyword.text), language });
-    http.json(res, 200, { hooks: mergeHooks([written ?? [], rules], title), sentence, title, llmUsed: written !== null, llmAvailable: post.config.post.llm !== null, llmAsked: llm.enabled, llmFailure: llm.enabled && written === null ? (llm.lastFailure ?? null) : null });
+    const place = hooksPlace(post.config.post.llm, await readResults(dir), key, Math.round(atMs), prompt, textBasis(context));
+    // the ideas of this frame the model made before are shown while they are selected, after a read, a plain request or a failed one
+    const shownKept = written === null && place.kept !== null && place.kept.use === "model" && (method === "GET" || llm.enabled);
+    const hooks = written !== null ? mergeHooks([written, rules], title) : shownKept ? (place.kept?.value.hooks ?? []) : mergeHooks([rules], title);
+    http.json(res, 200, { hooks, sentence, title, llmUsed: written !== null, keptShown: shownKept, llmAvailable: post.config.post.llm !== null, llmAsked: llm.enabled, llmFailure: llm.enabled && written === null ? (llm.lastFailure ?? null) : null, model: place.model });
     return true;
   }
   return false;

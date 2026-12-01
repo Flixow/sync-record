@@ -59,8 +59,11 @@ export class ShortsRuns {
   async start(sid: string, params: ShortsRunParams): Promise<ShortsRun> {
     await this.post().store.require(sid);
     // checked and set with no await in between: two requests that arrive together (a first run, with no run file yet) cannot both pass
-    const live = this.active.get(sid);
-    if (live) return { ...live.run };
+    // a run that has ended but is still writing its file is not "the active run" to hand back as the new one: wait for it, then look again
+    for (let live = this.active.get(sid); live; live = this.active.get(sid)) {
+      if (live.run.status === "running") return { ...live.run };
+      await live.work;
+    }
     const run: ShortsRun = { id: randomBytes(8).toString("hex"), status: "running", stage: "transcript", params, startedAtMs: Date.now(), endedAtMs: null, error: null, detail: null, result: null };
     // the run is marked active before anything is written, so a look at the project in between never takes it for lost
     const stored = writeJson(this.file(sid), run);

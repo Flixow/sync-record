@@ -352,7 +352,8 @@ thumbnails (a strip of ranked frames, a headline with ideas, then a picture you 
 in them is made by built-in rules. The language model, where one is configured (`LLM_URL`, or `LLM_PROVIDER=anthropic` with a key), is reached only from
 a button that names it, one per use: "Title the chapters with the language model", "Write the title and description with the language model",
 "Ask the language model for headline ideas" (Publish) and "Choose the layouts with the language model" (the scene plan of the layout editor), plus the Shorts panel's
-own button, which shows the estimated price first. Every such button is off until pressed, says what it sends, and one click is one request; without a configured model it is disabled and says why.
+own button. Every such button shows the estimated price of the request under it before the click, is off until pressed, says what it sends, and one click is one request; without a configured model it is disabled and says why.
+What the model answered is kept with the project and is still there after a reload (see [What the model made is kept](#what-the-model-made-is-kept)).
 
 ### Thumbnails
 
@@ -382,8 +383,30 @@ and text step goes through three things:
    goes behind the text only when the picture under it is bright (mean luma above 110).
 
 Routes of this step: `POST .../project/thumbnail/previews` (`{kind, around?}`, queues the frames job and answers 202 with it) and
-`POST .../project/thumbnail/hooks` (`{atMs, title?, llm?}`, answers `{hooks, sentence, title, llmUsed, llmAvailable, llmAsked, llmFailure}`; the model only with `llm: true`);
+`POST .../project/thumbnail/hooks` (`{atMs, title?, llm?}`, answers `{hooks, sentence, title, llmUsed, keptShown, llmAvailable, llmAsked, llmFailure, model}`; the model only with `llm: true`) and its read `GET .../project/thumbnail/hooks?atMs=&title=` (the kept ideas of that frame when the model's result is selected, else the built-in ones; never the model);
 the former `GET .../project/thumbnails` is gone.
+
+### What the model made is kept
+
+A paid answer is not thrown away. The successful answer of each of the four places that can ask the model (chapter titles, the title and description
+draft, the headline ideas of a thumbnail frame, the scene plan) is written to `model-results.json` in the project directory, and the page shows it again
+after a reload, in another browser and after "Refresh", saying in words that the language model made it and when. Nothing but a successful answer to a click
+writes the file: a project nobody asked the model about has none, and a failed request, a read, a reload, a switch or an estimate leave it as it is.
+
+- **Way back and again.** Each place has "Show the rules' result" and "Show the language model's result": one `POST .../project/model-results/<place>/use`
+  (`{use: "rules" | "model", atMs?}`), no request to the model. The choice is kept too, so another browser sees the same. "Throw the language model's result away"
+  (`POST .../model-results/<place>/discard`) is a button of its own with a question before it; nothing else deletes a kept answer.
+- **Replacing.** A new click replaces the kept result of that place only when the model answers usably, and the control says so before the click ("replaces the
+  result from …, but only when it succeeds"). A failed request leaves the kept result and the page says it stays.
+- **Headline ideas belong to the frame they were asked for**; the last 12 frames asked keep their ideas, the one asked for longest ago goes first (`HOOKS_KEPT_MAX`, `src/shared/model-results.ts`).
+- **When the episode changed.** Each kept answer carries the hash of the transcript and the revision of the episode edit it was made from. When either differs, the place says so and does
+  not ask the model again, and says what still fits: chapter titles stay on the chapters that start at the same time (the others get the rules' title, the list stays valid for YouTube);
+  the scene plan counts the stretches the model saw that are still stretches of the plan; the draft says whether the chapter list it was written with is the one the chapters step has now; headline ideas say whether the words spoken at the frame are still the same.
+  The kept scene layouts are never put on the plan again by themselves: "Apply the model's layouts to the plan again" is one undoable step.
+- **The chain.** With the model's chapter titles kept (and selected), the description draft, the rules' and the model's alike, is written with them, without a second request for titles; otherwise with the rules' titles.
+- **The estimate** under each button is computed by the server for the request as it would be sent now (`src/server/post/model-offer.ts`: the prompt each place builds, its answer budget, `LLM_PRICE_*` or the same table
+  as the shorts estimate; a model on this server or network has no per-call price; an unknown price shows the token count only). It is in the `model` field of the read of each place
+  (`GET .../chapters`, `GET .../publish/draft`, `GET .../thumbnail/hooks?atMs=`, `GET .../scenes/suggest`). Computing it never calls the model; until it is known the button stays off.
 
 ### Optional language model
 
@@ -391,7 +414,7 @@ Off unless a model is configured: `LLM_URL` is set, or `LLM_PROVIDER=anthropic` 
 request says so with `llm: true` in the body of a POST, and the page sends that only from a button that names the language model
 (one click is one request, nothing is ticked by default). A GET never calls the model; a POST without the field, with `false` or with
 anything else gets the built-in rules. Five things use it, each with a built-in fallback: **assembling the shorts** (the shorts agent,
-below), the **chapter titles** (`POST /chapters`; start times and count never change; `GET /chapters` is the rules), the **title and description draft**
+below), the **chapter titles** (`POST /chapters`; start times and count never change; `GET /chapters` shows the kept titles when selected, else the rules'), the **title and description draft**
 (`POST /publish/draft`, one request), the three **headline ideas** of a thumbnail (`POST /thumbnail/hooks`), and a **scene-plan suggestion**
 (`POST /scenes/suggest`, layout per stretch of the recording). Opening a project, a step, the frame job, picking frames and a reload never call it
 (tests with a counting stand-in for the model server pin this: `tests/unit/post-model-on-click.test.ts`, `tests/e2e/model-on-click.spec.ts`). Any failure (refused, timeout, overload, an answer that

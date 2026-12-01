@@ -42,7 +42,8 @@ test.afterEach(async () => {
 
 test.afterAll(async () => {
   await browser?.close();
-  await rm(E2E_DATA_DIR, { recursive: true, force: true });
+  // the collector is still running and may create a file in the directory while it is being emptied (ENOTEMPTY): remove again a few times
+  await rm(E2E_DATA_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 const ffprobe = (file: string): { duration: number; codecs: string[] } => {

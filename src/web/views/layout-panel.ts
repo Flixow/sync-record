@@ -6,7 +6,7 @@ import type { Rhythm, Scene } from "../../shared/scenes.js";
 import { h, setChildren } from "../lib/dom.js";
 import { historyKey } from "../lib/keys.js";
 import { ApiError } from "../lib/api.js";
-import type { ProjectApi, ProjectState } from "../lib/project-api.js";
+import type { ProjectApi, ProjectState, ScenePlanSuggestion } from "../lib/project-api.js";
 import type { SceneState } from "../lib/scene-state.js";
 import { formatClock } from "../lib/time.js";
 import { getLang, t, type MessageKey } from "../i18n/index.js";
@@ -17,7 +17,7 @@ import { clipOverlay } from "./caption-overlay.js";
 import { lookNoticeLines, projectHasStudio } from "../lib/look-notice.js";
 import { SCENE_LOOKS, type SceneLook } from "../../shared/studio-scene.js";
 import type { Stage } from "./stage.js";
-import { modelControl } from "./model-control.js";
+import { formatWhen, modelControl } from "./model-control.js";
 
 const ASPECTS: readonly Aspect[] = ["16:9", "9:16", "1:1"];
 const ASPECT_LABEL: Record<Aspect, MessageKey> = { "16:9": "pj.lay.aspect.wide", "9:16": "pj.lay.aspect.vertical", "1:1": "pj.lay.aspect.square" };
@@ -310,7 +310,10 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
   let gone = false;
   const sugButton = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-lay-suggest", onclick: () => void suggest(false) }, t("pj.lay.sug"));
   // the only place the scene plan can reach the language model: one request per click
-  const sugModel = modelControl("scenes", "pj-lay-suggest-llm", () => void suggest(true));
+  const sugModel = modelControl("scenes", "pj-lay-suggest-llm", () => void suggest(true), {
+    onUse: (use) => void api.useResult("scenes", use).then(() => loadKept()).catch(reportKeptError),
+    onDiscard: () => void api.discardResult("scenes").then(() => loadKept()).catch(reportKeptError),
+  });
   sugModel.configure(settings);
   sugModel.allow(true, false);
   const sugHost = h("div", { class: "stack", "data-testid": "pj-lay-suggest-result" });
@@ -336,21 +339,56 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
           ),
         );
 
+  /** Which result of the scene plan place is selected on the server (null: nothing kept). */
+  let keptUse: "model" | "rules" | null = null;
+  const reportKeptError = (error: unknown): void => {
+    if (!gone) setChildren(sugHost, banner("error", t("err.generic", { message: error instanceof Error ? error.message : "?" }), "pj-lay-suggest-error"));
+  };
+
+  /** The suggestion on the page. `asked`: this is the answer to a click on the model control. A kept answer shown again puts nothing on the plan by itself. */
+  function paint(result: ScenePlanSuggestion, asked: boolean): void {
+    const fromModel = result.source === "llm";
+    const failedWithKept = asked && fromModel && result.llmFailure !== null;
+    const status = fromModel
+      ? result.fresh
+        ? banner("info", result.overrides.length > 0 ? t("pj.lay.sug.applied", { count: result.overrides.length }) : t("pj.lay.sug.same"), "pj-lay-suggest-note")
+        : failedWithKept
+          ? banner("warn", t("model.failedKept", { when: formatWhen(result.model.kept?.createdAtMs ?? 0) }), "pj-lay-suggest-note")
+          : null
+      : banner(asked ? "warn" : "info", asked ? (result.model.kept === null ? t("pj.lay.sug.failed") : t("model.failedKept", { when: formatWhen(result.model.kept.createdAtMs) })) : t("pj.lay.sug.rules"), "pj-lay-suggest-note");
+    status?.setAttribute("data-state", fromModel ? (result.fresh ? "used" : failedWithKept ? "kept" : "shown") : asked ? "failed" : "rules");
+    // the kept layouts are on the plan if the person applied them; one click puts them there again, as one step Undo takes back
+    const again = fromModel && !result.fresh && result.overrides.length > 0
+      ? h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-lay-suggest-apply", onclick: (event) => { state.addOverrides(result.overrides); (event.currentTarget as HTMLElement).replaceWith(h("p", { class: "hint", "data-testid": "pj-lay-suggest-applied" }, t("model.scenes.applied"))); } }, t("model.scenes.apply"))
+      : null;
+    const lists = [spanList("pj.lay.sug.highlights", result.highlights, fromModel), spanList("pj.lay.sug.cuts", result.cuts, fromModel)];
+    setChildren(sugHost, status, again, ...(lists.every((list) => list === null) ? [h("p", { class: "hint" }, t("pj.lay.sug.none"))] : lists));
+  }
+
+  /** What the server keeps of the scene plan answer and the estimate of the next click. A read: the model is not asked. */
+  async function loadKept(): Promise<void> {
+    const read = await api.readScenePlan();
+    if (gone) return;
+    keptUse = read.model.kept?.use ?? null;
+    sugModel.show(read.model);
+    if (read.result === null) setChildren(sugHost);
+    else paint(read.result, false);
+  }
+  void loadKept().catch(() => undefined);
+
   async function suggest(wantModel: boolean): Promise<void> {
     sugButton.disabled = true;
     sugModel.allow(true, true);
     try {
+      // the rules' suggestion while the model's kept one is selected is choosing the rules' result: say so to the server, so the page and the file agree
+      if (!wantModel && keptUse === "model") await api.useResult("scenes", "rules");
       const result = await api.suggestScenePlan(wantModel);
       if (gone) return;
-      const fromModel = result.source === "llm";
-      // the layouts go onto the editor's own plan in one undoable step; the lists are advisory
-      state.addOverrides(result.overrides);
-      const status = fromModel
-        ? banner("info", result.overrides.length > 0 ? t("pj.lay.sug.applied", { count: result.overrides.length }) : t("pj.lay.sug.same"), "pj-lay-suggest-note")
-        : banner(wantModel ? "warn" : "info", wantModel ? t("pj.lay.sug.failed") : t("pj.lay.sug.rules"), "pj-lay-suggest-note");
-      status.setAttribute("data-state", fromModel ? "used" : wantModel ? "failed" : "rules");
-      const lists = [spanList("pj.lay.sug.highlights", result.highlights, fromModel), spanList("pj.lay.sug.cuts", result.cuts, fromModel)];
-      setChildren(sugHost, status, ...(lists.every((list) => list === null) ? [h("p", { class: "hint" }, t("pj.lay.sug.none"))] : lists));
+      // only a fresh answer of this click goes onto the editor's own plan, in one undoable step; the lists are advisory
+      if (result.fresh) state.addOverrides(result.overrides);
+      keptUse = result.model.kept?.use ?? null;
+      sugModel.show(result.model);
+      paint(result, wantModel);
     } catch (error) {
       if (!gone) setChildren(sugHost, banner("error", error instanceof ApiError && error.code === "transcript_missing" ? t("pj.cl.needTranscript") : t("err.generic", { message: error instanceof Error ? error.message : "?" }), "pj-lay-suggest-error"));
     } finally {

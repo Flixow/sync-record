@@ -1,4 +1,5 @@
 import type { Chapter, ChapterIssue } from "../../shared/chapters.js";
+import type { ModelPlace, ModelPlaceView, ResultUse } from "../../shared/model-results.js";
 import type { ClipProject } from "../../shared/clips.js";
 import type { Edl, Range } from "../../shared/edl.js";
 import type { Aspect, Background, LayoutSource } from "../../shared/layout.js";
@@ -109,21 +110,29 @@ export interface ChaptersReport {
   /** This request asked the model (a click on its control); a read never does. */
   llmAsked: boolean;
   llmFailure: string | null;
+  /** The estimate of the next click and what the kept model answer says about the episode now. */
+  model: ModelPlaceView;
 }
 
 export interface PublishDraftReport {
-  draft: PublishDraft;
+  /** Null: a read of a project whose draft was never made. */
+  draft: PublishDraft | null;
   llmUsed: boolean;
+  /** The kept model draft is what is shown (a read, or a request that failed and left it). */
+  keptShown: boolean;
   llmAvailable: boolean;
   llmAsked: boolean;
   llmFailure: string | null;
   chapters: Chapter[];
   validation: ChapterValidation;
+  model: ModelPlaceView;
 }
 
 /** A suggested scene plan: overrides for the editor's own plan, and lists of stretches that are advisory only. */
 export interface ScenePlanSuggestion {
   source: "llm" | "rules";
+  /** Made by this request (a successful click): its overrides are applied once. A kept answer shown again is not fresh. */
+  fresh: boolean;
   llmAvailable: boolean;
   llmFailure: string | null;
   segments: number;
@@ -131,6 +140,13 @@ export interface ScenePlanSuggestion {
   /** Free text when `source` is "llm", otherwise a code (a clip reason key or "silence"). */
   highlights: Span[];
   cuts: Span[];
+  model: ModelPlaceView;
+}
+
+/** What a read of the scene plan place shows: the kept answer's lists (null: nothing kept) and the estimate. */
+export interface ScenePlanRead {
+  result: ScenePlanSuggestion | null;
+  model: ModelPlaceView;
 }
 
 /** Headline options for a thumbnail frame, from the words spoken there. */
@@ -142,9 +158,12 @@ export interface ThumbnailHooksReport {
   /** The title the options were made not to repeat. */
   title: string;
   llmUsed: boolean;
+  /** The kept ideas of this frame are what is shown. */
+  keptShown: boolean;
   llmAvailable: boolean;
   llmAsked: boolean;
   llmFailure: string | null;
+  model: ModelPlaceView;
 }
 
 async function call<T>(token: string, method: string, path: string, json?: unknown, keepalive = false): Promise<T> {
@@ -193,6 +212,8 @@ export class ProjectApi implements EdlBackend, ScenesBackend {
   exports = async () => (await call<{ exports: ExportRecord[] }>(this.token, "GET", this.path("/exports"))).exports;
   deleteExport = async (id: string) => (await call<{ exports: ExportRecord[] }>(this.token, "DELETE", this.path(`/exports/${encodeURIComponent(id)}`))).exports;
   suggestScenePlan = (llm: boolean) => call<ScenePlanSuggestion>(this.token, "POST", this.path("/scenes/suggest"), { llm });
+  /** The kept scene plan answer and the estimate of the next click; reading never reaches the language model. */
+  readScenePlan = () => call<ScenePlanRead>(this.token, "GET", this.path("/scenes/suggest"));
   dropCache = (scope: "proxies" | "all") => call<ProjectFile>(this.token, "DELETE", this.path("/cache"), { scope });
   clips = () => call<ClipsFile>(this.token, "GET", this.path("/clips"));
   saveClips = (baseRev: number, clips: ClipProject[]) => call<ClipsFile>(this.token, "PUT", this.path("/clips"), { baseRev, clips });
@@ -209,9 +230,17 @@ export class ProjectApi implements EdlBackend, ScenesBackend {
   /** One request to the language model for the titles of the chapters (the click on its control). */
   titleChapters = () => call<ChaptersReport>(this.token, "POST", this.path("/chapters"), { llm: true });
   publishDraft = (llm: boolean) => call<PublishDraftReport>(this.token, "POST", this.path("/publish/draft"), { llm });
+  /** The kept draft (when the person selected it) and the estimate; reading never reaches the language model. */
+  readDraft = (query: { name?: string } = {}) => call<PublishDraftReport>(this.token, "GET", this.path(`/publish/draft${query.name ? `?name=${encodeURIComponent(query.name)}` : ""}`));
+  /** The person's choice between the language model's kept result and the rules' result of a place; no request to the model. */
+  useResult = (place: ModelPlace, use: ResultUse, atMs?: number) => call<{ place: string; use: ResultUse }>(this.token, "POST", this.path(`/model-results/${place}/use`), { use, ...(atMs === undefined ? {} : { atMs }) });
+  /** Throws the kept result of a place away (the person's own action). */
+  discardResult = (place: ModelPlace, atMs?: number) => call<{ place: string; discarded: boolean }>(this.token, "POST", this.path(`/model-results/${place}/discard`), atMs === undefined ? {} : { atMs });
   /** Queues the pictures of the best moments, or (with `around`) of the moments just before and after one; read the job's `ThumbnailPreviewsResult`. */
   thumbnailPreviews = (kind: ThumbnailKind, around?: number) => call<JobRecord>(this.token, "POST", this.path("/thumbnail/previews"), { kind, ...(around === undefined ? {} : { around }) });
   thumbnailHooks = (atMs: number, llm: boolean, title?: string) => call<ThumbnailHooksReport>(this.token, "POST", this.path("/thumbnail/hooks"), { atMs, llm, ...(title ? { title } : {}) });
+  /** The ideas for a frame without a request to the model: the kept ones when selected, else the rules'; and the estimate of a click. */
+  readHooks = (atMs: number, title?: string) => call<ThumbnailHooksReport>(this.token, "GET", this.path(`/thumbnail/hooks?atMs=${Math.round(atMs)}${title ? `&title=${encodeURIComponent(title)}` : ""}`));
   /** Downloads the denoiser model onto the server: the one request of post-production that reaches the internet. */
   downloadDenoiseModel = () => call<{ ok: boolean }>(this.token, "POST", this.path("/audio/denoise-model"));
 

@@ -9,13 +9,15 @@ import { E2E_SECRET } from "../../playwright.config.js";
 import { issueToken } from "../../src/server/tokens.js";
 import type { TranscriptFile } from "../../src/shared/transcript.js";
 import { makeSyntheticSession } from "../support/synthetic.js";
-import { openStep } from "../support/project-page.js";
+import { openFold, openStep } from "../support/project-page.js";
 import { script } from "../support/talk.js";
 
 // The language model is never called without a click on a control that names it. The collector here is a second one, started by the
 // spec with a language model configured: the model is a stand-in server of this file that counts every request it gets. The step
 // "Okładka i tekst" is opened, its frames are made, two frames are picked, the page is reloaded: the stand-in saw nothing. Then the
-// control for headline ideas is pressed: it saw one request.
+// controls are pressed, one request each. What the model made is kept with the project: after a reload and "Odśwież" it is still there,
+// said to be the model's, with the time; the switch to the rules and back, the estimate and the reload cost no request; an edit of the
+// episode is reported in words; a second click replaces; throwing a result away is a button of its own.
 const SID = "model-click-e2e-0001";
 const PID = "p1-ala";
 const DURATION_SEC = 40;
@@ -59,9 +61,15 @@ test.beforeAll(async () => {
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { messages: { content: string }[] };
-      modelRequests.push(`${request.method} ${request.url} ${(body.messages[0]?.content ?? "").slice(0, 40)}`);
+      const system = body.messages[0]?.content ?? "";
+      const user = body.messages[1]?.content ?? "";
+      modelRequests.push(`${request.method} ${request.url} ${system.slice(0, 40)}`);
+      let answer: unknown = { hooks: ["Stand-in hook one", "Stand-in hook two", "Stand-in hook three"] };
+      if (system.includes("title the chapters")) answer = { titles: (user.match(/### Chapter \d+/gu) ?? []).map((_, index) => `Rozdział modelu ${index + 1}`) };
+      else if (system.includes("plan the picture")) answer = { segments: [{ i: 0, layout: "solo", highlight: "Stand-in highlight" }] };
+      else if (system.includes("YouTube metadata")) answer = { titles: ["Tytuł z modelu jeden", "Tytuł z modelu dwa", "Tytuł z modelu trzy"], summary: "Opis napisany przez stand-in.", tags: ["stand-in"] };
       response.setHeader("content-type", "application/json");
-      response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify({ hooks: ["Stand-in hook one", "Stand-in hook two", "Stand-in hook three"] }) } }] }));
+      response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(answer) } }] }));
     });
   });
   await new Promise<void>((resolve) => standIn?.listen(0, "127.0.0.1", resolve));
@@ -130,7 +138,12 @@ test("with a model configured, opening the cover step, the frames, picking frame
     await mkdir(dir, { recursive: true });
     await page.screenshot({ path: path.join(dir, `${name}.png`) });
   };
-  const hooksResponse = () => page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/project/thumbnail/hooks"));
+  /** The control of the headline ideas lies below the fold of the step: scroll it into view, then shoot. */
+  const shootHooks = async (name: string): Promise<void> => {
+    await page.getByTestId("pj-pub-hooks-llm").scrollIntoViewIfNeeded();
+    await shoot(name);
+  };
+  const hooksResponse = (method: "GET" | "POST") => page.waitForResponse((response) => response.request().method() === method && response.url().includes("/project/thumbnail/hooks"));
 
   await test.step("prepare the recordings and give the project a transcript", async () => {
     await page.goto(`/project/${SID}`);
@@ -172,10 +185,10 @@ test("with a model configured, opening the cover step, the frames, picking frame
     const frames = page.getByTestId("pj-pub-moment");
     expect(await frames.count()).toBeGreaterThanOrEqual(2);
     for (const index of [1, 0]) {
-      const answered = hooksResponse();
+      const answered = hooksResponse("GET");
       await frames.nth(index).click();
-      const response = await answered;
-      expect(response.request().postDataJSON()).toMatchObject({ llm: false });
+      // the page only reads the ideas of a frame: a GET, which has no way to ask the model
+      expect((await answered).request().method()).toBe("GET");
       await expect(page.getByTestId("pj-pub-hooks-note")).toHaveAttribute("data-source", "rules");
     }
     expect(modelRequests).toEqual([]);
@@ -190,14 +203,124 @@ test("with a model configured, opening the cover step, the frames, picking frame
     expect(modelRequests).toEqual([]);
   });
 
-  await test.step("press the control for headline ideas: one request, the model's ideas", async () => {
-    const answered = hooksResponse();
+  await test.step("the estimate stands under each button before any click", async () => {
+    for (const control of ["pj-pub-chapters-llm", "pj-pub-llm", "pj-pub-hooks-llm"]) {
+      const cost = page.getByTestId(`${control}-cost`);
+      await expect(cost).toBeVisible();
+      // the stand-in runs on this machine and has no price set: tokens only, no sum
+      await expect(cost).toContainText("tokenów");
+      await expect(page.getByTestId(`${control}-made`)).toHaveCount(0);
+    }
+    await shoot("okladka-szacunki-przed-klikiem");
+    expect(modelRequests).toEqual([]);
+  });
+
+  await test.step("press the three controls: one request each, the model's results", async () => {
+    const answered = hooksResponse("POST");
     await page.getByTestId("pj-pub-hooks-llm").click();
     expect((await answered).request().postDataJSON()).toMatchObject({ llm: true });
     await expect(page.getByTestId("pj-pub-hooks-note")).toHaveAttribute("data-source", "model");
     await expect(page.getByTestId("pj-pub-hook-chip").first()).toHaveText("Stand-in hook one");
-    await shoot("okladka-po-kliknieciu-modelu");
     expect(modelRequests).toHaveLength(1);
+    await page.getByTestId("pj-pub-chapters-llm").click();
+    await expect(page.getByTestId("pj-pub-chapters-text")).toHaveValue(/Rozdział modelu 1/);
+    await page.getByTestId("pj-pub-llm").click();
+    await expect(page.getByTestId("pj-pub-title").first()).toHaveValue("Tytuł z modelu jeden");
+    expect(modelRequests).toHaveLength(3);
+    // the chain: the draft was written with the kept chapter titles, no request for titles of its own
+    expect(modelRequests.filter((line) => line.includes("title the chapters"))).toHaveLength(1);
+    for (const control of ["pj-pub-chapters-llm", "pj-pub-llm", "pj-pub-hooks-llm"]) await expect(page.getByTestId(`${control}-made`)).toHaveAttribute("data-showing", "model");
+  });
+
+  await test.step("reload: the model's results are still there, in words, and the stand-in saw no further request", async () => {
+    await page.reload();
+    await openStep(page, "cover");
+    await expect(page.getByTestId("pj-pub-moment").first()).toBeVisible({ timeout: 90_000 });
+    await expect(page.getByTestId("pj-pub-hook-chip").first()).toHaveText("Stand-in hook one");
+    await expect(page.getByTestId("pj-pub-hooks-note")).toHaveAttribute("data-source", "model");
+    await expect(page.getByTestId("pj-pub-chapters-text")).toHaveValue(/Rozdział modelu 1/);
+    await expect(page.getByTestId("pj-pub-title").first()).toHaveValue("Tytuł z modelu jeden");
+    for (const control of ["pj-pub-chapters-llm", "pj-pub-llm", "pj-pub-hooks-llm"]) {
+      await expect(page.getByTestId(`${control}-made`)).toHaveAttribute("data-showing", "model");
+      await expect(page.getByTestId(`${control}-replaces`)).toBeVisible();
+    }
+    await shoot("okladka-po-odswiezeniu-wyniki-modelu");
+    await shootHooks("okladka-po-odswiezeniu-pomysly-na-napis");
+    expect(modelRequests).toHaveLength(3);
+    // "Odśwież" reads what the server keeps and asks the model nothing
+    await page.getByTestId("pj-pub-chapters-refresh").click();
+    await expect(page.getByTestId("pj-pub-chapters-text")).toHaveValue(/Rozdział modelu 1/);
+    await expect(page.getByTestId("pj-pub-hook-chip").first()).toHaveText("Stand-in hook one");
+    expect(modelRequests).toHaveLength(3);
+  });
+
+  await test.step("the way back to the rules and again to the model, no request", async () => {
+    await page.getByTestId("pj-pub-hooks-llm-switch").click();
+    await expect(page.getByTestId("pj-pub-hooks-note")).toHaveAttribute("data-source", "rules");
+    await expect(page.getByTestId("pj-pub-hooks-llm-made")).toHaveAttribute("data-showing", "rules");
+    await page.getByTestId("pj-pub-chapters-llm-switch").click();
+    await expect(page.getByTestId("pj-pub-chapters-text")).not.toHaveValue(/Rozdział modelu/);
+    await page.getByTestId("pj-pub-chapters-llm-switch").click();
+    await expect(page.getByTestId("pj-pub-chapters-text")).toHaveValue(/Rozdział modelu 1/);
+    await page.getByTestId("pj-pub-hooks-llm-switch").click();
+    await expect(page.getByTestId("pj-pub-hook-chip").first()).toHaveText("Stand-in hook one");
+    // the plain button of the draft is the rules' draft: the page says the rules' result is shown, and the model's stays kept
+    await page.getByTestId("pj-pub-draft").click();
+    await expect(page.getByTestId("pj-pub-llm-made")).toHaveAttribute("data-showing", "rules");
+    await expect(page.getByTestId("pj-pub-title").first()).not.toHaveValue("Tytuł z modelu jeden");
+    await page.getByTestId("pj-pub-llm-switch").click();
+    await expect(page.getByTestId("pj-pub-title").first()).toHaveValue("Tytuł z modelu jeden");
+    expect(modelRequests).toHaveLength(3);
+  });
+
+  await test.step("the episode was edited: each place says what no longer fits, and the model is not asked", async () => {
+    const token = issueToken(E2E_SECRET, { sid: SID, role: "participant", pid: PID, host: true, exp: Date.now() + 3_600_000 });
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const edl = (await (await fetch(`${baseURL}/api/sessions/${SID}/project/edl`, { headers })).json()) as { rev: number };
+    const saved = await fetch(`${baseURL}/api/sessions/${SID}/project/edl`, { method: "PUT", headers, body: JSON.stringify({ baseRev: edl.rev, removed: [{ s: 6000, e: 14_000 }] }) });
+    expect(saved.ok).toBe(true);
+    await page.reload();
+    await openStep(page, "cover");
+    await expect(page.getByTestId("pj-pub-moment").first()).toBeVisible({ timeout: 90_000 });
+    for (const control of ["pj-pub-chapters-llm", "pj-pub-llm"]) {
+      const stale = page.getByTestId(`${control}-stale`);
+      await expect(stale).toBeVisible();
+      await expect(stale).toHaveAttribute("data-edited", "true");
+      await expect(stale).toContainText("Model nie był pytany ponownie");
+    }
+    await expect(page.getByTestId("pj-pub-llm-stale")).toContainText("wcześniejszego montażu");
+    await shoot("okladka-po-montazu-nieaktualne");
+    await shootHooks("okladka-po-montazu-pomysly-na-napis");
+    expect(modelRequests).toHaveLength(3);
+  });
+
+  await test.step("a second click replaces and is one request; throwing a result away is its own action", async () => {
+    await page.getByTestId("pj-pub-chapters-llm").click();
+    await expect(page.getByTestId("pj-pub-chapters-llm-stale")).toHaveCount(0);
+    expect(modelRequests).toHaveLength(4);
+    await page.getByTestId("pj-pub-hooks-llm-discard").click();
+    await page.getByTestId("pj-pub-hooks-llm-discard-yes").click();
+    await expect(page.getByTestId("pj-pub-hooks-llm-made")).toHaveCount(0);
+    await expect(page.getByTestId("pj-pub-hooks-note")).toHaveAttribute("data-source", "rules");
+    expect(modelRequests).toHaveLength(4);
+  });
+
+  await test.step("the scene plan control: estimate before the click, one request for it, kept after a reload", async () => {
+    await openStep(page, "episode");
+    await openFold(page, "pj-lay-section");
+    await expect(page.getByTestId("pj-lay-suggest-llm-cost")).toContainText("tokenów");
+    await shoot("plan-scen-szacunek");
+    expect(modelRequests).toHaveLength(4);
+    await page.getByTestId("pj-lay-suggest-llm").click();
+    await expect(page.getByTestId("pj-lay-suggest-llm-made")).toHaveAttribute("data-showing", "model");
+    expect(modelRequests).toHaveLength(5);
+    await page.reload();
+    await openStep(page, "episode");
+    await openFold(page, "pj-lay-section");
+    await expect(page.getByTestId("pj-lay-suggest-llm-made")).toHaveAttribute("data-showing", "model");
+    await page.getByTestId("pj-lay-suggest-llm-made").scrollIntoViewIfNeeded();
+    await shoot("plan-scen-po-odswiezeniu-wynik-modelu");
+    expect(modelRequests).toHaveLength(5);
   });
 
   await context.close();
