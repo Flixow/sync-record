@@ -15,7 +15,7 @@ import { llmTransport } from "./llm.js";
 import { parseEffects } from "../../shared/effects.js";
 import { captionStyleById } from "../../shared/captions.js";
 import { ensureRnnoiseModel } from "./audio-clean.js";
-import { handlePublishRoutes } from "./api-publish.js";
+import { handlePublishRoutes, readClips } from "./api-publish.js";
 import { listExports, removeExport } from "./exports.js";
 import { presetById } from "../../shared/presets.js";
 import { parseSegments } from "../../shared/segments.js";
@@ -45,7 +45,7 @@ export interface Http {
 }
 
 /** Job kinds a client may queue, with the validation of their parameters. */
-const JOB_KINDS = new Set(["conform", "transcribe", "cut-preview", "render", "thumbnail", "short-preview"]);
+const JOB_KINDS = new Set(["conform", "transcribe", "cut-preview", "render", "thumbnail", "short-preview", "short-studio-render"]);
 
 /**
  * Serves a file from a project directory with byte ranges (a browser needs them to seek a video).
@@ -105,7 +105,7 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
       mixStale,
       jobs: post.jobs.list(sid).slice(0, 30),
       disk: { freeBytes: free, minFreeBytes: post.config.post.minFreeBytes },
-      settings: { loudnessLufs: post.config.post.loudnessLufs, truePeakDb: post.config.post.truePeakDb, retention: post.config.post.retention, autoPrepare: post.config.post.autoPrepare, llm: post.config.post.llm !== null, llmRemote: post.config.post.llm !== null && llmTransport(post.config.post.llm.url ?? "")?.local !== true },
+      settings: { loudnessLufs: post.config.post.loudnessLufs, truePeakDb: post.config.post.truePeakDb, retention: post.config.post.retention, autoPrepare: post.config.post.autoPrepare, studioRender: post.config.post.studio !== null, llm: post.config.post.llm !== null, llmRemote: post.config.post.llm !== null && llmTransport(post.config.post.llm.url ?? "")?.local !== true },
     });
     return true;
   }
@@ -134,6 +134,16 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
         } catch {
           throw new HttpError(400, "invalid_field", { field: "segments" });
         }
+      }
+      if (kind === "short-studio-render") {
+        // the full edit of an approved short: off unless the server names a renderer, a picture is needed, and the short must be one the host approved
+        if (post.config.post.studio === null) throw new HttpError(409, "studio_render_off");
+        const project = await post.store.require(sid);
+        if (!project.sources.some((source) => source.hasVideo && source.width !== null)) throw new HttpError(409, "no_picture");
+        if (typeof params.clip !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(params.clip)) throw new HttpError(400, "invalid_field", { field: "clip" });
+        if (!(await readClips(post.store.dir(sid))).clips.some((clip) => clip.id === params.clip)) throw new HttpError(404, "clip_not_found");
+        if (params.card3d !== undefined && typeof params.card3d !== "boolean") throw new HttpError(400, "invalid_field", { field: "card3d" });
+        for (const key of Object.keys(params)) if (key !== "clip" && key !== "card3d") throw new HttpError(400, "invalid_field", { field: key });
       }
       if (kind === "render") {
         if (!presetById(String(params.preset))) throw new HttpError(400, "invalid_field", { field: "preset" });

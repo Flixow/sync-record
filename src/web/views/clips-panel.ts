@@ -19,6 +19,8 @@ import { formatSelect } from "./preset-select.js";
 import type { ClipPlayback, ClipRequest } from "./stage.js";
 
 const ACTIVE = new Set(["queued", "running"]);
+/** The failure classes of the full edit that have their own sentence (`JobRecord.reason`); any other falls back to the general one. */
+const STUDIO_FAILURES = ["worker_absent", "worker_died", "worker_busy", "timeout", "invalid_handoff", "render_failed", "no_output", "too_many_segments", "everything_removed", "media_failed", "clip_not_found", "no_picture", "no_audio", "not_configured"];
 /** A clip is meant for a vertical feed; a recording without picture gets the audio format instead. */
 const CLIP_PRESET = "vertical-1080p30";
 const AUDIO_CLIP_PRESET = "audio-mp3";
@@ -77,6 +79,8 @@ export interface ClipsPanel {
 
 /** The newest render job of a clip. */
 const clipJob = (jobs: JobRecord[], id: string): JobRecord | undefined => jobs.filter((job) => job.kind === "render" && job.params.clip === id).sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
+/** The newest full edit (the studio render) of a clip. */
+const studioJob = (jobs: JobRecord[], id: string): JobRecord | undefined => jobs.filter((job) => job.kind === "short-studio-render" && job.params.clip === id).sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
 /** The newest rough cut of a clip. */
 const cutJob = (jobs: JobRecord[], id: string): JobRecord | undefined => jobs.filter((job) => job.kind === "short-preview" && job.params.clip === id).sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
 
@@ -280,6 +284,15 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
   function startRender(clip: ClipProject, captionStyle: string): void {
     const video = presetById(clip.preset)?.kind === "video";
     void hooks.run(() => api.startJob("render", { preset: clip.preset, ...(video ? { captions: captionStyle === "off" ? false : { style: captionStyle }, effects: effectsParam(clip) } : {}), ...renderRange(clip), clip: clip.id }));
+  }
+
+  /** The 3D end card switch of the full edit of each approved short: on unless the host turns it off, a choice of the next full edit. */
+  const card3dChoice = new Map<string, boolean>();
+  /** The full edit is offered only when the server names a renderer for it. */
+  const studioOn = (): boolean => state?.settings.studioRender === true;
+
+  function startStudio(clip: ClipProject): void {
+    void hooks.run(() => api.startJob("short-studio-render", { clip: clip.id, card3d: card3dChoice.get(clip.id) ?? true }));
   }
 
   function jobNote(job: JobRecord): string {
@@ -682,7 +695,62 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
         ),
       ),
       effects,
+      studioOffer(clip, video),
     ];
+  }
+
+  /** The full edit of an approved short beside the render: what it is in one line, the 3D card switch, and the button. Nothing at all when the server has no renderer for it, or the project has no picture. */
+  function studioOffer(clip: ClipProject, video: boolean): Node | null {
+    if (!studioOn() || !video || !hasVideo()) return null;
+    const busy = (state?.jobs ?? []).some((job) => job.kind === "short-studio-render" && job.params.clip === clip.id && ACTIVE.has(job.status));
+    const card = h("input", { type: "checkbox", "data-testid": "pj-cl-studio-3d" });
+    card.checked = card3dChoice.get(clip.id) ?? true;
+    card.addEventListener("change", () => void card3dChoice.set(clip.id, card.checked));
+    return h(
+      "div",
+      { class: "stack", "data-testid": "pj-cl-studio" },
+      h(
+        "div",
+        { class: "row" },
+        h("button", { type: "button", class: "btn btn-small btn-primary", "data-testid": "pj-cl-studio-start", disabled: busy, onclick: () => startStudio(clip) }, t("pj.cl.studio")),
+        h("label", { class: "row" }, card, h("span", {}, t("pj.cl.studio.card3d"))),
+      ),
+      h("p", { class: "hint", "data-testid": "pj-cl-studio-hint" }, t("pj.cl.studio.hint")),
+    );
+  }
+
+  /** The state of the newest full edit of a short: progress with its stage and a cancel, the result, or what failed and a retry. */
+  function studioStatus(job: JobRecord | undefined, clip: ClipProject): Node | null {
+    if (!job) return null;
+    if (ACTIVE.has(job.status)) {
+      const percent = Math.round(job.progress * 100);
+      return h(
+        "div",
+        { class: "stack", "data-testid": "pj-cl-studio-status" },
+        progressBar(percent, t("pj.cl.studio"), job.stage),
+        h("p", { class: "hint", "data-testid": "pj-cl-studio-progress", "data-status": job.status }, t("pj.cl.studio.progress", { percent, stage: stageLabel(job.stage) })),
+        h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-cl-studio-cancel", onclick: () => void hooks.run(() => api.cancelJob(job.id)) }, t("pj.cancel")),
+      );
+    }
+    if (job.status === "done") {
+      const file = typeof job.result?.file === "string" ? job.result.file : null;
+      return h(
+        "p",
+        { class: "hint", "data-testid": "pj-cl-studio-done" },
+        t("pj.cl.studio.done"),
+        file ? " " : null,
+        file ? h("a", { href: api.mediaUrl(file), download: file.split("/").pop() ?? "short.mp4", "data-testid": "pj-cl-studio-download" }, t("pj.ex.download")) : null,
+      );
+    }
+    if (job.status === "failed") {
+      const known = STUDIO_FAILURES.includes(job.reason ?? "");
+      const summary = (known ? `pj.cl.studio.fail.${job.reason}` : "pj.cl.studio.failed") as MessageKey;
+      const box = failureBanner(summary, job.error, "pj-cl-studio-failed");
+      box.dataset.reason = job.reason ?? "";
+      box.append(h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-cl-studio-retry", onclick: () => startStudio(clip) }, t("pj.cl.studio.retry")));
+      return box;
+    }
+    return job.status === "canceled" ? h("p", { class: "hint", "data-testid": "pj-cl-studio-canceled" }, t("pj.cl.studio.canceled")) : null;
   }
 
   function rowStatus(job: JobRecord | undefined): Node | null {
@@ -713,16 +781,18 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
       rowEntries.set(clip.id, entry);
     }
     const jobs = state?.jobs ?? [];
-    const headSignature = JSON.stringify([clip, jobs.some((job) => job.kind === "render" && ACTIVE.has(job.status)), hasVideo(), playable, state?.project.transcript.status]);
+    const headSignature = JSON.stringify([clip, jobs.some((job) => job.kind === "render" && ACTIVE.has(job.status)), jobs.some((job) => job.kind === "short-studio-render" && job.params.clip === clip.id && ACTIVE.has(job.status)), studioOn(), hasVideo(), playable, state?.project.transcript.status]);
     if (entry.headSignature !== headSignature) {
       entry.headSignature = headSignature;
       setChildren(entry.head, ...rowControls(clip));
     }
     const job = clipJob(jobs, clip.id);
-    const statusSignature = job ? JSON.stringify([job.id, job.status, Math.round(job.progress * 100), job.stage, job.error]) : "none";
+    const studio = studioOn() ? studioJob(jobs, clip.id) : undefined;
+    const signature = (item: JobRecord | undefined): unknown => (item ? [item.id, item.status, Math.round(item.progress * 100), item.stage, item.error, item.reason] : "none");
+    const statusSignature = JSON.stringify([signature(job), signature(studio)]);
     if (entry.statusSignature !== statusSignature) {
       entry.statusSignature = statusSignature;
-      setChildren(entry.status, rowStatus(job));
+      setChildren(entry.status, rowStatus(job), studioStatus(studio, clip));
     }
     return entry.li;
   }

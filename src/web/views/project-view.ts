@@ -50,7 +50,7 @@ type Source = ProjectFile["sources"][number];
 const trackName = (source: Source): string => `${source.participantName} · ${t(`rec.track.${source.kind}`)}${source.segment > 1 ? ` #${source.segment}` : ""}`;
 const percentOf = (job: JobRecord): number => Math.round(job.progress * 100);
 const progressText = (job: JobRecord): string => `${percentOf(job)}% ${stageLabel(job.stage)}`.trim();
-const isClipRender = (job: JobRecord): boolean => job.kind === "render" && typeof job.params.clip === "string";
+const isClipRender = (job: JobRecord): boolean => (job.kind === "render" || job.kind === "short-studio-render") && typeof job.params.clip === "string";
 
 /** Session storage can be off (private windows, blocked cookies): what is remembered is a convenience only. */
 function recall(key: string): string | null {

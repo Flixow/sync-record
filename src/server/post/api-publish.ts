@@ -31,7 +31,7 @@ export interface ClipsFile {
   clips: ClipProject[];
 }
 
-async function readClips(dir: string): Promise<ClipsFile> {
+export async function readClips(dir: string): Promise<ClipsFile> {
   try {
     return JSON.parse(await readFile(path.join(dir, CLIPS_FILE), "utf8")) as ClipsFile;
   } catch (error) {

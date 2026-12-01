@@ -55,6 +55,8 @@ export default defineConfig({
         // post-production: a stand-in speech engine and a small disk threshold so a full laptop disk does not fail the run
         ASR_PYTHON: path.resolve("tests/support/fake-asr.sh"),
         POST_MIN_FREE_GB: "0",
+        // the full edit of a short: a stand-in worker (the real renderer is the on-demand test tests/unit/studio-render-real.test.ts); the clips spec checks that the page offers it and hides it when the server says it is off
+        STUDIO_RENDER_COMMAND: `node ${path.resolve("tests/support/fake-studio-worker.mjs")}`,
         // The page starts the recordings and the transcript by itself by default; the specs drive that chain by clicking so each stage is observed.
         POST_AUTO_PREPARE: "off",
         // The lobby is on by default (ADR 0001, D4); the specs that are not about admission join straight in. A spec that tests the

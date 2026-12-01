@@ -133,9 +133,9 @@ export interface RenderInput {
   args?: string[];
 }
 
-const inputArgs = (inputs: RenderInput[]): string[] => inputs.flatMap((input) => [...(input.args ?? []), "-i", input.file]);
+export const inputArgs = (inputs: RenderInput[]): string[] => inputs.flatMap((input) => [...(input.args ?? []), "-i", input.file]);
 
-async function measureLoudness(ctx: JobContext, deps: RenderDeps, dir: string, inputs: RenderInput[], graph: string, label: string, target: Loudness): Promise<Measured> {
+export async function measureLoudness(ctx: JobContext, deps: RenderDeps, dir: string, inputs: RenderInput[], graph: string, label: string, target: Loudness): Promise<Measured> {
   const script = path.join(dir, "tmp", `${ctx.jobId}-measure.txt`);
   await mkdir(path.dirname(script), { recursive: true });
   await writeFile(script, `${graph};\n${label}loudnorm=I=${target.lufs}:TP=${target.truePeakDb}:LRA=11:print_format=json[out]`);
@@ -176,6 +176,33 @@ export async function programScenes(project: ProjectFile, dir: string, kept: Ran
 }
 
 /**
+ * The ffmpeg inputs of the audio program (the conformed tracks, plus the files the cleanup adds) and the graph lines that lift the quiet microphones
+ * and wire the cleaned tracks in. The caller removes `cleanDir`. Shared by the export and the studio render.
+ */
+export async function audioProgramInputs(project: ProjectFile, dir: string, audioSources: ProjectSource[], cleanOptions: CleanOptions | null, cleanDir: string): Promise<{ inputs: RenderInput[]; wired: { lines: string[]; labels: string[] } | undefined }> {
+  const inputs: RenderInput[] = audioSources.map((source) => ({ file: path.join(dir, source.audio?.file ?? "") }));
+  const { levels: levelsById, boosts } = await microphoneLevels(project, dir);
+  const lifted = audioSources.map((source, index) => ((boosts.get(source.id) ?? 0) > 0 ? { line: `[${index}:a]${boostFilter(boosts.get(source.id) ?? 0)}[bo${index}]`, label: `[bo${index}]` } : null));
+  let wired: { lines: string[]; labels: string[] } | undefined = lifted.some(Boolean)
+    ? { lines: lifted.flatMap((item) => (item ? [item.line] : [])), labels: lifted.map((item, index) => item?.label ?? `[${index}:a]`) }
+    : undefined;
+  if (cleanOptions) {
+    // microphones only: the sound of a shared screen stays in the mix as it is
+    const mics = audioSources.map((source, index) => ({ source, index })).filter(({ source }) => source.kind !== "screen");
+    const tracks: CleanTrack[] = mics.map(({ source }) => ({ id: source.id, file: path.join(dir, source.audio?.file ?? ""), levels: levelsById.get(source.id) as Int8Array }));
+    await mkdir(cleanDir, { recursive: true });
+    const prepared = await prepareClean(cleanOptions, tracks, cleanDir);
+    const first = inputs.length;
+    prepared.extraInputs.forEach((file, i) => inputs.push({ file, args: prepared.inputArgs[i] ?? [] }));
+    const cleaned = cleanInputsGraph(prepared, mics.map(({ index }) => index), first, mics.map(({ index }) => lifted[index]?.label ?? `[${index}:a]`));
+    const labels = wired?.labels ?? audioSources.map((_, index) => `[${index}:a]`);
+    mics.forEach(({ index }, k) => { labels[index] = cleaned.labels[k] as string; });
+    wired = { lines: [...(wired?.lines ?? []), ...cleaned.lines], labels };
+  }
+  return { inputs, wired };
+}
+
+/**
  * Export: cuts the edit into the program, normalises the loudness (two passes) and encodes one file per preset into
  * `exports/<job id>/`. Audio comes from the conformed tracks, video from the original recording conformed at full size.
  */
@@ -211,27 +238,8 @@ export function renderHandler(deps: RenderDeps) {
     };
     const loudnessOn = job.params.normalize !== false;
 
-    const inputs: RenderInput[] = audioSources.map((source) => ({ file: path.join(dir, source.audio?.file ?? "") }));
-    const cleanOptions = parseClean(job.params.clean, deps.config);
     const cleanDir = path.join(dir, "tmp", `${job.id}-clean`);
-    const { levels: levelsById, boosts } = await microphoneLevels(project, dir);
-    const lifted = audioSources.map((source, index) => ((boosts.get(source.id) ?? 0) > 0 ? { line: `[${index}:a]${boostFilter(boosts.get(source.id) ?? 0)}[bo${index}]`, label: `[bo${index}]` } : null));
-    let wired: { lines: string[]; labels: string[] } | undefined = lifted.some(Boolean)
-      ? { lines: lifted.flatMap((item) => (item ? [item.line] : [])), labels: lifted.map((item, index) => item?.label ?? `[${index}:a]`) }
-      : undefined;
-    if (cleanOptions) {
-      // microphones only: the sound of a shared screen stays in the mix as it is
-      const mics = audioSources.map((source, index) => ({ source, index })).filter(({ source }) => source.kind !== "screen");
-      const tracks: CleanTrack[] = mics.map(({ source }) => ({ id: source.id, file: path.join(dir, source.audio?.file ?? ""), levels: levelsById.get(source.id) as Int8Array }));
-      await mkdir(cleanDir, { recursive: true });
-      const prepared = await prepareClean(cleanOptions, tracks, cleanDir);
-      const first = inputs.length;
-      prepared.extraInputs.forEach((file, i) => inputs.push({ file, args: prepared.inputArgs[i] ?? [] }));
-      const cleaned = cleanInputsGraph(prepared, mics.map(({ index }) => index), first, mics.map(({ index }) => lifted[index]?.label ?? `[${index}:a]`));
-      const labels = wired?.labels ?? audioSources.map((_, index) => `[${index}:a]`);
-      mics.forEach(({ index }, k) => { labels[index] = cleaned.labels[k] as string; });
-      wired = { lines: [...(wired?.lines ?? []), ...cleaned.lines], labels };
-    }
+    const { inputs, wired } = await audioProgramInputs(project, dir, audioSources, parseClean(job.params.clean, deps.config), cleanDir);
     const audio = audioProgramGraph(audioSources.length, kept, project.durationMs, undefined, wired, overlapMs);
     let measured: Measured | null = null;
     ctx.progress(0.01, "loudness");

@@ -43,10 +43,20 @@ interface Running {
 }
 
 const MAX_ATTEMPTS = 3;
+
+/** A failure with a reason class the page can word (`JobRecord.reason`): a machine-readable word that stays the same while the message changes. */
+export class JobFailure extends Error {
+  constructor(
+    readonly reason: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 /** What the queue shows while a job waits for a take to end. */
 export const HOLD_STAGE = "waiting for the take to end";
 /** Kinds that compete with a live call for the CPU. `cut-preview` (an audio-only cut) is light and runs during a take. */
-export const HEAVY_KINDS: Readonly<Record<string, true>> = { conform: true, transcribe: true, render: true, "short-preview": true, thumbnail: true, "thumbnail-previews": true };
+export const HEAVY_KINDS: Readonly<Record<string, true>> = { conform: true, transcribe: true, render: true, "short-preview": true, "short-studio-render": true, thumbnail: true, "thumbnail-previews": true };
 
 /**
  * Persistent job queue. Every job is a JSON file next to its project; a collector that is killed and
@@ -228,6 +238,7 @@ export class JobRunner {
     job.attempts += 1;
     job.startedAtMs = Date.now();
     job.error = null;
+    delete job.reason;
     const ctx: JobContext = {
       jobId: job.id,
       signal: controller.signal,
@@ -266,6 +277,7 @@ export class JobRunner {
         } else {
           job.status = "failed";
           job.error = error instanceof Error ? error.message.slice(0, 500) : "job failed";
+          if (error instanceof JobFailure) job.reason = error.reason;
           this.onFailed?.(job);
         }
       }
