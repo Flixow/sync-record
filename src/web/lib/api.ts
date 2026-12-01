@@ -141,6 +141,7 @@ export class SessionApi {
   admit = (participantId: string) => this.call<ParticipantActionResponse>("POST", this.participantPath(participantId, "admit"), { token: this.token, json: {} });
   deny = (participantId: string) => this.call<ParticipantActionResponse>("POST", this.participantPath(participantId, "deny"), { token: this.token, json: {} });
   remove = (participantId: string) => this.call<ParticipantActionResponse>("POST", this.participantPath(participantId, "remove"), { token: this.token, json: {} });
+  revoke = (participantId: string) => this.call<ParticipantActionResponse>("POST", this.participantPath(participantId, "revoke"), { token: this.token, json: {} });
   mute = (participantId: string) => this.call<MuteResponse>("POST", this.participantPath(participantId, "mute"), { token: this.token, json: {} });
   muteAll = () => this.call<MuteResponse>("POST", this.path("/participants/mute-all"), { token: this.token, json: {} });
 

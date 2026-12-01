@@ -985,6 +985,8 @@ export const pl: Record<MessageKey, string> = {
   "mod.remove": "Usuń",
   "mod.remove.label": "Usuń z sesji: {name}",
   "mod.removeConfirm": "Usunąć z sesji: {name}? Ta osoba wypadnie z rozmowy i nie będzie już nagrywać. To, co nagrała do tej pory, zostaje zachowane i nadal się wysyła. Może wrócić przez link z zaproszeniem, chyba że zablokujesz pokój.",
+  "mod.revoke": "Usuń i odbierz dostęp",
+  "mod.revokeConfirm": "Usunąć: {name} i odebrać dostęp? Wszystkie logowania tej osoby od razu przestaną działać, więc niewysłane nagranie zostanie na jej komputerze. Link z zaproszeniem nadal pozwala dołączyć, chyba że zablokujesz pokój albo wymienisz link.",
   "mod.admit": "Wpuść",
   "mod.admit.label": "Wpuść: {name}",
   "mod.deny": "Odrzuć",

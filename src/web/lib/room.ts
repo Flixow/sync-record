@@ -1838,6 +1838,11 @@ export class Room implements DeviceSource {
     await this.hostAction(() => this.api.remove(participantId));
   }
 
+  /** Removes the participant and ends their access: their links and tokens stop working. */
+  async revokeParticipant(participantId: string): Promise<void> {
+    await this.hostAction(() => this.api.revoke(participantId));
+  }
+
   /** Asks the media server to mute one participant's microphone. They can unmute themselves; their recording is unaffected. */
   async muteParticipant(participantId: string): Promise<void> {
     const response = await this.hostAction(() => this.api.mute(participantId));

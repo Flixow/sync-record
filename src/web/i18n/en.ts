@@ -252,6 +252,8 @@ export const en = {
   "mod.remove": "Remove",
   "mod.remove.label": "Remove {name} from the session",
   "mod.removeConfirm": "Remove {name} from the session? They leave the conversation and cannot record any more. What they recorded so far is kept and still uploads. They can come back through the invite link unless you lock the room.",
+  "mod.revoke": "Remove and end access",
+  "mod.revokeConfirm": "Remove {name} and end their access? Every sign-in they hold stops working at once, so a recording they have not finished uploading stays on their computer. The invite link still lets people join unless you lock the room or replace the link.",
   "mod.admit": "Let in",
   "mod.admit.label": "Let {name} in",
   "mod.deny": "Deny",

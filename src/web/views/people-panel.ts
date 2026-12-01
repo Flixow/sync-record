@@ -22,6 +22,7 @@ interface PersonRow {
   actions: HTMLElement;
   mute: HTMLButtonElement;
   remove: HTMLButtonElement;
+  revoke: HTMLButtonElement;
 }
 
 interface WaitingRow {
@@ -107,14 +108,25 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
     });
     mute.textContent = t("mod.mute");
     remove.textContent = t("mod.remove");
-    const actions = h("div", { class: "row person-actions" }, mute, remove);
+    // Remove and also end the person's access: every link and token they hold stops working, an unfinished upload included.
+    const revoke = h("button", {
+      type: "button",
+      class: "btn btn-small btn-ghost",
+      "data-testid": `roster-revoke-${id}`,
+      onclick: () => {
+        const current = room.roster.find((item) => item.participantId === id);
+        if (confirm(t("mod.revokeConfirm", { name: current?.name ?? entry.name }))) void room.revokeParticipant(id);
+      },
+    });
+    revoke.textContent = t("mod.revoke");
+    const actions = h("div", { class: "row person-actions" }, mute, remove, revoke);
     // The level of the guest's microphone at its source, as their own client reports it (AU4): a bar, and the state in words.
     const levelFill = h("span", { class: "level-bar-fill" });
     const levelBar = h("span", { class: "level-bar", role: "img" }, levelFill);
     const levelText = h("span", { class: "small", "data-testid": `roster-level-text-${id}` });
     const level = h("span", { class: "roster-level", hidden: true, "data-testid": `roster-level-${id}` }, levelBar, levelText);
     const li = h("li", { class: "roster-row", "data-testid": `roster-${id}` }, dot, h("span", { class: "roster-who" }, name, tags), text, level, actions);
-    const created = { li, name, text, dot, tags, level, levelBar, levelFill, levelText, actions, mute, remove };
+    const created = { li, name, text, dot, tags, level, levelBar, levelFill, levelText, actions, mute, remove, revoke };
     people.set(id, created);
     return created;
   }
@@ -221,6 +233,7 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
         row.actions.hidden = set.actions.length === 0;
         row.mute.hidden = !set.actions.includes("mute");
         row.remove.hidden = !set.actions.includes("remove");
+        row.revoke.hidden = row.remove.hidden;
         row.mute.setAttribute("aria-label", t("mod.mute.label", { name: entry.name }));
         row.remove.setAttribute("aria-label", t("mod.remove.label", { name: entry.name }));
         return row.li;
