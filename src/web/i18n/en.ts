@@ -200,6 +200,11 @@ export const en = {
   "upload.paused": "Upload paused while your connection is weak. You are still recording; the upload resumes by itself.",
 
   "take.start": "Start take",
+  "take.idle.chip": "Nothing is being recorded. Press “{button}” to start.",
+  "take.speech.title": "You are speaking, but nothing is being recorded.",
+  "take.speech.body": "Recording starts only when you press “{button}”.",
+  "leave.nothingRecorded": "Nothing has been recorded in this session.",
+  "leave.fewSeconds": "Only {seconds} s have been recorded in this session.",
   "take.stop": "Stop take",
   "take.stopConfirm": "Stop the take for everyone? The conversation goes on.",
   "take.none": "No take yet. When everyone is ready, start the first one.",

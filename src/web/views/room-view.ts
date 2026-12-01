@@ -191,7 +191,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   // not a card: the REC badge says that this device records, the take chip says which take runs and for how long.
   const recBadge = h("span", { class: "rec-badge stage-rec glass", "data-testid": "rec-badge" }, h("span", { class: "dot-live" }), t("rec.live"));
   recBadge.hidden = true;
-  const stageTop = h("div", { class: "stage-top" }, h("div", { class: "stage-chips" }, recBadge, take.status), stage.status);
+  const stageTop = h("div", { class: "stage-top" }, h("div", { class: "stage-chips" }, recBadge, take.notRecording, take.status), stage.status);
   const stageView = h("div", { class: "stage-view" }, callOffBanner, stage.el);
   // Everything that asks for attention floats above the toolbar and takes no room from the pictures: the host's lobby alert, the
   // take banner, errors of the conversation, the clap prompt, microphone and storage warnings.

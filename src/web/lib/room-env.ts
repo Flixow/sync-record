@@ -1,6 +1,7 @@
 // Everything the room needs from the browser that cannot run in a unit test (media devices, recorders, OPFS, WebAudio, the event
 // stream, LiveKit). The room takes it as one object; `browserEnv()` is the real one, tests pass fakes.
 
+import { NOT_RECORDING_RULE, type NotRecordingRule } from "./not-recording.js";
 import type { EndReason, TrackKind } from "../../shared/protocol.js";
 import { playBeep, unlockAudio } from "./audio.js";
 import { clientNowMs } from "./clock.js";
@@ -72,6 +73,8 @@ export interface RoomEnv {
   loadLiveKit?: () => Promise<typeof LiveKit>;
   /** Makes the studio pipeline (cut-out and picture); absent, or null from it, means this browser cannot run the studio. */
   createStudio?: StudioEngineFactory;
+  /** The speech rule of the "nothing is being recorded" banner; absent = `NOT_RECORDING_RULE`. A test shortens the minute. */
+  notRecordingRule?: NotRecordingRule;
 }
 
 export function browserEnv(): RoomEnv {
@@ -97,5 +100,16 @@ export function browserEnv(): RoomEnv {
     unlockAudio,
     playBeep,
     createStudio: (events) => StudioPipeline.create(events),
+    notRecordingRule: notRecordingRuleOverride(),
   };
+}
+
+/** The e2e suite shortens the rule with `localStorage["syncrecord.notRecordingRule"]` (a JSON object of the numbers it changes); a real person never has that key. */
+function notRecordingRuleOverride(): NotRecordingRule | undefined {
+  try {
+    const raw = localStorage.getItem("syncrecord.notRecordingRule");
+    return raw ? { ...NOT_RECORDING_RULE, ...(JSON.parse(raw) as Partial<NotRecordingRule>) } : undefined;
+  } catch {
+    return undefined;
+  }
 }
