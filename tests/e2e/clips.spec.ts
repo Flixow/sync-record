@@ -684,6 +684,8 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await expect(row.getByTestId("pj-cl-render")).toBeVisible();
     await expect(page.getByTestId("pj-cl-studio")).toHaveCount(0);
     await expect(page.getByTestId("pj-cl-studio-start")).toHaveCount(0);
+    // and no sentence of the page speaks of it
+    await expect(page.getByTestId("pj-cl-handoff")).not.toContainText(/studio renderer|full edit|pełny montaż/i);
     await page.unroute("**/api/sessions/*/project");
     // with a renderer named (the e2e server names a stand-in worker): the offer, with its one line and the 3D card switch
     await page.reload();

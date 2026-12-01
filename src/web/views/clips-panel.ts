@@ -148,7 +148,8 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
   const conflictHost = h("div");
   const savedEmpty = h("p", { class: "hint", "data-testid": "pj-cl-saved-empty" }, t("pj.cl.savedEmpty"));
   const savedList = h("ul", { class: "clip-list" });
-  const savedHost = h("div", { class: "stack", "data-testid": "pj-cl-saved" }, h("h4", {}, t("pj.cl.savedTitle")), h("p", { class: "hint", "data-testid": "pj-cl-handoff" }, t("pj.cl.handoff")), savedEmpty, savedList);
+  const handoffNote = h("p", { class: "hint", "data-testid": "pj-cl-handoff" }, t("pj.cl.handoff"));
+  const savedHost = h("div", { class: "stack", "data-testid": "pj-cl-saved" }, h("h4", {}, t("pj.cl.savedTitle")), handoffNote, savedEmpty, savedList);
   /** What a short is and what the preview shows; only for a recording with picture, where the clips become vertical videos. */
   const explain = h("p", { class: "clip-explain", "data-testid": "pj-cl-explain", hidden: true }, t("prev.cl.explain"));
 
@@ -960,6 +961,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
       renderSuggestions();
     }
     explain.hidden = !hasVideo();
+    handoffNote.textContent = t(studioOn() ? "pj.cl.handoff.studio" : "pj.cl.handoff");
     paintPreviews();
     syncCardRenders();
     paintCuts();

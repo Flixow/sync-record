@@ -81,6 +81,8 @@ export function workerFailure(error: ToolError): JobFailure {
   const stderr = error.stderr.trim().split("\n").slice(-4).join(" | ");
   const detail = stderr === "" ? "" : `: ${stderr}`;
   if (error.signal === null && (error.code === null || error.code === 126 || error.code === 127)) return new JobFailure("worker_absent", `the renderer cannot be started (${error.message})`);
+  // a wrapper script reports a signal as 128 + the number (137 = SIGKILL, 143 = SIGTERM)
+  if (error.signal === null && (error.code === 137 || error.code === 143)) return new JobFailure("worker_died", `the renderer was stopped by a signal (exit ${error.code})${detail}`);
   if (error.signal !== null) return new JobFailure("worker_died", `the renderer was stopped by ${error.signal}${error.signal === "SIGKILL" ? " (usually the system ran out of memory)" : ""}${detail}`);
   if (error.code === 75) return new JobFailure("worker_busy", `the renderer is busy with another render${detail}`);
   if (error.code === 2) return new JobFailure("invalid_handoff", `the renderer refused the hand-off${detail}`);
