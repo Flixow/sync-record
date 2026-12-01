@@ -1,6 +1,7 @@
 // What the take bar says and offers (ADR 0001, D5). Pure: the view passes facts, this decides texts (as keys) and which buttons exist.
 
 import type { RosterEntry, TakeView, TrackKind } from "../../shared/protocol.js";
+import { showNotRecordingChip } from "./not-recording.js";
 
 /**
  * A take left running this long gets a visible warning for the host: while a take runs the post-production CPU guard holds the
@@ -67,6 +68,8 @@ export interface TakeBarFacts {
   recording: boolean;
   /** What is still missing before this participant can record (their own setup); only read while a take runs and they do not record. */
   missingToStart: readonly string[];
+  /** The host has spoken without a take long enough for the banner (see `SpeechBannerGuard`); only the host's device is asked. */
+  speechBanner: boolean;
 }
 
 /** What the viewer is told about themselves. */
@@ -94,6 +97,11 @@ export interface TakeBarModel {
    */
   host: { canStart: boolean; canStop: boolean; hint: "nobodyReady" | "someNotReady" | null; callOnly: string[] } | null;
   own: OwnLine;
+  /**
+   * Host only, while no take runs on a device that records: `chip` is the steady "nothing is being recorded" chip, `banner` the
+   * "you are speaking and nothing is recorded" banner. Both false for everybody else (a guest never sees either).
+   */
+  notRecording: { chip: boolean; banner: boolean };
   rows: ReadinessRow[];
   summary: ReadinessSummary;
 }
@@ -126,6 +134,8 @@ export function takeBarModel(facts: TakeBarFacts): TakeBarModel {
     else if (!facts.viewerIsHost) own = { kind: "waitingForHost" };
   }
 
+  const chip = visible && showNotRecordingChip({ viewerIsHost: facts.viewerIsHost, recordedDevice: facts.recordedDevice, active: facts.active, ended: facts.ended, running });
+
   return {
     visible,
     running,
@@ -135,6 +145,7 @@ export function takeBarModel(facts: TakeBarFacts): TakeBarModel {
     longRunning: elapsedMs !== null && elapsedMs >= LONG_TAKE_MS,
     host,
     own,
+    notRecording: { chip, banner: chip && facts.speechBanner },
     rows,
     summary,
   };

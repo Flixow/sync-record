@@ -26,6 +26,7 @@ const boxes = captionBoxes(events, canvas, style);                  // Rect per 
 | `clean` | Noto Sans Bold, white, outline | none | bottom |
 | `bold-box` | Noto Sans Bold on a translucent black box | the spoken word is yellow | bottom |
 | `karaoke-pop` | Noto Sans Bold, upper case, large, thick outline | words fill with yellow as they are spoken and stay filled | centre |
+| `pop` | Noto Sans Bold, upper case, large, thick outline | the spoken word is yellow and scaled up for a moment | centre |
 | `minimal` | Noto Sans Regular, white, thin outline | none | bottom |
 
 Labels are English; the UI maps the ids to its own strings.

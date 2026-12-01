@@ -28,7 +28,7 @@ flowchart LR
    Stretches the episode edit removed are left out of the words the rules see.
 3. **Staleness.** The file carries a key `{transcript, edlRev}`: the first 16 hex digits of the SHA-1 of `transcript.json` and the
    revision of `edl.json`. A read finds the key differing from the current one and recomputes by the rules before answering, so
-   a list made for an older transcript or an older cut is never shown as current (discards of the old list go with it). The
+   a list made for an older transcript or an older cut is never shown as current (the ids a host discarded are carried over to the new list: a rule proposal keeps its id while its words are the same). The
    page also asks again when the Shorts step is opened and when the transcript changes.
 4. **Discard** (`POST .../clips/proposals/discard {id}`) is stored in the file's `discarded` list and survives a reload. **Propose
    again** (`POST .../clips/suggest` without `llm: true`) runs the rules again and shows the best of the rest: discarded ones are skipped.
@@ -73,6 +73,41 @@ on the page until the shorts are approved.
 
 The system prompt and the budget rules are in `src/shared/shorts.ts`. A bare list is accepted too. `title` is required (at most 70
 characters), `hook` (120) and `reason` (200) are optional, `score` is 0 to 10 (5 when missing).
+
+## Effects
+
+The `render` job takes an `effects` parameter (`src/shared/effects.ts`, validated by the API; absent means none, so the old renders are
+unchanged). Everything is ffmpeg and libass in the existing render, no new dependency. A video preset only.
+
+| # | Effect | Parameter | How |
+| --- | --- | --- | --- |
+| E1 | Caption preset `pop` | `captions: {style: "pop"}` | A caption style (`CAPTION_STYLES`): the spoken word is coloured and scaled to 118 % in 70 ms and back in 130 ms, an ASS `\t` on `\fscx`/`\fscy`. |
+| E2 | Hook card | `hook: "text"` | An opaque box at the top of the safe area over the first 2 s, slid in from the left with `\move` and faded out, in the same ASS file as the captions (`hookCardLayout`, `toAss`). Long text is cut at 90 characters and wrapped to three lines. Without captions the file holds the card alone. |
+| E3 | Join transitions | `transitions: "cut" \| "crossfade" \| "slide"` | Hard cut is the default. `crossfade` overlaps each join by 0.3 s (`xfade=fade`; the sound is faded and delayed per excerpt and mixed, because `acrossfade` after an `asplit` deadlocked the ffmpeg 6.1 of Ubuntu 24.04 in CI), `slide` by 0.25 s rounded to frames, 8 frames at 30 fps (`xfade=slideleft`). The overlap is at most a third of the shortest excerpt, and no overlap for a single stretch. The program is shorter by the overlap of every join; the audio and the picture are shortened by the same number of frames, and `wordsOnSegments(words, segments, overlapMs)` puts the captions on the shortened timeline. |
+| E4 | Push-in | `pushIn: true` | `scale` with `eval=frame` from 1.00 to 1.06 over each excerpt and `crop` back to the canvas, centred. |
+| E5 | Progress bar | `progressBar: true` | A white bar at the bottom edge, 10 px at 1080, that grows with `overlay x='-w+w*t/D'` (`drawbox` cannot take time in its width). |
+| E6 | End card | `endCard: {title, line}` | 1.5 s card (title and a line on a plain background, drawtext, Noto Sans) appended after the last frame, with 1.5 s of silence. Appended, not overlaid: an overlay would hide the last 1.5 s of the short. |
+
+Decisions: the transitions and the push-in work on the pieces of the kept list, so a cut of the episode inside one excerpt also becomes
+a join of the short (the doc's "never inside one excerpt" holds for the excerpts as the model or the rules chose them, not for an episode
+edit made inside one). The optional punch-in on the hook sentence is not built. The end card takes its two lines from the page (the
+short's name and a fixed line in the page's language); a project-level brand setting is not built. The panel's defaults add only the hook card;
+the preview in the browser does not draw the effects (it shows the captions and the hook card).
+
+**Measured** (`tests/unit/post-shorts-effects.test.ts`, printed as `effects bench:`, shared 4-core node under load, synthetic 1280x720
+recording; the numbers vary with the load of the shared node, so a range of runs is given):
+
+| Render | File | Wall time |
+| --- | --- | --- |
+| hard cut, 3 excerpts, 1920x1080 | 9.0 s | 6.8 to 9.2 s |
+| crossfade at the joins, same | 8.4 s | 6.1 to 8.9 s |
+| slide at the joins, same | 8.5 s | 7.7 to 9.0 s |
+| every effect, vertical 1080x1920, 3 excerpts, pop captions | 9.9 s | 10.9 to 12.2 s |
+| every effect, vertical 1080x1920, 30 s short (3 x 10 s) | 30.9 s | 16.6 s |
+
+A/V sync is the difference between where the barcode puts the picture of a tone and where the tone
+is heard, within one frame (33.3 ms) for a hard cut, a crossfade and a slide (measured: 7.6, 13.0 and 15.6 ms for the three tones of a hard cut and of a crossfade, 7.6, 13.0 and -17.7 ms for a slide). The test asserts the length (the sum of the excerpts less
+the overlaps, plus the end card) to within one frame and the caption boxes and the hook card inside the 9:16 safe area.
 
 ## Hand-off to a caption and visual stage
 

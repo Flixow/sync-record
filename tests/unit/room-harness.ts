@@ -593,11 +593,17 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   };
 }
 
-/** Lets pending promises and zero-delay timers run until `done()` holds (bounded, no real waiting). */
+/**
+ * Lets pending promises and zero-delay timers run until `done()` holds. The first 400 turns are pure `setImmediate` (the usual case
+ * finishes in one); after that the wait goes on in 1 ms steps for up to 10 s, because work that touches real I/O (the fake collector's
+ * `Response` bodies) finishes later than any number of turns on a loaded CI runner.
+ */
 export async function until(done: () => boolean, what = "condition"): Promise<void> {
-  for (let turn = 0; turn < 400; turn += 1) {
+  const deadline = Date.now() + 10_000;
+  for (let turn = 0; ; turn += 1) {
     if (done()) return;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (turn >= 400 && Date.now() > deadline) break;
+    await new Promise<void>((resolve) => (turn < 400 ? setImmediate(resolve) : setTimeout(resolve, 1)));
   }
   throw new Error(`gave up waiting for: ${what}`);
 }

@@ -75,9 +75,10 @@ export function snapSegments(segments: Range[], fps: number): Range[] {
 
 /**
  * The words of the segments on the timeline of the short: the words of the first segment, then those of the second shifted to
- * follow it, and so on. A word belongs to the segment that holds its middle.
+ * follow it, and so on (each overlapping the one before by `overlapMs` when the joins are transitions). A word belongs to the segment
+ * that holds its middle.
  */
-export function wordsOnSegments(words: TranscriptWord[], segments: Range[]): TranscriptWord[] {
+export function wordsOnSegments(words: TranscriptWord[], segments: Range[], overlapMs = 0): TranscriptWord[] {
   const out: TranscriptWord[] = [];
   let offset = 0;
   for (const segment of segments) {
@@ -86,7 +87,8 @@ export function wordsOnSegments(words: TranscriptWord[], segments: Range[]): Tra
       if (middle < segment.s || middle >= segment.e) continue;
       out.push({ ...word, s: word.s - segment.s + offset, e: word.e - segment.s + offset });
     }
-    offset += segment.e - segment.s;
+    // a join that overlaps (a transition) starts the next excerpt that much before this one ends
+    offset += segment.e - segment.s - overlapMs;
   }
   return out;
 }

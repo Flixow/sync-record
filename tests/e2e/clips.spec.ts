@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { chromium, expect, test, type Browser } from "@playwright/test";
@@ -96,6 +96,13 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
   page.on("dialog", (dialog) => void dialog.accept());
   const jobRequest = () => page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/project/jobs"));
   const card = page.getByTestId("pj-cl-card").first();
+  // E2E_SHOTS_DIR, when set, receives screenshots of the Shorts step: the automatic cards, the priced model control, the preview with captions
+  const shoot = async (name: string): Promise<void> => {
+    const dir = process.env.E2E_SHOTS_DIR;
+    if (!dir) return;
+    await mkdir(dir, { recursive: true });
+    await page.screenshot({ path: path.join(dir, `shorts-${name}.png`) });
+  };
 
   await test.step("prepare and transcribe, then give the project a transcript long enough for clips", async () => {
     await page.goto(`/project/${SID}`);
@@ -135,7 +142,7 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await expect(page.getByTestId("pj-ex-clean-gate-db")).toBeDisabled();
     await expect(page.getByTestId("pj-ex-clean-note")).toContainText("off by default");
     await page.getByTestId("pj-ex-captions").check();
-    await expect(page.getByTestId("pj-ex-captions-style").locator("option")).toHaveText(["Clean", "Bold box", "Karaoke pop", "Minimal"]);
+    await expect(page.getByTestId("pj-ex-captions-style").locator("option")).toHaveText(["Clean", "Bold box", "Karaoke pop", "Pop", "Minimal"]);
     await page.getByTestId("pj-ex-captions").uncheck();
   });
 
@@ -148,6 +155,7 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await expect(card.locator("li[data-reason]").first()).toBeVisible();
     await expect(card.getByTestId("pj-cl-text")).toContainText("The new model reads the whole file");
     await expect(card.getByTestId("pj-cl-range")).toContainText("Ala");
+    await shoot("auto-cards");
     // a server without a model says so before anyone clicks: the priced control is off, with the reason, and the rules' list stays
     await expect(page.getByTestId("pj-cl-model-none")).toBeVisible();
     await expect(page.getByTestId("pj-cl-model-ask")).toBeDisabled();
@@ -245,6 +253,8 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await expect(page.getByTestId("pj-cl-model-cost")).toContainText("at most 0.51 USD");
     await expect(page.getByTestId("pj-cl-model-cost")).toContainText("estimate");
     await expect(page.getByTestId("pj-cl-model-remote")).toBeVisible();
+    await page.getByTestId("pj-cl-model").scrollIntoViewIfNeeded();
+    await shoot("priced-model-control");
     expect(modelRequests).toBe(0);
     await page.getByTestId("pj-cl-model-ask").click();
     await expect(page.getByTestId("pj-cl-llm-note")).toHaveAttribute("data-state", "used");
@@ -264,6 +274,8 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await expect(page.getByTestId("pj-clip-overlay")).toBeVisible();
     await expect(page.getByTestId("pj-lay-canvas")).toHaveAttribute("data-aspect", "9:16");
     await expect.poll(at).toBeGreaterThanOrEqual(first.s / 1000 - 0.2);
+    await expect(page.getByTestId("pj-clip-caption")).toBeVisible();
+    await shoot("preview-captions");
     // sample what the overlay says while the preview plays, together with the player's position
     const samples = await page.evaluate(async () => {
       const audio = document.querySelector<HTMLAudioElement>('[data-testid="pj-player"]');
@@ -339,13 +351,22 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     expect(kept?.segments?.[0]?.s).toBe(parts[0]?.s);
     // the hand-off: rendering it sends the excerpts in order (the request is stopped here; the render itself is tested on the server)
     await page.route("**/project/jobs", (route) => route.abort());
+    // the effects controls have their defaults (only the hook card is on); a compilation can pick its joins, the others do not
+    await saved.getByTestId("pj-cl-fx").locator("> summary").click();
+    await expect(saved.getByTestId("pj-cl-fx-hook")).toBeChecked();
+    await expect(saved.getByTestId("pj-cl-fx-pushin")).not.toBeChecked();
+    await expect(saved.getByTestId("pj-cl-fx-transitions")).toHaveValue("cut");
+    await saved.getByTestId("pj-cl-fx-transitions").selectOption("crossfade");
+    await saved.getByTestId("pj-cl-fx-pushin").check();
+    await saved.getByTestId("pj-cl-fx-endcard").check();
     const renderRequest = jobRequest();
     await saved.getByTestId("pj-cl-render").click();
-    const renderBody: { kind: string; params: { segments: { s: number; e: number }[]; range?: unknown; clip: string; preset: string } } = (await renderRequest).postDataJSON();
+    const renderBody: { kind: string; params: { effects: unknown; segments: { s: number; e: number }[]; range?: unknown; clip: string; preset: string } } = (await renderRequest).postDataJSON();
     expect(renderBody.kind).toBe("render");
     expect(renderBody.params).toMatchObject({ preset: "vertical-1080p30", clip: cutBody.params.clip });
     expect(renderBody.params.segments[0]?.s).toBe(parts[0]?.s);
     expect(renderBody.params.range).toBeUndefined();
+    expect(renderBody.params.effects).toEqual({ hook: "Nobody expected it.", transitions: "crossfade", pushIn: true, progressBar: false, endCard: { title: "The cache story, backwards", line: "Full episode in the description" } });
     await page.unroute("**/project/jobs");
     await page.unroute("**/project/clips/suggest");
     await page.unroute("**/project/clips/proposals");
@@ -445,6 +466,9 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     expect(body.kind).toBe("render");
     expect(body.params.preset).toBe("vertical-1080p30");
     expect(body.params.captions).toEqual({ style: "bold-box" });
+    // one stretch has no joins: the transitions control is off, and the defaults add the hook card only
+    await expect(row.getByTestId("pj-cl-fx-transitions")).toBeDisabled();
+    expect((body.params as unknown as { effects: Record<string, unknown> }).effects).toMatchObject({ transitions: "cut", pushIn: false, progressBar: false, endCard: false });
     expect(body.params.clip).toBe(id);
     expect(id).toBe(`clip-${body.params.range.s}-${body.params.range.e}`);
 

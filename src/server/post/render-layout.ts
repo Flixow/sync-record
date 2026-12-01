@@ -51,7 +51,7 @@ const CARD_AVATAR = "0x4f7df3";
 const CARD_FONT = "NotoSans-Bold.ttf";
 
 /** A name safe to put inside a quoted drawtext value: letters, digits and a few separators, never a quote, colon, comma or backslash. */
-const plainText = (name: string): string => name.replace(/[^\p{L}\p{N} ._()-]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+export const plainText = (name: string): string => name.replace(/[^\p{L}\p{N} ._()-]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 60);
 
 /**
  * The filter chain of a name card: a flat panel with a round avatar (the initials) and the name under it, as `w`x`h`
