@@ -91,6 +91,56 @@ export function assembleDescription(parts: { summary: string; chapters: Chapter[
   return text.length <= DESCRIPTION_MAX_CHARS ? text : text.slice(0, DESCRIPTION_MAX_CHARS);
 }
 
+/** What became of the chapter block of a description when the cut it was written for changed. */
+export interface ChapterBlockResult {
+  /** `current`: the block already is the one for the current chapters; `updated`: it was rebuilt; `blocked`: it cannot be rebuilt safely. */
+  status: "current" | "updated" | "blocked";
+  /** `changed`: the block is not in the description as it was written (somebody changed it, or the text was cut); `too-long`: the new block would not fit the 5000 characters. */
+  reason: "changed" | "too-long" | null;
+  /** The description with the current chapter block; the given text as it is when nothing could be done. */
+  description: string;
+}
+
+/**
+ * Puts the chapter block of the current cut into a description that was written for another one. Only the block moves: the summary, the
+ * speakers line and everything else stay as they are. The block is found as the paragraph `assembleDescription` wrote for `written`
+ * (the chapters the text was written with); when it is not there exactly once, or the result would be longer than YouTube takes,
+ * nothing is changed and the result says why. Pure; no model.
+ */
+export function refreshChapterBlock(description: string, written: Chapter[], now: Chapter[], language: Lang): ChapterBlockResult {
+  const blockOf = (label: string, chapters: Chapter[]): string => `${label}\n${formatChapters(chapters)}`;
+  if (formatChapters(written) === formatChapters(now)) return { status: "current", reason: null, description };
+  const blocked = (reason: "changed" | "too-long"): ChapterBlockResult => ({ status: "blocked", reason, description });
+  const paragraphs = description === "" ? [] : description.split("\n\n");
+  const langs = ["en", "pl"] as const;
+  let at = -1;
+  let label = LABEL[language].chapters;
+  if (written.length > 0) {
+    // the block of the earlier cut, in either language: exactly one paragraph is it
+    for (const lang of langs) {
+      const found = paragraphs.flatMap((paragraph, index) => (paragraph === blockOf(LABEL[lang].chapters, written) ? [index] : []));
+      if (found.length > 1) return blocked("changed");
+      if (found.length === 1) {
+        at = found[0] ?? -1;
+        label = LABEL[lang].chapters;
+      }
+    }
+    if (at < 0) return blocked("changed");
+  } else {
+    // written with no chapters: there must be no chapter paragraph at all, and the new block goes where `assembleDescription` puts it, before the speakers line
+    if (paragraphs.some((paragraph) => langs.some((lang) => paragraph.startsWith(`${LABEL[lang].chapters}\n`)))) return blocked("changed");
+    at = paragraphs.findLastIndex((paragraph) => langs.some((lang) => paragraph.startsWith(`${LABEL[lang].speakers} `)));
+    if (at < 0) at = paragraphs.length;
+  }
+  const next = [...paragraphs];
+  if (now.length === 0) next.splice(at, 1);
+  else if (written.length === 0) next.splice(at, 0, blockOf(label, now));
+  else next[at] = blockOf(label, now);
+  const text = next.join("\n\n");
+  if (text.length > DESCRIPTION_MAX_CHARS) return blocked("too-long");
+  return { status: "updated", reason: null, description: text };
+}
+
 /** Tags from keywords and names: unique, each at most 30 characters, 500 characters in all (YouTube's limits). */
 export function buildTags(candidates: string[]): string[] {
   const seen = new Set<string>();

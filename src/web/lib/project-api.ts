@@ -2,6 +2,7 @@ import type { Chapter, ChapterIssue } from "../../shared/chapters.js";
 import type { ModelPlace, ModelPlaceView, ResultUse } from "../../shared/model-results.js";
 import type { ClipProject } from "../../shared/clips.js";
 import type { Edl, Range } from "../../shared/edl.js";
+import type { Lang } from "../../shared/lexicon.js";
 import type { Aspect, Background, LayoutSource } from "../../shared/layout.js";
 import type { JobRecord, ProjectFile } from "../../shared/project.js";
 import type { PublishDraft, ThumbnailKind } from "../../shared/publish.js";
@@ -123,9 +124,14 @@ export interface PublishDraftReport {
   llmAvailable: boolean;
   llmAsked: boolean;
   llmFailure: string | null;
+  /** The chapters the description was assembled with, or rebuilt for. */
   chapters: Chapter[];
   validation: ChapterValidation;
   model: ModelPlaceView;
+  /** The chapter block of the description against the cut as it is now: already current, rebuilt for it, or not safe to rebuild (Copy is blocked). */
+  chapterBlock: { status: "current" | "updated" | "blocked"; reason: "changed" | "too-long" | null };
+  /** The language the draft is written in. */
+  language: Lang;
 }
 
 /** A suggested scene plan: overrides for the editor's own plan, and lists of stretches that are advisory only. */

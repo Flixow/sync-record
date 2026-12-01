@@ -352,7 +352,7 @@ thumbnails (a strip of ranked frames, a headline with ideas, then a picture you 
 in them is made by built-in rules. The language model, where one is configured (`LLM_URL`, or `LLM_PROVIDER=anthropic` with a key), is reached only from
 a button that names it, one per use: "Title the chapters with the language model", "Write the title and description with the language model",
 "Ask the language model for headline ideas" (Publish) and "Choose the layouts with the language model" (the scene plan of the layout editor), plus the Shorts panel's
-own button. Every such button shows the estimated price of the request under it before the click, is off until pressed, says what it sends, and one click is one request; without a configured model it is disabled and says why.
+own button. Every such button shows the estimated price of the request under it before the click, is off until pressed, says what it sends (under "Details", closed by default), and one click is one request; without a configured model it is disabled and says why.
 What the model answered is kept with the project and is still there after a reload (see [What the model made is kept](#what-the-model-made-is-kept)).
 
 ### Thumbnails
@@ -396,13 +396,23 @@ writes the file: a project nobody asked the model about has none, and a failed r
 - **Way back and again.** Each place has "Show the rules' result" and "Show the language model's result": one `POST .../project/model-results/<place>/use`
   (`{use: "rules" | "model", atMs?}`), no request to the model. The choice is kept too, so another browser sees the same. "Throw the language model's result away"
   (`POST .../model-results/<place>/discard`) is a button of its own with a question before it; nothing else deletes a kept answer.
-- **Replacing.** A new click replaces the kept result of that place only when the model answers usably, and the control says so before the click ("replaces the
-  result from …, but only when it succeeds"). A failed request leaves the kept result and the page says it stays.
+- **Replacing.** A new click replaces the kept result of that place only when the model answers usably, and the control says so before the click ("A new request replaces the result from …, only if it succeeds"). A failed request leaves the kept result and the page says it stays.
 - **Headline ideas belong to the frame they were asked for**; the last 12 frames asked keep their ideas, the one asked for longest ago goes first (`HOOKS_KEPT_MAX`, `src/shared/model-results.ts`).
 - **When the episode changed.** Each kept answer carries the hash of the transcript and the revision of the episode edit it was made from. When either differs, the place says so and does
   not ask the model again, and says what still fits: chapter titles stay on the chapters that start at the same time (the others get the rules' title, the list stays valid for YouTube);
-  the scene plan counts the stretches the model saw that are still stretches of the plan; the draft says whether the chapter list it was written with is the one the chapters step has now; headline ideas say whether the words spoken at the frame are still the same.
+  the scene plan counts the stretches the model saw that are still stretches of the plan; headline ideas say whether the words spoken at the frame are still the same.
   The kept scene layouts are never put on the plan again by themselves: "Apply the model's layouts to the plan again" is one undoable step.
+- **The draft after an edit: the chapter block follows the cut.** The description of a kept draft carries the chapter list of the cut it was written for. When the episode is edited, that
+  block, and only that block, is rebuilt for the chapters in effect now (the chapters step's list: kept model titles where they still fit, the rules' titles elsewhere), so Copy never hands out
+  old chapter times; the summary, the titles and the tags stay as the model wrote them. The rebuild is **computed on every read** (`refreshChapterBlock` in `src/shared/publish.ts`, `GET`/`POST .../publish/draft`,
+  field `chapterBlock`); `model-results.json` keeps exactly what the model wrote, and reading or copying costs no request. A draft that is on the page without being kept (the rules' draft) follows the cut
+  the same way after the page reads the chapters again (on opening the step, "Refresh", a reload). The block cannot be rebuilt safely, and **Copy of the description is blocked** with the reason in words
+  and an offer of a new draft (the rules' draft, free; the model's, with its estimate), when the block is not in the description as it was written (changed by hand, or the file's chapter list cannot be read back),
+  or when the description with the new block would be longer than 5000 characters. The text of a blocked description is not shown; the titles and the tags stay.
+- **What is under each button.** Two short lines are always in view: the estimate and, when a result is kept, that a new request replaces it (only if it succeeds). A kept result adds one line (it is the language model's, and when) and,
+  after an edit, one line that says so and what it means for this result; the buttons to show the rules' result, the model's result and to throw it away stay visible. Everything else is behind one closed "Details" disclosure per button
+  (a native `details` element: reachable by keyboard, its state exposed to assistive technology): what is sent and where it goes, that one click is one request, how the estimate is made, what a failed request leaves, the bound of kept
+  headline answers, that a kept result is kept with the project, and the counts of what still fits. With no model configured the button is off and its one-line reason is in view.
 - **The chain.** With the model's chapter titles kept (and selected), the description draft, the rules' and the model's alike, is written with them, without a second request for titles; otherwise with the rules' titles.
 - **The estimate** under each button is computed by the server for the request as it would be sent now (`src/server/post/model-offer.ts`: the prompt each place builds, its answer budget, `LLM_PRICE_*` or the same table
   as the shorts estimate; a model on this server or network has no per-call price; an unknown price shows the token count only). It is in the `model` field of the read of each place

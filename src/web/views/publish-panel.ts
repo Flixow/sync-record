@@ -1,4 +1,5 @@
 import { MIN_CHAPTERS, type ChapterIssue } from "../../shared/chapters.js";
+import { refreshChapterBlock } from "../../shared/publish.js";
 import { copyField } from "../lib/clipboard.js";
 import { h, setChildren } from "../lib/dom.js";
 import type { ChaptersReport, ProjectApi, ProjectState, PublishDraftReport } from "../lib/project-api.js";
@@ -17,6 +18,8 @@ export interface PublishPanel {
   el: HTMLElement;
   /** The page's latest state: the transcript status, the thumbnail jobs and whether there is a picture. */
   update(state: ProjectState): void;
+  /** The cut may have changed since the chapters and the draft were read: read them again (a read, never a request to the model). */
+  refresh(): void;
   dispose(): void;
 }
 
@@ -170,9 +173,26 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
   async function loadDraft(): Promise<void> {
     const read = await api.readDraft();
     if (disposed) return;
-    if (read.draft !== null || draft === null) draft = read;
-    else draft = { ...draft, model: read.model };
+    draft = read.draft !== null || draft === null ? read : followCut(draft, read);
     renderDraft();
+  }
+
+  /**
+   * Nothing is kept, so the server has no draft to give: the one on the page (the rules') stays, and its chapter block follows the cut as it is now, the way the
+   * server does it for a kept draft. When the block cannot be rebuilt safely the draft is marked and Copy of its description is blocked.
+   */
+  function followCut(shown: PublishDraftReport, read: PublishDraftReport): PublishDraftReport {
+    if (shown.draft === null) return { ...shown, model: read.model };
+    const rebuilt = refreshChapterBlock(shown.draft.description, shown.chapters, read.chapters, shown.language);
+    if (rebuilt.status === "blocked") return { ...shown, model: read.model, chapterBlock: { status: "blocked", reason: rebuilt.reason } };
+    return {
+      ...shown,
+      draft: { ...shown.draft, description: rebuilt.description },
+      chapters: read.chapters,
+      validation: read.validation,
+      model: read.model,
+      chapterBlock: rebuilt.status === "updated" || shown.chapterBlock.status === "updated" ? { status: "updated", reason: null } : { status: "current", reason: null },
+    };
   }
 
   function makeDraft(model: boolean): void {
@@ -208,10 +228,10 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
       return;
     }
     const llm = result.llmUsed ? "used" : "failed";
-    const description = readonlyArea(result.draft.description, 10, "pj-pub-description", t("pj.pub.description"));
     const tags = readonlyInput(result.draft.tags.join(", "), "pj-pub-tags", t("pj.pub.tags"));
     const note = result.llmAsked ? banner(llm === "used" ? "info" : "warn", llm === "used" ? t("pj.pub.llm.used") : failedText(result.model, "pj.pub.llm.failed"), "pj-pub-llm-note") : null;
     note?.setAttribute("data-state", llm);
+    const blocked = result.chapterBlock.status === "blocked";
     setChildren(
       draftHost,
       note,
@@ -221,11 +241,30 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
         return h("div", { class: "row pub-row" }, input, copyButton(input, "pj-pub-title-copy", t("pj.pub.copy")));
       }),
       h("h5", {}, t("pj.pub.description")),
-      description,
-      h("div", { class: "row" }, copyButton(description, "pj-pub-description-copy", t("pj.pub.copy"))),
+      blocked ? descriptionBlocked(result.chapterBlock.reason) : descriptionShown(result),
       result.draft.tags.length === 0 ? null : h("h5", {}, t("pj.pub.tags")),
       result.draft.tags.length === 0 ? null : h("div", { class: "row pub-row" }, tags, copyButton(tags, "pj-pub-tags-copy", t("pj.pub.tags.copy"))),
     );
+  }
+
+  /** The description with the chapter block of the cut as it is now, and Copy. A kept draft says its block was rebuilt in the line of its model control; a draft with no kept result says it here. */
+  function descriptionShown(result: PublishDraftReport): HTMLElement {
+    const description = readonlyArea(result.draft?.description ?? "", 10, "pj-pub-description", t("pj.pub.description"));
+    return h(
+      "div",
+      { class: "stack" },
+      result.chapterBlock.status === "updated" && result.model.kept === null ? h("p", { class: "hint", "data-testid": "pj-pub-draft-times" }, t("pj.pub.draft.times")) : null,
+      description,
+      h("div", { class: "row" }, copyButton(description, "pj-pub-description-copy", t("pj.pub.copy"))),
+    );
+  }
+
+  /** The chapter block cannot be rebuilt safely: no text to copy from, Copy is off, the reason in words and a new draft on offer. */
+  function descriptionBlocked(reason: "changed" | "too-long" | null): HTMLElement {
+    const why = h("div", { class: "banner banner-warn", role: "status", id: "pj-pub-draft-blocked", "data-testid": "pj-pub-draft-blocked", "data-reason": reason ?? "" }, h("p", {}, t("pj.pub.draft.blocked")), h("p", {}, t(reason === "too-long" ? "pj.pub.draft.blocked.long" : "pj.pub.draft.blocked.changed")), h("p", {}, t("pj.pub.draft.blocked.offer")));
+    const off = h("button", { type: "button", class: "btn btn-small", disabled: true, "aria-describedby": "pj-pub-draft-blocked", "data-testid": "pj-pub-description-copy" }, t("pj.pub.copy"));
+    const rules = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-pub-draft-blocked-rules", disabled: !ready, onclick: () => makeDraft(false) }, t("pj.pub.draft.blocked.rules"));
+    return h("div", { class: "stack" }, why, h("div", { class: "row" }, off, rules));
   }
 
   // thumbnail
@@ -274,6 +313,9 @@ export function publishPanel(api: ProjectApi, hooks: PublishPanelHooks): Publish
   return {
     el,
     update,
+    refresh() {
+      if (ready) void hooks.run(() => Promise.all([loadChapters(), loadDraft()]));
+    },
     dispose() {
       disposed = true;
       thumbnail.dispose();

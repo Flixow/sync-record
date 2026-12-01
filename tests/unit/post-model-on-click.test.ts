@@ -9,6 +9,7 @@ import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { formatChapters } from "../../src/shared/chapters.js";
 import { issueToken } from "../../src/server/tokens.js";
 import { api, hasFfmpeg, SECRET, startServer, type TestServer } from "./helpers.js";
 import { makeSyntheticSession } from "../support/synthetic.js";
@@ -167,7 +168,7 @@ describe.runIf(hasFfmpeg())("the language model only on a click that asks for it
 
   interface Place {
     offer: { available: boolean; local: boolean; estimate: { inputTokens: number; usdTypical: number | null } | null; replaces: { createdAtMs: number; count: number } | null };
-    kept: { createdAtMs: number; use: "model" | "rules"; staleness: { edited: boolean; transcriptChanged: boolean; total: number; fits: number; added: number; basisChanged: boolean } } | null;
+    kept: { createdAtMs: number; use: "model" | "rules"; staleness: { edited: boolean; transcriptChanged: boolean; total: number; fits: number; added: number; basisChanged: boolean }; chapterBlock?: { status: string; reason: string | null } } | null;
   }
   /** The fields of the reads of the places and of the edit that these tests look at. */
   interface Read {
@@ -175,6 +176,7 @@ describe.runIf(hasFfmpeg())("the language model only on a click that asks for it
     chapters: { title: string; startMs: number }[];
     validation: { ok: boolean };
     draft: { titles: string[]; description: string } | null;
+    chapterBlock: { status: "current" | "updated" | "blocked"; reason: string | null };
     hooks: string[];
     keptShown: boolean;
     result: { source: string; fresh: boolean } | null;
@@ -272,11 +274,34 @@ describe.runIf(hasFfmpeg())("the language model only on a click that asks for it
     // the draft was written with the chapter list of the earlier cut
     expect(now.places.draft.kept?.staleness.basisChanged).toBe(true);
     expect(now.draft.draft?.titles[0]).toBe("Stand-in title one");
+    // the prose and the titles are the model's; the chapter block of the description is the one of the cut as it is now, as the chapters step shows it
+    expect(now.draft.draft?.description).toContain("A summary from the stand-in.");
+    expect(now.draft.chapterBlock).toEqual({ status: "updated", reason: null });
+    expect(now.places.draft.kept?.chapterBlock).toEqual({ status: "updated", reason: null });
+    expect(now.draft.draft?.description).toContain(formatChapters(now.chapters.chapters));
+    // reading and copying a kept draft after the edit is reading: no request, whatever the read asks, and the file keeps what the model wrote
+    for (const route of ["/publish/draft", "/publish/draft?llm=true", "/publish/draft?language=en"]) expect(((await read(route)).draft?.description ?? "").includes(formatChapters(now.chapters.chapters))).toBe(true);
+    expect(((await resultsFile()).draft as { value: { draft: { description: string } } }).value.draft.description).not.toContain(formatChapters(now.chapters.chapters));
     expect(asked()).toBe(before);
+    // somebody changed the block of the stored description by hand: it cannot be rebuilt safely, and the read says so
+    const file = path.join(server.dir, "post", SID, "model-results.json");
+    const stored = await readFile(file, "utf8");
+    const results = JSON.parse(stored) as { draft: { value: { draft: { description: string } } } };
+    results.draft.value.draft.description = results.draft.value.draft.description.replace(/^00:00 .*$/mu, "00:00 Written by hand");
+    await writeFile(file, JSON.stringify(results));
+    const blocked = await everything();
+    expect(blocked.draft.chapterBlock).toEqual({ status: "blocked", reason: "changed" });
+    expect(blocked.places.draft.kept?.chapterBlock?.status).toBe("blocked");
+    expect(blocked.draft.draft?.titles[0]).toBe("Stand-in title one");
+    expect(asked()).toBe(before);
+    await writeFile(file, stored);
+    expect((await read("/publish/draft")).chapterBlock.status).toBe("updated");
     // the way the edit came back: the kept answers are as they were
     const after = await api(server, "PUT", url("/edl"), { token, json: { baseRev: (saved.body as { rev: number }).rev, removed: [] } });
     expect(after.status).toBe(200);
-    expect((await everything()).places.chapters.kept?.staleness.fits).toBe(now.places.chapters.kept?.staleness.total);
+    const back = await everything();
+    expect(back.places.chapters.kept?.staleness.fits).toBe(now.places.chapters.kept?.staleness.total);
+    expect(back.draft.chapterBlock.status).toBe("current");
     expect(asked()).toBe(before);
   });
 
