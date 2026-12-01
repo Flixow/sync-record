@@ -197,6 +197,8 @@ export class ProjectApi implements EdlBackend, ScenesBackend {
   constructor(
     readonly sid: string,
     readonly token: string,
+    /** The short-lived media token: the only token that goes into media and transcript URLs. */
+    readonly mediaToken: string,
   ) {}
 
   private path(suffix = ""): string {
@@ -252,12 +254,12 @@ export class ProjectApi implements EdlBackend, ScenesBackend {
 
   /** Download URL of the transcript in a text format. */
   transcriptUrl(format: "srt" | "vtt" | "txt", speakers: boolean): string {
-    return `${this.path(`/transcript/${format}`)}?token=${encodeURIComponent(this.token)}&speakers=${speakers ? 1 : 0}`;
+    return `${this.path(`/transcript/${format}`)}?token=${encodeURIComponent(this.mediaToken)}&speakers=${speakers ? 1 : 0}`;
   }
 
-  /** URL of a project file for media elements; they cannot send headers, so the token goes in the query. */
+  /** URL of a project file for media elements; they cannot send headers, so the short-lived media token goes in the query. */
   mediaUrl(relative: string): string {
-    return `${this.path("/media/")}${relative.split("/").map(encodeURIComponent).join("/")}?token=${encodeURIComponent(this.token)}`;
+    return `${this.path("/media/")}${relative.split("/").map(encodeURIComponent).join("/")}?token=${encodeURIComponent(this.mediaToken)}`;
   }
 
   /** A waveform peaks file (one unsigned byte per 10 ms, aligned to the project timeline). */

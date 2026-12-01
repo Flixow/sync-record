@@ -144,6 +144,8 @@ export class SessionApi {
   revoke = (participantId: string) => this.call<ParticipantActionResponse>("POST", this.participantPath(participantId, "revoke"), { token: this.token, json: {} });
   mute = (participantId: string) => this.call<MuteResponse>("POST", this.participantPath(participantId, "mute"), { token: this.token, json: {} });
   muteAll = () => this.call<MuteResponse>("POST", this.path("/participants/mute-all"), { token: this.token, json: {} });
+  /** A short-lived token for the project's media and transcript URLs, so the participant token never goes into one. */
+  mediaToken = () => this.call<{ mediaToken: string; expiresAtMs: number }>("POST", this.path("/media-token"), { token: this.token, json: {} });
 
   /** Every call of a participant goes through here: a refusal that says where they stand (lobby, removed, left) is reported to `onMembership` before it is thrown. */
   private async call<T>(method: string, path: string, options: Parameters<typeof call>[2]): Promise<T> {

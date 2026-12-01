@@ -46,6 +46,8 @@ import { freeBytes } from "./post/jobs.js";
 
 const MARKER_LEAD_MS = 3000;
 export const CLAIM_TTL_MS = CLAIM_MINUTES * 60_000;
+/** Lifetime of a media token: long enough for one editing visit (the page asks for a new one when it opens). */
+export const MEDIA_TOKEN_TTL_MS = 12 * 3_600_000;
 const PART_NAME = /^\d{12}$/;
 const MAX_TRACKS_PER_PARTICIPANT = 300;
 const MAX_STREAMS_PER_PARTICIPANT = 3;
@@ -960,6 +962,16 @@ export class Collector {
       gen: participant.tokenGen ?? 0,
       exp: Math.min(now + this.config.tokenTtlMs, cap),
     });
+  }
+
+  /**
+   * A token for the project's media and transcript URLs (media elements cannot send a header). It ends with the participant token
+   * it was asked with, and at most MEDIA_TOKEN_TTL_MS from now; it carries the same generation, so revoking the participant ends it too.
+   */
+  mediaToken(sid: string, who: TokenClaims & { pid: string }): { mediaToken: string; expiresAtMs: number } {
+    const expiresAtMs = Math.min(Date.now() + MEDIA_TOKEN_TTL_MS, who.exp);
+    const mediaToken = issueToken(this.config.tokenSecret, { sid, role: "media", pid: who.pid, host: who.host, gen: who.gen ?? 0, exp: expiresAtMs });
+    return { mediaToken, expiresAtMs };
   }
 
   private async trackRuntime(sid: string, track: TrackRecord): Promise<TrackRuntime> {

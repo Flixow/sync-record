@@ -38,6 +38,31 @@ describe("token lifetime cap", () => {
   });
 });
 
+describe("token in the URL", () => {
+  it("accepts the participant token as a query parameter only on the event stream", async () => {
+    server = await startServer();
+    const host = await createSession(server);
+    const query = `?token=${encodeURIComponent(host.participantToken)}`;
+    expect((await fetch(`${server.base}${route(host.sessionId)}${query}`)).status).toBe(401);
+    expect((await fetch(`${server.base}${route(host.sessionId, "/manifest")}${query}`)).status).toBe(401);
+    const events = new AbortController();
+    const stream = await fetch(`${server.base}${route(host.sessionId, "/events")}${query}`, { signal: events.signal });
+    expect(stream.status).toBe(200);
+    events.abort();
+  });
+
+  it("ends a participant's media token when the host revokes the participant", async () => {
+    server = await startServer();
+    const host = await createSession(server);
+    const bob = (await joinAs(server, host, "Bob")).guest;
+    const media = await api(server, "POST", route(host.sessionId, "/media-token"), { token: bob.participantToken, json: {} });
+    expect(media.status).toBe(201);
+    expect(claimsOf(media.body.mediaToken as string)).toMatchObject({ role: "media", pid: bob.participantId, gen: 0 });
+    await api(server, "POST", route(host.sessionId, `/participants/${bob.participantId}/revoke`), { token: host.participantToken, json: {} });
+    expect((await api(server, "POST", route(host.sessionId, "/media-token"), { token: bob.participantToken, json: {} })).status).toBe(401);
+  });
+});
+
 describe("participant revocation", () => {
   it("refuses every token of a participant the host revoked, while the others keep working", async () => {
     server = await startServer();
