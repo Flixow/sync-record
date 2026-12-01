@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
-import { chaptersForYoutube, formatChapters, topKeywords, validateChapters, wordsThroughEdl, type Chapter } from "../../shared/chapters.js";
+import { chaptersForYoutube, formatChapters, topKeywords, validateChapters, wordsThroughEdl } from "../../shared/chapters.js";
 import { adjustRange, type ClipProject } from "../../shared/clips.js";
 import { presetById } from "../../shared/presets.js";
 import type { ProjectFile } from "../../shared/project.js";
@@ -107,10 +107,6 @@ function parseClips(value: unknown, sid: string, durationMs: number): ClipProjec
   });
 }
 
-const CHAPTER_MEMO_MAX = 50;
-/** Model-titled chapter lists by (project, language, template list): the chapters box reloads often and must not call the model every time. */
-const chapterMemo = new Map<string, Chapter[]>();
-
 /** Clips, chapters, titles and thumbnail candidates; every one of them works without the optional language model. */
 export async function handlePublishRoutes(post: PostProduction, sid: string, rest: string[], method: string, req: IncomingMessage, res: ServerResponse, http: Http): Promise<boolean> {
   const dir = post.store.dir(sid);
@@ -162,27 +158,18 @@ export async function handlePublishRoutes(post: PostProduction, sid: string, res
     http.json(res, 200, adjustRange({ s: v.num(body.s, "s"), e: v.num(body.e, "e") }, transcript.words, change));
     return true;
   }
-  if (rest[0] === "chapters" && rest.length === 1 && method === "GET") {
+  if (rest[0] === "chapters" && rest.length === 1 && (method === "GET" || method === "POST")) {
     const project = await post.store.require(sid);
     const transcript = await transcriptOf(post, sid);
     const edl = await readEdl(dir);
     const duration = project.durationMs - edl.removed.reduce((sum, range) => sum + range.e - range.s, 0);
     const baseChapters = chaptersForYoutube(transcript.words, project.durationMs, edl);
-    // the listed chapters are the ones the description gets: the model (when the host configured one) titles them here too, once per
-    // distinct list; the keyword titles of the rules are the fallback
-    const llm = createLlmClient(new URL(req.url ?? "/", "http://x").searchParams.get("llm") === "0" ? null : post.config.post.llm);
-    const language = languageOf(transcript);
-    const memoKey = `${sid}|${language}|${baseChapters.map((chapter) => `${chapter.startMs}:${chapter.title}`).join("|")}`;
-    let titled = chapterMemo.get(memoKey) ?? null;
-    if (!titled && llm.enabled) {
-      titled = await llmChapterTitles(llm, baseChapters, wordsThroughEdl(transcript.words, edl), language);
-      if (titled) {
-        if (chapterMemo.size >= CHAPTER_MEMO_MAX) chapterMemo.delete(chapterMemo.keys().next().value as string);
-        chapterMemo.set(memoKey, titled);
-      }
-    }
+    // a read never reaches the model; POST with `llm: true` is the click on the control that names it, one request that titles this list
+    const asked = method === "POST" && (await http.readJson(req)).llm === true;
+    const llm = createLlmClient(asked ? post.config.post.llm : null);
+    const titled = llm.enabled ? await llmChapterTitles(llm, baseChapters, wordsThroughEdl(transcript.words, edl), languageOf(transcript)) : null;
     const chapters = titled ?? baseChapters;
-    http.json(res, 200, { chapters, validation: validateChapters(chapters, duration), text: formatChapters(chapters), llmUsed: titled !== null, llmAvailable: post.config.post.llm !== null });
+    http.json(res, 200, { chapters, validation: validateChapters(chapters, duration), text: formatChapters(chapters), llmUsed: titled !== null, llmAvailable: post.config.post.llm !== null, llmAsked: llm.enabled, llmFailure: llm.enabled && titled === null ? (llm.lastFailure ?? null) : null });
     return true;
   }
   if (rest[0] === "publish" && rest[1] === "draft" && rest.length === 2 && method === "POST") {
@@ -193,14 +180,13 @@ export async function handlePublishRoutes(post: PostProduction, sid: string, res
     const baseChapters = chaptersForYoutube(transcript.words, project.durationMs, edl);
     const language = body.language === "pl" || body.language === "en" ? body.language : languageOf(transcript);
     const names = new Map(project.participants.map((p) => [p.id, p.name]));
-    const llm = createLlmClient(body.llm !== false ? post.config.post.llm : null);
-    // the model only retitles the chapters (times and count stay), then writes the titles and summary around them
-    const retitled = llm.enabled ? await llmChapterTitles(llm, baseChapters, wordsThroughEdl(transcript.words, edl), language) : null;
-    const chapters = retitled ?? baseChapters;
+    // one request, for the titles and the summary; the chapter titles are a request of their own (POST /chapters)
+    const llm = createLlmClient(body.llm === true ? post.config.post.llm : null);
+    const chapters = baseChapters;
     const input = { words: transcript.words, chapters, speakers: transcript.speakers.map((s) => names.get(s.pid) ?? s.name), language, ...(typeof body.name === "string" && body.name.trim() ? { name: body.name.trim().slice(0, 120) } : {}) } as const;
     const improved = llm.enabled ? await llmDraft(llm, input) : null;
-    const llmUsed = improved !== null || retitled !== null;
-    http.json(res, 200, { draft: improved ?? draftTitleAndDescription(input), llmUsed, llmAvailable: post.config.post.llm !== null, llmFailure: llmUsed ? null : (llm.lastFailure ?? null), chapters, validation: validateChapters(chapters, project.durationMs - edl.removed.reduce((sum, range) => sum + range.e - range.s, 0)) });
+    const llmUsed = improved !== null;
+    http.json(res, 200, { draft: improved ?? draftTitleAndDescription(input), llmUsed, llmAvailable: post.config.post.llm !== null, llmAsked: llm.enabled, llmFailure: llmUsed ? null : (llm.lastFailure ?? null), chapters, validation: validateChapters(chapters, project.durationMs - edl.removed.reduce((sum, range) => sum + range.e - range.s, 0)) });
     return true;
   }
   if (rest[0] === "thumbnail" && rest[1] === "previews" && rest.length === 2 && method === "POST") {
@@ -226,10 +212,10 @@ export async function handlePublishRoutes(post: PostProduction, sid: string, res
     const title = typeof body.title === "string" && body.title.trim() !== "" ? body.title.trim().slice(0, 120) : (draftTitleAndDescription({ words: transcript.words, chapters: [], speakers: [], language }).titles[0] ?? "");
     const { sentence, context } = sentenceContext(transcript.words, atMs);
     // text only: the model reads the words spoken at the frame and the title, never a picture
-    const llm = createLlmClient(body.llm !== false ? post.config.post.llm : null);
+    const llm = createLlmClient(body.llm === true ? post.config.post.llm : null);
     const written = llm.enabled ? await llmThumbnailHooks(llm, { sentenceAroundFrame: context, title, language }) : null;
     const rules = fallbackHooks({ sentence, title, keywords: topKeywords(transcript.words, 12, language).map((keyword) => keyword.text), language });
-    http.json(res, 200, { hooks: mergeHooks([written ?? [], rules], title), sentence, title, llmUsed: written !== null, llmAvailable: post.config.post.llm !== null, llmFailure: llm.enabled && written === null ? (llm.lastFailure ?? null) : null });
+    http.json(res, 200, { hooks: mergeHooks([written ?? [], rules], title), sentence, title, llmUsed: written !== null, llmAvailable: post.config.post.llm !== null, llmAsked: llm.enabled, llmFailure: llm.enabled && written === null ? (llm.lastFailure ?? null) : null });
     return true;
   }
   return false;

@@ -106,12 +106,17 @@ export interface ChaptersReport {
   /** The titles come from the language model (otherwise from the keyword rules). */
   llmUsed: boolean;
   llmAvailable: boolean;
+  /** This request asked the model (a click on its control); a read never does. */
+  llmAsked: boolean;
+  llmFailure: string | null;
 }
 
 export interface PublishDraftReport {
   draft: PublishDraft;
   llmUsed: boolean;
   llmAvailable: boolean;
+  llmAsked: boolean;
+  llmFailure: string | null;
   chapters: Chapter[];
   validation: ChapterValidation;
 }
@@ -138,6 +143,7 @@ export interface ThumbnailHooksReport {
   title: string;
   llmUsed: boolean;
   llmAvailable: boolean;
+  llmAsked: boolean;
   llmFailure: string | null;
 }
 
@@ -198,7 +204,10 @@ export class ProjectApi implements EdlBackend, ScenesBackend {
   discardProposal = (id: string) => call<ProposalsView>(this.token, "POST", this.path("/clips/proposals/discard"), { id });
   /** The newest run of "Suggest shorts" of the project, finished or not (null: none yet). */
   shortsRun = () => call<{ run: ShortsRun | null }>(this.token, "GET", this.path("/clips/suggest"));
+  /** The chapters by the rules; reading never reaches the language model. */
   chapters = () => call<ChaptersReport>(this.token, "GET", this.path("/chapters"));
+  /** One request to the language model for the titles of the chapters (the click on its control). */
+  titleChapters = () => call<ChaptersReport>(this.token, "POST", this.path("/chapters"), { llm: true });
   publishDraft = (llm: boolean) => call<PublishDraftReport>(this.token, "POST", this.path("/publish/draft"), { llm });
   /** Queues the pictures of the best moments, or (with `around`) of the moments just before and after one; read the job's `ThumbnailPreviewsResult`. */
   thumbnailPreviews = (kind: ThumbnailKind, around?: number) => call<JobRecord>(this.token, "POST", this.path("/thumbnail/previews"), { kind, ...(around === undefined ? {} : { around }) });
