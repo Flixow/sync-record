@@ -73,6 +73,18 @@ export interface PostConfig {
   asr: { python: string; model: string | null; computeType: string; workers: number };
   /** Optional language model (a local llama.cpp server, an OMP gateway, any OpenAI-compatible service). Null (the default) keeps every feature on its built-in heuristics. */
   llm: null | LlmSettings;
+  /** The studio render of a short (Remotion, with the 3D card): null (the default) means the feature is off and nothing in the pages mentions it. */
+  studio: null | StudioRenderSettings;
+}
+
+/** What names and bounds the renderer of the full edit of a short (docs/shorts.md, "The full edit"). */
+export interface StudioRenderSettings {
+  /** The command that renders one job directory: this argv plus the job directory as the last argument (split on spaces, no shell). */
+  command: string[];
+  /** The render is stopped and the job fails with the reason `timeout` after this long. */
+  timeoutMs: number;
+  /** The end card: the show name, the line under it and the colours. */
+  brand: { name: string; callToAction: string; accent: string; background: string };
 }
 
 type Env = Record<string, string | undefined>;
@@ -129,6 +141,29 @@ function onOff(env: Env, key: string, fallback: boolean): boolean {
   if (raw === "on") return true;
   if (raw === "off") return false;
   throw new Error(`${key} must be 'on' or 'off'`);
+}
+
+const HEX_COLOUR = /^#[0-9A-Fa-f]{6}$/;
+
+function colour(env: Env, key: string, fallback: string): string {
+  const raw = text(env, key);
+  if (raw === undefined) return fallback;
+  if (!HEX_COLOUR.test(raw)) throw new Error(`${key} must be a colour like #F4B860`);
+  return raw;
+}
+
+/** The studio render is off unless STUDIO_RENDER_COMMAND names the renderer. */
+function loadStudio(env: Env): null | StudioRenderSettings {
+  const command = text(env, "STUDIO_RENDER_COMMAND");
+  if (command === undefined) return null;
+  const callToAction = text(env, "STUDIO_BRAND_CALL_TO_ACTION") ?? "";
+  const name = text(env, "STUDIO_BRAND_NAME") ?? "SyncRecord";
+  if (name.length > 60 || callToAction.length > 90) throw new Error("STUDIO_BRAND_NAME is at most 60 and STUDIO_BRAND_CALL_TO_ACTION at most 90 characters");
+  return {
+    command: command.split(/\s+/),
+    timeoutMs: Math.round(number(env, "STUDIO_RENDER_TIMEOUT_MIN", 30, 0.01, 240) * 60_000),
+    brand: { name, callToAction, accent: colour(env, "STUDIO_BRAND_ACCENT", "#F4B860"), background: colour(env, "STUDIO_BRAND_BACKGROUND", "#0D0D10") },
+  };
 }
 
 function number(env: Env, key: string, fallback: number, min: number, max: number): number {
@@ -299,6 +334,7 @@ export function loadConfig(env: Env = process.env): Config {
         workers: integer(env, "ASR_WORKERS", 0, 0, 4),
       },
       llm: loadLlm(env),
+      studio: loadStudio(env),
     },
   };
 }

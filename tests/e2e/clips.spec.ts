@@ -668,6 +668,49 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await access(path.join(folder, `export-vertical-1080p30-${id}.vtt`));
   });
 
+  await test.step("the full edit: offered only when the server names a renderer; one click, progress, the file in the exports, a failure says why", async () => {
+    await openStep(page, "shorts");
+    const row = page.getByTestId("pj-cl-row");
+    const id = (await row.getAttribute("data-id")) ?? "";
+    // a server without STUDIO_RENDER_COMMAND says so in the project state (settings.studioRender) and the page offers nothing
+    await page.route("**/api/sessions/*/project", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const response = await route.fetch();
+      const state = await response.json();
+      await route.fulfill({ response, json: { ...state, settings: { ...state.settings, studioRender: false } } });
+    });
+    await page.reload();
+    await openStep(page, "shorts");
+    await expect(row.getByTestId("pj-cl-render")).toBeVisible();
+    await expect(page.getByTestId("pj-cl-studio")).toHaveCount(0);
+    await expect(page.getByTestId("pj-cl-studio-start")).toHaveCount(0);
+    // and no sentence of the page speaks of it
+    await expect(page.getByTestId("pj-cl-handoff")).not.toContainText(/studio renderer|full edit|pełny montaż/i);
+    await page.unroute("**/api/sessions/*/project");
+    // with a renderer named (the e2e server names a stand-in worker): the offer, with its one line and the 3D card switch
+    await page.reload();
+    await openStep(page, "shorts");
+    const offer = row.getByTestId("pj-cl-studio");
+    await expect(offer).toBeVisible();
+    await expect(row.getByTestId("pj-cl-studio-hint")).toContainText("minutes");
+    await expect(row.getByTestId("pj-cl-studio-3d")).toBeChecked();
+    await shoot("full-edit-offer");
+    const request = jobRequest();
+    await row.getByTestId("pj-cl-studio-start").click();
+    const body: { kind: string; params: { clip: string; card3d: boolean } } = (await request).postDataJSON();
+    expect(body.kind).toBe("short-studio-render");
+    expect(body.params).toEqual({ clip: id, card3d: true });
+    await expect(row.getByTestId("pj-cl-studio-download")).toBeVisible({ timeout: 180_000 });
+    const exported = page.locator('[data-testid="pj-ex-row"][data-preset="studio-short"]');
+    await expect(exported).toHaveCount(1);
+    const response = await context.request.get((await exported.getByTestId("pj-ex-download").getAttribute("href")) ?? "");
+    expect(response.status()).toBe(200);
+    const file = path.join(scratch, "studio-short.mp4");
+    await writeFile(file, await response.body());
+    expect(probe(file, "stream=width,height")).toBe("1080,1920");
+    await shoot("full-edit-done");
+  });
+
   await test.step("chapters follow YouTube's rules and can be copied", async () => {
     await openStep(page, "cover");
     const text = page.getByTestId("pj-pub-chapters-text");

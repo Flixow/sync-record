@@ -19,7 +19,7 @@ export interface ProjectState {
   mixStale: boolean;
   jobs: JobRecord[];
   disk: { freeBytes: number | null; minFreeBytes: number };
-  settings: { loudnessLufs: number; truePeakDb: number; retention: string; llm: boolean; llmRemote: boolean; autoPrepare: boolean };
+  settings: { /** The server names a renderer for the full edit of a short; absent or false: the offer is not shown. */ studioRender?: boolean; loudnessLufs: number; truePeakDb: number; retention: string; llm: boolean; llmRemote: boolean; autoPrepare: boolean };
 }
 
 /** The saved edit decision list of a project; `rev` counts its saves. */

@@ -126,6 +126,8 @@ export function runTool(ctx: ToolContext, cmd: string, args: string[], options: 
       ctx.onPid(null);
       reject(new ToolError(`cannot run ${cmd}: ${error.message}`, null, stderr));
     });
+    // The group leader is gone: whatever of its group is left (a renderer's browser after its worker was killed) holds the pipes open and would keep this job waiting.
+    child.once("exit", () => kill("SIGKILL"));
     child.once("close", (code, signal) => {
       ctx.signal.removeEventListener("abort", onAbort);
       if (hardKill) clearTimeout(hardKill);

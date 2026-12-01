@@ -9,6 +9,12 @@ const STAGE_KEYS: Record<string, MessageKey> = {
   loudness: "pj.ex.stage.loudness",
   encode: "pj.ex.stage.encode",
   cut: "pj.cl.stage.cut",
+  check: "pj.cl.studio.stage.check",
+  "studio media": "pj.cl.studio.stage.media",
+  "studio audio": "pj.cl.studio.stage.render",
+  "studio start": "pj.cl.studio.stage.render",
+  "studio render": "pj.cl.studio.stage.render",
+  "studio done": "pj.cl.studio.stage.render",
   "resumed after a restart": "pj.stage.resumed",
   "paused for shutdown": "pj.stage.paused",
 };

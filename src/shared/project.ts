@@ -139,6 +139,8 @@ export interface JobRecord {
   progress: number;
   stage: string | null;
   error: string | null;
+  /** The class of the failure, when the job knows one (a stable word such as `worker_absent`); absent for the older kinds and for a job that did not fail. */
+  reason?: string;
   attempts: number;
   /** Process group of the child currently running for this job. */
   pid: number | null;

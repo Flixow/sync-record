@@ -137,6 +137,9 @@ Everything is read from the environment (see `.env.example`). Nothing is hardcod
 | `RATE_LIMIT` | `on` | `on` or `off`. In-memory limits per collector process: 10 joins a minute per address and 30 per 10 minutes per session, 30 call tokens a minute per participant, 10 new sessions an hour per address. A refusal is `429 rate_limited` with `Retry-After`. |
 | `TRUST_PROXY` | `off` | `on` or `off`. `on` takes the client address from the left-most `X-Forwarded-For` entry. Only behind a reverse proxy that replaces that header with the real client address (Caddy does by default; nginx needs `proxy_set_header X-Forwarded-For $remote_addr`); anywhere else the header is forgeable and the limits would be too. Off: the address of the TCP connection. |
 | `POST_HOLD_DURING_TAKE` | `on` | `on` or `off`. While any session has a take running, queued heavy post-production jobs (`conform`, `transcribe`, `render`, short and thumbnail previews) stay queued with the stage `waiting for the take to end`; jobs that already run are not touched. They start when the last running take ends or its session ends. |
+| `STUDIO_RENDER_COMMAND` | unset (the full edit is off) | The renderer of the full edit of a short, in the SyncHQStudio repository (Remotion, with a 3D end card): an argv split on spaces, to which the collector appends `check` or `run <job directory>`. Unset, the shorts step offers nothing and behaves exactly as before. **Production use waits for the Remotion licence decision and a deployment of the worker**; see `docs/shorts.md` "The full edit". |
+| `STUDIO_RENDER_TIMEOUT_MIN` | `30` | A render that runs longer is stopped and the job fails with the reason `timeout`. 0.01 to 240. |
+| `STUDIO_BRAND_NAME`, `STUDIO_BRAND_CALL_TO_ACTION`, `STUDIO_BRAND_ACCENT`, `STUDIO_BRAND_BACKGROUND` | `SyncRecord`, empty, `#F4B860`, `#0D0D10` | The end card of the full edit: the show name (at most 60 characters), the line under it (90), and two `#RRGGBB` colours. Used only when `STUDIO_RENDER_COMMAND` is set. |
 | `POSTHOG_KEY`, `POSTHOG_HOST` | empty | Optional telemetry to a PostHog instance you operate. Off unless both are set; see [Telemetry](#telemetry). |
 | `LLM_TIMEOUT_MS` | `60000` | Per-request timeout, 1000 to 600000. A timeout counts as a failure: the built-in rules answer instead. |
 | `LLM_PRICE_INPUT_USD_PER_MTOK`, `LLM_PRICE_OUTPUT_USD_PER_MTOK` | the model's price (`claude-opus-5-5`: 5 and 25, an assumption) | What you pay per million input and output tokens, in USD; both or neither. Used only for the estimate the Shorts panel shows before a priced request. A model that is not on the code's price list and has no price set shows its tokens, not a sum (a model on this machine shows that it has no per-call price). |
@@ -339,7 +342,9 @@ played as **Preview in 9:16**: the excerpts play in order in the browser inside 
 render burns in), the hook card and the effects chosen for the short (pop captions, push-in, progress bar, the transition at a join, the end card) over the picture, and nothing is rendered on the server; the Effects fold says in one line that the preview approximates the render, and `docs/shorts.md` "Preview and render" lists the differences. Any proposal can also get a **rough cut** (a small
 vertical file made by ffmpeg that plays the excerpts in the short's order, without captions; it is the fallback for a file you can send), every excerpt's start and end move one word at a time, **Approve** saves the short (excerpts, title, hook), and
 the hook text, the effect choices and the caption preset are stored with it on the server (so a reload or another browser shows them, and the preview and the render use them; the hook text is yours to change or empty, at most 70 characters so that its card fits the 9:16 safe area; see `docs/shorts.md` "Stored with a short"). The list a priced request to the model made is kept beside the rules' proposals, also after a reload, an edit of the episode and **Propose again**; when the episode was edited after the list was made the step says so and marks the proposals that now cross a cut, without asking the model again, and only your next priced request replaces it (the page says so before the click). The approved short is rendered (vertical 1080x1920 with captions by default; a compilation plays its excerpts in its own order; its **Effects** fold offers a hook card over the first two seconds (on by default), a crossfade or a slide at the joins of a compilation, a slow push-in, a progress bar and a 1.5 s end card, all made by ffmpeg in the same render (a transition and the push-in act between excerpts only; a cut of the episode inside one excerpt stays a plain cut), see `docs/shorts.md` "Effects") and
-the file is in the exports list. The **Export** panel gains burned-in captions in five styles (with captions on, .srt and
+the file is in the exports list. Where the server names a renderer (`STUDIO_RENDER_COMMAND`, off by default), an approved short of a project with a picture also offers a
+**Full edit (3D card)**: the same short made with Remotion (animated captions, hook card, transitions, push-in, progress bar, an end card with a 3D card), a few minutes of work in the
+same queue, with its progress, its result among the exports and a reason when it fails; the simple render is not touched (`docs/shorts.md`, "The full edit"). The **Export** panel gains burned-in captions in five styles (with captions on, .srt and
 .vtt files are also written next to a video) and audio cleanup (level the speakers, reduce bleed between microphones, reduce
 background noise); every option is off by default, and the noise model is downloaded only when you ask for it. The
 **Publish** panel shows the chapters with YouTube's rules checked and a copy button, the title and description draft, and the
@@ -605,7 +610,7 @@ The decisions are in [ADR 0001](docs/adr/0001-conversation-layer.md). What the c
 - **Rate limits.** See `RATE_LIMIT` and `TRUST_PROXY` above. The collector prints a warning at startup when `HOST` is not a
   loopback address and `SESSION_CREATE_KEY` is unset: anybody who can reach it could create sessions and use up your
   media server's minutes.
-- **Post-production.** While a take runs, heavy jobs wait (`POST_HOLD_DURING_TAKE`).
+- **Post-production.** While a take runs, heavy jobs wait (`POST_HOLD_DURING_TAKE`), the full edit of a short included.
 
 Tests of the LiveKit side: `tests/unit/livekit-admin.test.ts` checks every request the collector sends to LiveKit against
 the SDK's own token verifier; `npm run test:integration` runs the same calls against the real server binary
@@ -827,6 +832,24 @@ seeks the preview with the test hook, cancels a 4K export and renders a vertical
 
 `session.spec.ts` also has the guest share a screen (the browser must auto-select a capture source, which `FAKE_MEDIA_ARGS` does)
 and, during the take, stop that share and share again (a second screen track); set `E2E_SCREEN=0` to leave the first screen track out.
+
+### The full edit with the real renderer (on demand, not in CI)
+
+`tests/unit/studio-render-real.test.ts` orders the full edit of an approved short from a synthetic two-person session (a compilation of three
+excerpts with an episode edit inside one) and renders it with the real Remotion worker of the SyncHQStudio repository, with the 3D card on and off.
+It is skipped unless `STUDIO_REAL_COMMAND` is set. Prepare the worker once (`npm ci`, then `npm run worker:syncrecord-short -- prepare`, which bundles the
+composition and fetches the headless browser into that checkout), then:
+
+```bash
+STUDIO_REAL_COMMAND="node --require /path/to/SyncHQStudio/node_modules/tsx/dist/cjs/index.cjs /path/to/SyncHQStudio/src/scripts/syncrecord-short/worker.ts" \
+SYNCRECORD_BUNDLE_DIR=/path/to/bundle  STUDIO_REAL_OUT=/some/dir \
+npx vitest run tests/unit/studio-render-real.test.ts
+```
+
+It needs 6 GiB of free memory (the test refuses otherwise) and about three minutes per render on four cores. It checks the length (the segments less the
+overlaps plus the 2.5 s end card), the format (1080x1920, 30 fps) and the sound against the picture (the tone and the flash of four events, within one
+frame), and writes the MP4s and `real-render.json` into `STUDIO_REAL_OUT`. Synthetic recordings only. The same job with a stand-in worker is covered in CI by
+`tests/unit/post-studio-render.test.ts` (`tests/support/fake-studio-worker.mjs`).
 
 ### Studio pass and studio load (on demand, not in CI)
 
