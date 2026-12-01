@@ -1,6 +1,7 @@
 // The messages between the page and the studio worker, and the browser interfaces the worker path needs that the DOM typings lack.
 
 import type { StudioFallbackReason } from "../../shared/protocol.js";
+import type { FirstFrame } from "./studio-anchor.js";
 
 export type OutputId = "call" | "recording";
 
@@ -28,7 +29,12 @@ export type ToWorker =
   | { type: "init"; model: string; wasmLoader: string; wasmBinary: string }
   | { type: "source"; readable: ReadableStream<VideoFrame> }
   | { type: "clearSource" }
-  | { type: "output"; id: OutputId; writable: WritableStream<VideoFrame>; every: number }
+  /** `gated`: nothing is written to this output until its gate opens. */
+  | { type: "output"; id: OutputId; writable: WritableStream<VideoFrame>; every: number; gated: boolean }
+  /** Closes (`open: false`) or opens a gated output; when it opens, the next frame is written and reported (`firstFrame`). `cameraCallMs`: the camera recording the segment goes beside (see `cameraStarted`). */
+  | { type: "gate"; id: OutputId; open: boolean; cameraCallMs?: number }
+  /** The raw camera recorder was called at this instant (client clock): the worker notes which camera frame that recording began with, so that a studio segment can be placed by it. */
+  | { type: "cameraStarted"; atClientMs: number }
   | { type: "rate"; id: OutputId; every: number }
   | { type: "closeOutput"; id: OutputId }
   | { type: "background"; url: string | null }
@@ -38,7 +44,9 @@ export type ToMain =
   | { type: "ready" }
   | { type: "stats"; stats: StudioFrameStats }
   | { type: "fault"; reason: StudioFallbackReason; detail: string }
-  | { type: "outputClosed"; id: OutputId };
+  | { type: "outputClosed"; id: OutputId }
+  /** The first frame written to an output after its gate opened (see `FirstFrame`). */
+  | { type: "firstFrame"; id: OutputId; first: FirstFrame };
 
 /** Insertable streams (Chromium): turns a track into a stream of frames, and a stream of frames into a track. */
 export interface TrackProcessor {

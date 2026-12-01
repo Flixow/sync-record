@@ -45,6 +45,7 @@ import { uploadMode, type UploadMode } from "./upload-policy.js";
 import { uploadsFromManifest, type ParticipantUpload } from "./upload-view-model.js";
 import { Uploader } from "./uploader.js";
 import { t } from "../i18n/index.js";
+import { cameraOffsetMs } from "./studio-anchor.js";
 import { MainThreadMeter, StudioController, type StudioRecordingWish } from "./studio-controller.js";
 import type { StudioFrameStats } from "./studio-messages.js";
 
@@ -1289,7 +1290,7 @@ export class Room implements DeviceSource {
     return stream;
   }
 
-  private startRecorder(kind: TrackKind, stream: MediaStream, clock: { offsetMs: number; rttMs: number }, clockSamples: ClockSample[], startedBy: StartReason, studio?: StudioTrackInfo): Promise<RecorderLike> {
+  private startRecorder(kind: TrackKind, stream: MediaStream, clock: { offsetMs: number; rttMs: number }, clockSamples: ClockSample[], startedBy: StartReason, studio?: StudioTrackInfo, cameraOffset?: () => Promise<number | null>): Promise<RecorderLike> {
     return this.env.startRecorder({
       kind,
       stream,
@@ -1300,6 +1301,7 @@ export class Room implements DeviceSource {
       settings: this.env.streamSettings(stream),
       startedBy,
       ...(studio ? { studio } : {}),
+      ...(cameraOffset ? { cameraOffset } : {}),
       ...(this.session.take.state === "recording" ? { take: this.session.take.number } : {}),
       onTrackEvent: (event, atClientMs) => this.logCapture({ event: event === "mute" ? "trackMute" : "trackUnmute" }, atClientMs),
       onEnded: (recorder, reason) => this.onRecorderEnded(recorder, reason),
@@ -1311,6 +1313,7 @@ export class Room implements DeviceSource {
   /** A started recorder joins the take: it is listed, saved and uploaded like the others. */
   private adopt(recorder: RecorderLike): void {
     if (recorder.kind === "audio" && !this.recovering) this.micLoss = null; // the microphone records again (a start of the take, or the Start button)
+    if (recorder.kind === "camera") this.studio.noteCameraStart(recorder.recording.meta.startCallClientMs); // a studio segment is placed beside the frames this recording began with
     this.recordings = [...this.recordings, recorder.recording];
     recorder.recording.onChange(() => this.notify());
     this.uploader.add(recorder.recording);
@@ -1979,11 +1982,20 @@ export class Room implements DeviceSource {
     await this.stopStudioRecorder("stopped");
     if (!want || this.phase !== "recording") return;
     const take = this.runTake;
+    // The recording output is closed and the frames already on their way to the track are let through before the recorder starts (see `StudioEngine.armRecording`).
+    await want.arm();
+    if (this.disposed || this.phase !== "recording" || this.runTake !== take) return;
     const clone = want.track.clone();
     try {
       if (!this.env.pickMime("studio")) throw new Error(t("err.codec", { kind: t("rec.track.studio") }));
       const best = this.clock.hasSamples() ? this.clock.best() : { offsetMs: 0, rttMs: UNKNOWN_RTT_MS };
-      const recorder = await this.startRecorder("studio", new MediaStream([clone]), best, this.clock.samples.slice(-5), "take", want.info);
+      // The camera recording that runs now is the one this segment goes beside (`cameraOfSegment` makes the same choice from the files later).
+      const cameraCallMs = [...this.recordings].reverse().find((recording) => recording.meta.kind === "camera" && recording.meta.state === "recording")?.meta.startCallClientMs ?? null;
+      const cameraOffset = async (): Promise<number | null> => {
+        const first = await want.begin(cameraCallMs);
+        return first ? cameraOffsetMs(first) : null;
+      };
+      const recorder = await this.startRecorder("studio", new MediaStream([clone]), best, this.clock.samples.slice(-5), "take", want.info, cameraOffset);
       if (this.disposed || this.phase !== "recording" || this.runTake !== take) {
         // The take ended while the recorder was starting: there is nothing to stop at the right time any more, and a segment that began
         // after the take is no part of it. It is stopped, deleted and never declared, so no orphan or empty file reaches the manifest.

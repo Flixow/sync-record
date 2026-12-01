@@ -349,11 +349,27 @@ export const cameraTiles = (page: Page) => page.locator('[data-testid^="call-til
 export async function joinCall(page: Page): Promise<void> {
   await expectConversationCard(page);
   const leave = page.getByTestId("call-leave");
+  const join = page.getByTestId("call-join");
   // The devices popover opens by itself on a page that has no microphone yet (a reload); it covers the middle of the stage.
   if (await page.getByTestId("device-setup").isVisible()) await page.keyboard.press("Escape");
-  if (!(await leave.isVisible())) await page.getByTestId("call-join").click({ timeout: 2000 }).catch(() => undefined); // gone by itself while we looked
-  await expect(leave).toBeVisible();
+  // The join button stays disabled until the page has its devices and the session, which on a loaded computer takes longer than one click's timeout.
+  // So it is pressed whenever it is enabled, and again while the page is still outside the call, until the leave button shows.
+  const deadline = Date.now() + JOIN_TIMEOUT_MS;
+  let presses = 0;
+  while (!(await leave.isVisible())) {
+    if (Date.now() > deadline) {
+      const state = (await join.isVisible()) ? ((await join.isEnabled()) ? "enabled" : "disabled") : "not shown";
+      throw new Error(`joinCall: the page did not join the call within ${JOIN_TIMEOUT_MS / 1000} s: the join button was ${state} after ${presses} press(es) and the leave button never showed`);
+    }
+    if ((await join.isVisible()) && (await join.isEnabled())) {
+      presses += 1;
+      await join.click({ timeout: 2000 }).catch(() => undefined); // gone by itself while we looked
+    }
+    await page.waitForTimeout(500);
+  }
 }
+
+const JOIN_TIMEOUT_MS = 90_000;
 
 /**
  * The conversation card shows its join button or, once the person is in, its leave button. A guest joins by itself, so which of the two

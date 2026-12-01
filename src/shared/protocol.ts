@@ -36,6 +36,13 @@ export function isStudioSeat(value: unknown): value is number {
 export interface StudioTrackInfo {
   id: StudioId;
   seat: number;
+  /**
+   * Where the first frame of this studio file stands against the first frame of the camera file of the same person, in ms of the camera's own clock
+   * (the difference of the two frames' timestamps; never negative in practice). The studio picture is cut out of camera frames and keeps their
+   * timestamps, so this is how far into the camera file the studio file begins, whatever the pipeline delay and the start events were (ADR 0001, D18,
+   * "Sync"). Absent: the client could not tell, and the project places the file by its start time.
+   */
+  cameraOffsetMs?: number;
 }
 
 /**

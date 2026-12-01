@@ -3,6 +3,7 @@
 
 import type { StudioFallbackReason } from "../../shared/protocol.js";
 import { MODEL_FILES } from "./studio-assets.js";
+import type { FirstFrame } from "./studio-anchor.js";
 import type { InsertableStreams, StudioFrameStats, ToMain, ToWorker, TrackGenerator } from "./studio-messages.js";
 
 export interface StudioEngineEvents {
@@ -23,6 +24,16 @@ export interface StudioEngine {
   setSource(track: MediaStreamTrack | null): void;
   /** Opens a second output for the studio recording, written every `every`-th frame (1 = all). Returns its track. */
   openRecording(every: number): MediaStreamTrack;
+  /** Closes the gate of the recording output (`openRecording` leaves it closed, a second recorder on the same output needs it closed again): no frame is written until `beginRecording`. Call it before the recorder starts. */
+  armRecording(): Promise<void>;
+  /** The raw camera recorder was called at this instant (client clock). The studio notes which camera frame that recording began with. */
+  noteCameraStart(atClientMs: number): void;
+  /**
+   * Lets the frames flow into the recording output. Call it right after the recorder that reads the track was started: the first frame written then is the first
+   * frame of the recorder's file. Resolves with what is known of that frame (when the camera captured it, and the same for the first frame of the camera
+   * recording that was called at `cameraCallMs`), or null when no frame came in time.
+   */
+  beginRecording(cameraCallMs: number | null): Promise<FirstFrame | null>;
   setRecordingEvery(every: number): void;
   closeRecording(): void;
   dispose(): void;
@@ -42,6 +53,11 @@ export function studioSupported(): boolean {
   return streams() !== null && typeof WebAssembly === "object";
 }
 
+/** The longest (ms) a recording waits for its first studio frame before it is placed by its start event instead. */
+/** How long the closed recording output is left before a recorder starts on its track, ms: far more than the frames on their way need. */
+const ARM_DRAIN_MS = 250;
+const FIRST_FRAME_WAIT_MS = 3000;
+
 export class StudioPipeline implements StudioEngine {
   ready = false;
   readonly callTrack: TrackGenerator;
@@ -50,6 +66,8 @@ export class StudioPipeline implements StudioEngine {
   private clone: MediaStreamTrack | null = null;
   private recording: TrackGenerator | null = null;
   private disposed = false;
+  /** Resolves the `beginRecording` that waits for the first frame of the recording output. */
+  private firstFrame: ((first: FirstFrame | null) => void) | null = null;
 
   private constructor(
     api: InsertableStreams,
@@ -63,7 +81,7 @@ export class StudioPipeline implements StudioEngine {
       this.fault("graphics", event.message || "worker error");
     };
     this.callTrack = new api.MediaStreamTrackGenerator({ kind: "video" });
-    this.send({ type: "output", id: "call", writable: this.callTrack.writable, every: 1 }, [this.callTrack.writable]);
+    this.send({ type: "output", id: "call", writable: this.callTrack.writable, every: 1, gated: false }, [this.callTrack.writable]);
     this.send({ type: "init", ...MODEL_FILES });
   }
 
@@ -84,7 +102,11 @@ export class StudioPipeline implements StudioEngine {
       this.events.onReady();
     } else if (message.type === "stats") this.events.onStats(message.stats);
     else if (message.type === "fault") this.fault(message.reason, message.detail);
-    else if (message.type === "outputClosed" && message.id === "call") this.fault("graphics", "the output of the studio picture closed");
+    else if (message.type === "firstFrame" && message.id === "recording") {
+      const waiting = this.firstFrame;
+      this.firstFrame = null;
+      waiting?.(message.first);
+    } else if (message.type === "outputClosed" && message.id === "call") this.fault("graphics", "the output of the studio picture closed");
   }
 
   private fault(reason: StudioFallbackReason, detail: string): void {
@@ -113,8 +135,36 @@ export class StudioPipeline implements StudioEngine {
     this.closeRecording();
     const generator = new this.api.MediaStreamTrackGenerator({ kind: "video" });
     this.recording = generator;
-    this.send({ type: "output", id: "recording", writable: generator.writable, every }, [generator.writable]);
+    this.send({ type: "output", id: "recording", writable: generator.writable, every, gated: true }, [generator.writable]);
     return generator;
+  }
+
+  armRecording(): Promise<void> {
+    if (!this.recording) return Promise.resolve();
+    this.send({ type: "gate", id: "recording", open: false });
+    // The recording track outlives one recorder (a seat or studio change starts a new recorder on it). A frame written just before the gate closed may still be on
+    // its way to the track's sinks, and a recorder started now could be given it as its first frame, one frame interval before the first it should have (measured:
+    // the studio file began a frame earlier than the first frame reported, in about one second segment in three). Waiting lets those frames pass.
+    return new Promise((resolve) => setTimeout(resolve, ARM_DRAIN_MS));
+  }
+
+  noteCameraStart(atClientMs: number): void {
+    this.send({ type: "cameraStarted", atClientMs });
+  }
+
+  beginRecording(cameraCallMs: number | null): Promise<FirstFrame | null> {
+    if (!this.recording || this.disposed) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.firstFrame = null;
+        resolve(null);
+      }, FIRST_FRAME_WAIT_MS);
+      this.firstFrame = (first) => {
+        clearTimeout(timer);
+        resolve(first);
+      };
+      this.send({ type: "gate", id: "recording", open: true, ...(cameraCallMs === null ? {} : { cameraCallMs }) });
+    });
   }
 
   setRecordingEvery(every: number): void {

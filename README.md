@@ -834,6 +834,8 @@ STUDIO_PASS=1 STUDIO_PASS_CAMERA=camera-10fps.y4m STUDIO_PASS_RATE=10 STUDIO_PAS
 | `STUDIO_PASS_OUT` | Where the pictures and the JSON line go (default: the test's output folder). |
 | `STUDIO_PASS_RATE` | A label for the file's frame rate, copied into the JSON line. |
 | `STUDIO_PASS_EXPECT_FULL` | `1`: fail when the studio was not on before the take or left level `full` at any sample. |
+| `STUDIO_PASS_SYNC_SOURCE` | A person clip (mp4; needs `STUDIO_PASS_RATE`, which then is the camera's real rate): the camera and the microphone are made from it with a **sync event** every 6 s (a 150 ms white flash and a 40 ms click at the same instant, `tests/support/sync-media.ts`). The JSON line gets a `sync` block: where the flash and the click are in the plain export and in the studio export, per event (`studioMinusPlainMs`, the studio picture against the plain picture at the same sound; the resolution is one frame of the 30 fps export, 33 ms). It also gets `studioPlacement` (ground truth of the placement from the raw files: `placedMs` is where the project puts a studio file in the camera file, `realMs` where the flash says it is, `errorMs` the difference). |
+| `STUDIO_PASS_SEAT_CHANGE` | `1`: at half of the take the host changes seat, which starts a second, late studio segment (needs `STUDIO_PASS_SYNC_SOURCE` to be measured). |
 | `E2E_HEADED` | `1`: a visible browser window (headless Chrome may throttle timers on some machines, which falsifies a load measurement). |
 | `E2E_SYNTH_MIC` | `1`: the microphone is a tone made in the page, for a machine whose system blocks Chrome's fake microphone (macOS without a microphone grant); the camera stays the fake camera. |
 

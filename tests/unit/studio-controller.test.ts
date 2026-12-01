@@ -29,6 +29,9 @@ function setup(): { controller: StudioController; made: Made[] } {
         setSource: (track) => void record.sources.push(track ? track.id : null),
         openRecording: () => fakeTrack("rec"),
         setRecordingEvery: () => undefined,
+        armRecording: () => Promise.resolve(),
+        noteCameraStart: () => undefined,
+        beginRecording: () => Promise.resolve(null),
         closeRecording: () => undefined,
         dispose: () => undefined,
       };

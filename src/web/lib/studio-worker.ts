@@ -5,7 +5,9 @@
 // it reads a clone of the camera track and writes tracks of its own (ADR 0001, D17).
 
 import { FilesetResolver, ImageSegmenter } from "@mediapipe/tasks-vision";
-import type { StudioFrameStats, ToMain, ToWorker } from "./studio-messages.js";
+import { clientNowMs } from "./clock.js";
+import { CaptureClock } from "./studio-capture-clock.js";
+import type { OutputId, StudioFrameStats, ToMain, ToWorker } from "./studio-messages.js";
 
 /** Size of the studio picture, and of every frame this worker writes: fixed, so the encoders never see a resolution change. */
 const OUT_W = 1280;
@@ -28,8 +30,20 @@ interface Output {
   /** Every n-th frame is written; 1 writes them all. */
   every: number;
   count: number;
+  /** A gated output writes nothing until the page opens the gate, and then reports the capture time of the first frame it wrote (see `openGate`). */
+  gated: boolean;
+  /** Set when the gate opened: the next frame written is reported. */
+  firstFrame: boolean;
 }
-const outputs = new Map<"call" | "recording", Output>();
+const outputs = new Map<OutputId, Output>();
+/** Ties the timestamps of the camera frames to the client clock, so that the first frame of a recording can be told when it was captured (ADR 0001, D18, "Sync"). */
+const captureClock = new CaptureClock();
+/** Which camera frame the latest camera recording began with: the call that started it, the timestamp of that frame (null: not told) and the camera clock at the call. */
+let cameraStart: { callMs: number; firstTimestampUs: number | null; callTimestampUs: number | null } | null = null;
+/** A camera recording that was called at this instant, whose first frame is not told yet: the frames after it have not all been seen. */
+let pendingCameraCallMs: number | null = null;
+/** The camera recording a gate that opens now goes beside, and the frame to report with it. */
+let gateCameraCallMs: number | undefined;
 
 const outCanvas = new OffscreenCanvas(OUT_W, OUT_H);
 const outCtx = outCanvas.getContext("2d") as OffscreenCanvasRenderingContext2D;
@@ -163,10 +177,18 @@ function compose(frame: VideoFrame): void {
   outCtx.drawImage(personCanvas, dx, dy, dw, dh);
 }
 
+/** Notes which camera frame the camera recording called at `callMs` began with, once the log of frames shows it (or, with `force`, as well as it can). */
+function resolveCameraStart(callMs: number, force: boolean): void {
+  if (!force && !captureClock.reaches(callMs)) return;
+  pendingCameraCallMs = null;
+  cameraStart = { callMs, firstTimestampUs: captureClock.firstFrameAtOrAfter(callMs), callTimestampUs: captureClock.timestampAt(callMs) };
+}
+
 function emit(timestamp: number): void {
   // One frame is read from the canvas once and shared: every output gets a reference to it.
   let shared: VideoFrame | null = null;
   for (const [id, output] of outputs) {
+    if (output.gated) continue;
     output.count += 1;
     if (output.count % output.every !== 0) continue;
     const writer = output.writer;
@@ -181,6 +203,17 @@ function emit(timestamp: number): void {
       scope.postMessage({ type: "outputClosed", id });
     });
     if (id === "call") framesOut += 1;
+    if (output.firstFrame) {
+      // the first frame this recording output wrote: it becomes time 0 of the recorder's file, so the file's content starts when it was captured
+      output.firstFrame = false;
+      if (pendingCameraCallMs !== null) resolveCameraStart(pendingCameraCallMs, true);
+      const beside = cameraStart !== null && cameraStart.callMs === gateCameraCallMs ? cameraStart : null;
+      scope.postMessage({
+        type: "firstFrame",
+        id,
+        first: { timestampUs: timestamp, cameraFirstTimestampUs: beside?.firstTimestampUs ?? null, cameraCallTimestampUs: beside?.callTimestampUs ?? null, intervalMs: captureClock.intervalMs() },
+      });
+    }
   }
   shared?.close();
 }
@@ -188,6 +221,8 @@ function emit(timestamp: number): void {
 function handle(frame: VideoFrame): void {
   const start = performance.now();
   const timestampMs = frame.timestamp / 1000;
+  captureClock.observe(frame.timestamp, clientNowMs());
+  if (pendingCameraCallMs !== null) resolveCameraStart(pendingCameraCallMs, false);
   framesIn += 1;
   if (lastFrameTs >= 0) {
     const gap = timestampMs - lastFrameTs;
@@ -266,7 +301,22 @@ scope.onmessage = (event) => {
       break;
     case "output":
       outputs.get(message.id)?.writer.releaseLock();
-      outputs.set(message.id, { writer: message.writable.getWriter(), every: message.every, count: 0 });
+      outputs.set(message.id, { writer: message.writable.getWriter(), every: message.every, count: 0, gated: message.gated, firstFrame: false });
+      break;
+    case "gate":
+      {
+        const output = outputs.get(message.id);
+        if (output) {
+          output.gated = !message.open;
+          output.firstFrame = message.open;
+          output.count = output.every - 1; // when it opens, the next frame is written, not the one after it
+          gateCameraCallMs = message.cameraCallMs;
+        }
+      }
+      break;
+    case "cameraStarted":
+      pendingCameraCallMs = message.atClientMs;
+      resolveCameraStart(message.atClientMs, false);
       break;
     case "rate":
       {
@@ -285,6 +335,7 @@ scope.onmessage = (event) => {
       void setBackground(message.url);
       break;
     case "source":
+      captureClock.reset();
       void run(message.readable);
       break;
     case "clearSource":

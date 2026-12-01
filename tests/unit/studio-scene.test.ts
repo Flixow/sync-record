@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectSource } from "../../src/shared/project.js";
-import { cameraOfSegment, hasStudio, lookNotices, lookSpans, segmentsOfCamera, shownCameraIds, studioWindow } from "../../src/shared/studio-scene.js";
+import { cameraOfSegment, hasStudio, lookNotices, lookSpans, segmentsOfCamera, shownCameraIds, studioOffsetMs, studioWindow } from "../../src/shared/studio-scene.js";
 
 const FPS = 30;
 const frame = 1000 / FPS;
@@ -142,5 +142,35 @@ describe("which cameras a scene draws", () => {
   it("draws the first camera next to a shared screen, and the cameras as a grid when there is no screen", () => {
     expect(shownCameraIds({ layout: "screen-camera", sources: ["scr", "b", "a"] }, sources)).toEqual(["b"]);
     expect(shownCameraIds({ layout: "screen-camera", sources: ["b", "a", "c"] }, sources)).toEqual(["b", "a", "c"]);
+  });
+});
+
+describe("where a studio segment starts on the timeline", () => {
+  const camera = { offsetMs: 120, rate: 1 };
+
+  it("follows the first frames when the client declared them, whatever the start event said", () => {
+    expect(studioOffsetMs(camera, 880, 1100)).toBe(1000);
+    expect(studioOffsetMs(camera, 880, 1180)).toBe(1000);
+  });
+
+  it("keeps the start event for a segment without a declared figure, and when the figure is far from it", () => {
+    expect(studioOffsetMs(camera, undefined, 1100)).toBe(1100);
+    expect(studioOffsetMs(camera, 60_000, 1100)).toBe(1100);
+    expect(studioOffsetMs({ offsetMs: 120, rate: 0 }, 880, 1100)).toBe(1100);
+  });
+
+  it("puts a segment that starts late by the camera's clock: its figure is on the camera's clock and the camera file plays at its rate", () => {
+    // 20 minutes into the take, on a camera whose clock runs 100 ppm fast against the client clock (rate 1.0001: 1 s of file is 1/1.0001 s of timeline)
+    const drifting = { offsetMs: 300, rate: 1.0001 };
+    const figure = 1_200_000 * 1.0001 + 40; // the studio file's first frame is this far into the camera file
+    expect(studioOffsetMs(drifting, figure, 300 + 1_200_040)).toBeCloseTo(300 + 1_200_040, 2);
+    // a figure that ignored the rate would be 120 ms out
+    expect(Math.abs(studioOffsetMs(drifting, figure, 300 + 1_200_040) - (300 + figure))).toBeGreaterThan(100);
+  });
+
+  it("places two segments of one take by their own figures: the gap between them is the camera time between their first frames", () => {
+    const first = studioOffsetMs(camera, 1180, 1300);
+    const second = studioOffsetMs(camera, 2600, 2780);
+    expect(second - first).toBe(2600 - 1180);
   });
 });

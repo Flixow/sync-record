@@ -142,7 +142,13 @@ export function studioSeat(value: unknown, field: string): number {
 export function studioTrack(value: unknown, field: string): StudioTrackInfo {
   const o = asObject(value);
   if (!isStudioId(o.id)) throw bad(field);
-  return { id: o.id, seat: studioSeat(o.seat, field) };
+  const info: StudioTrackInfo = { id: o.id, seat: studioSeat(o.seat, field) };
+  if (o.cameraOffsetMs !== undefined) {
+    // a client clock difference of two camera frames: a number, and not further than a day
+    if (typeof o.cameraOffsetMs !== "number" || !Number.isFinite(o.cameraOffsetMs) || Math.abs(o.cameraOffsetMs) > 86_400_000) throw bad(field);
+    info.cameraOffsetMs = o.cameraOffsetMs;
+  }
+  return info;
 }
 
 export function studioFallback(value: unknown, field: string): StudioFallback {

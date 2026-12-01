@@ -8,6 +8,7 @@ import { initialFallback, onFault, onRetry, onSample, studioInCall, studioRecord
 import { seatPictureUrl } from "./studio-assets.js";
 import type { StudioEngine, StudioEngineFactory } from "./studio-pipeline.js";
 import type { StudioFrameStats } from "./studio-messages.js";
+import type { FirstFrame } from "./studio-anchor.js";
 
 export interface StudioInput {
   studio: StudioId | null;
@@ -38,6 +39,10 @@ export interface StudioCallWish {
 export interface StudioRecordingWish {
   track: MediaStreamTrack;
   info: StudioTrackInfo;
+  /** Call before the recorder starts, so that no frame reaches it before it runs; resolves when the track is clear of frames that were already on their way. */
+  arm: () => Promise<void>;
+  /** Call right after the recorder was started, with the call time of the camera recording it goes beside; resolves with what is known of the first frame of its file (null: place it by its start event). */
+  begin: (cameraCallMs: number | null) => Promise<FirstFrame | null>;
 }
 export class StudioController {
   private engine: StudioEngine | null = null;
@@ -80,7 +85,14 @@ export class StudioController {
 
   /** The studio track to record and the studio and seat it shows, while a studio recording is wanted and possible. Null otherwise. */
   recording(): StudioRecordingWish | null {
-    return this.recordingTrack && this.recordingInfo ? { track: this.recordingTrack, info: this.recordingInfo } : null;
+    const engine = this.engine;
+    if (!engine || !this.recordingTrack || !this.recordingInfo) return null;
+    return { track: this.recordingTrack, info: this.recordingInfo, arm: () => engine.armRecording(), begin: (cameraCallMs) => engine.beginRecording(cameraCallMs) };
+  }
+
+  /** The raw camera recorder was called at this instant: the pipeline, if there is one, notes which camera frame that recording began with. */
+  noteCameraStart(atClientMs: number): void {
+    this.engine?.noteCameraStart(atClientMs);
   }
 
   /** Brings the pipeline in line with what the room wants now. Cheap when nothing changed. */
