@@ -105,7 +105,8 @@ Everything is read from the environment (see `.env.example`). Nothing is hardcod
 | `TOKEN_SIGNING_SECRET` | required | At least 16 characters. Signs invite and participant tokens. |
 | `SESSION_CREATE_KEY` | empty | When set, creating a session requires this key. Use it on any public deployment. |
 | `HOST`, `PORT` | `127.0.0.1`, `8080` | Listen address. |
-| `TOKEN_TTL_HOURS` | `72` | Lifetime of participant tokens (the host's and every guest's). A participant token is renewed every time the participant opens the session page. The invite link has its own lifetime, `INVITE_TTL_HOURS`. The host gets a new invite token on each visit, but links already sent stay valid only until their own expiry; the lobby and the room lock are the controls against a leaked link. |
+| `TOKEN_TTL_HOURS` | `72` | Lifetime of one participant token (the host's and every guest's). A participant token is renewed every time the participant opens the session page, but never past `TOKEN_MAX_LIFETIME_HOURS`. The invite link has its own lifetime, `INVITE_TTL_HOURS`. |
+| `TOKEN_MAX_LIFETIME_HOURS` | `336` | Absolute cap on a participant's sign-in (1 to 8760; default 14 days), counted from the first token they got. Renewal never goes past it; after it the person opens the session again through a new invite link, and the host through a one-time claim link (`npm run claim` on the server), which starts a new lifetime and ends every older host sign-in. The host's "Remove and end access" ends one guest's sign-ins at once. |
 | `MAX_UPLOAD_BYTES` | `16777216` | Largest accepted upload request. |
 | `STORAGE_DRIVER` | `local` | `local` or `s3`. |
 | `STORAGE_LOCAL_DIR` | `./data` | Directory for the local driver. |
@@ -131,7 +132,8 @@ Everything is read from the environment (see `.env.example`). Nothing is hardcod
 | `ANTHROPIC_API_KEY` | empty | The key of `LLM_PROVIDER=anthropic` when `LLM_API_KEY` and `LLM_API_KEY_FILE` are not set. Ignored by every other provider. Without a key the model stays off and no request is ever made. |
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | empty | Optional in-page conversation on a LiveKit server you run (or LiveKit Cloud). All three or none; off when none is set. `LIVEKIT_URL` is the public `wss://` signalling URL without a path (`ws://` only for localhost); the secret must be at least 32 characters. See [Conversation](#conversation-optional). |
 | `LIVEKIT_TOKEN_TTL_SECONDS` | `120` | Lifetime of a call token, 60 to 3600. A token is needed only to connect or reconnect (the page asks for a new one); a person the host removed can reuse a cached token for at most this long, and the collector keeps removing them from the room for that time. |
-| `INVITE_TTL_HOURS` | `168` | Lifetime of the invite link the host shares (1 to 8760); the default is 7 days. The host's invite card shows "Works until <date, time>". The invite works for many people until it expires; the lobby and the lock control who gets in. Participant tokens use `TOKEN_TTL_HOURS`. |
+| `INVITE_TTL_HOURS` | `168` | Lifetime of the invite link the host shares (1 to 8760); the default is 7 days. The end is fixed when the link is made: the host's visits do not extend it. The host's invite card shows "Works until <date, time>". `POST /api/sessions/:id/invite/revoke` (host) ends the current link and answers with a new one. Participant tokens use `TOKEN_TTL_HOURS`. |
+| `INVITE_MAX_USES` | `24` | How many joins one invite link allows (1 to 1000); the default equals the session's lifetime cap on joins. A used-up link is refused (`invite_used_up`) until the host makes a new one. |
 | `AUTO_TAKE_DEFAULT` | `on` | `on` or `off`. Whether a new session starts with auto take: the host's page starts the first take by itself when the second person has a seat. The host switches it per session (people panel); sessions saved before the setting existed keep it off. |
 | `LOBBY_DEFAULT` | `on` | `on` or `off`. Whether a new session starts with a lobby, where a person who joins waits until the host admits them. The host switches it per session. |
 | `RATE_LIMIT` | `on` | `on` or `off`. In-memory limits per collector process: 10 joins a minute per address and 30 per 10 minutes per session, 30 call tokens a minute per participant, 10 new sessions an hour per address. A refusal is `429 rate_limited` with `Retry-After`. |
@@ -920,8 +922,12 @@ card (`ANGLE (Apple, ANGLE Metal Renderer ...)`, `NVIDIA`) or with the processor
 - Rate limiting is in memory, per collector process (`RATE_LIMIT`, `TRUST_PROXY`): it resets on a restart and is not shared
   between processes. There is no session expiry on the collector. Put it behind a reverse proxy and use
   `SESSION_CREATE_KEY` if it is reachable from the internet.
-- Tokens are passed in the `Authorization` header, except the live event stream, which uses a query parameter because
-  `EventSource` cannot set headers. Do not log request URLs on the collector's proxy.
+- Tokens are passed in the `Authorization` header. The server accepts a `token` query parameter only in two places: the
+  participant token on the live event stream (`EventSource` cannot set headers), and a media token on the project's
+  `media/` and `transcript/` files (media elements and downloads cannot either). A media token (`POST
+  /api/sessions/<id>/media-token`) lasts at most 12 hours and no longer than the participant token it was asked with,
+  is refused everywhere else, and ends when the participant's access is ended. Do not log request URLs on the
+  collector's proxy.
 - Host access lives in one browser. The credentials of the host (a signed token) are stored in the origin storage of the
   browser where the session was created, so `/project/<id>` opens only there; anywhere else it shows a message saying so
   instead of the join form. To open a project in another browser, click **Open in another browser** on the project page: it
