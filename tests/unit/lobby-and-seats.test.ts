@@ -486,7 +486,9 @@ describe("old session files", () => {
       take: { number: 0, state: "idle", takeId: null },
       seatsUsed: 1,
     });
-    const invite = issueToken(SECRET, { sid, role: "invite", exp: Date.now() + 60_000 });
+    const legacyInvite = issueToken(SECRET, { sid, role: "invite", exp: Date.now() + 60_000 });
+    expect(await api(server, "POST", route(sid, "/join"), { token: legacyInvite, json: { name: "New" } })).toMatchObject({ status: 403, body: { error: "invite_invalid" } });
+    const invite = view.body.renewedInviteToken as string; // the host's visit gives a session from before stored invites its first one
     expect(await api(server, "POST", route(sid, "/join"), { token: invite, json: { name: "New" } })).toMatchObject({ status: 201, body: { status: "active" } });
     expect(await post(route(sid, "/take/start"), token)).toMatchObject({ status: 200, body: { take: { number: 1, state: "recording" } } });
     const manifest = (await api(server, "GET", route(sid, "/manifest"), { token })).body;

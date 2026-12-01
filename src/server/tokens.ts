@@ -12,6 +12,10 @@ export interface TokenClaims {
   host?: boolean;
   /** Single-use id (claim tokens only). */
   jti?: string;
+  /** Token generation of the participant (participant tokens only). A token whose generation is not the participant's current one is revoked. Absent = 0. */
+  gen?: number;
+  /** Server-side invite id (invite tokens only). Invite tokens without one are refused. */
+  iid?: string;
   /** Expiry, ms since the epoch. */
   exp: number;
 }
