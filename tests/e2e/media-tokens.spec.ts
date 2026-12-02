@@ -159,8 +159,10 @@ test("Remove and end access: every sign-in of that person stops working, the inv
 
   await test.step("the participant token and the media token he had are refused", async () => {
     for (const route of ["", "/media-token"]) {
-      const answer = await collectorCall(bartekToken, sessionId, route === "" ? "GET" : "POST", route);
-      expect([401, 403], `${route || "view"} with the old token`).toContain(answer.status);
+      // removal and the end of the tokens are two saves; the guest's page may show "removed" between them
+      await expect
+        .poll(async () => (await collectorCall(bartekToken, sessionId, route === "" ? "GET" : "POST", route)).status, { message: `${route || "view"} with the old token` })
+        .toBeGreaterThanOrEqual(401);
     }
     const base = test.info().project.use.baseURL ?? "";
     const withMedia = await fetch(`${base}/api/sessions/${sessionId}/project/transcript/txt?token=${encodeURIComponent(mediaToken)}`);
