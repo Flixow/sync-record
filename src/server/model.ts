@@ -20,6 +20,20 @@ export interface ParticipantRecord {
   captureEvents?: CaptureEvent[];
   /** The studio seat (0 to 4): given when the participant becomes active (lowest free one, or the one they had) and changed by their own pick. Kept after they leave, so a return prefers it. Absent in sessions saved before the studio existed. */
   seat?: number;
+  /** Generation of the participant's tokens: bumping it revokes every token issued before. Absent = 0. */
+  tokenGen?: number;
+  /** Start of the bounded token lifetime (first issue, or the last revocation or claim). Absent in older sessions: set at the next token issue. */
+  tokenSinceMs?: number;
+}
+
+export interface InviteRecord {
+  id: string;
+  createdAtMs: number;
+  /** Absolute end of the invite: renewing the link never moves it. */
+  expiresAtMs: number;
+  maxUses: number;
+  uses: number;
+  revoked: boolean;
 }
 
 export interface TakeRecord {
@@ -73,6 +87,8 @@ export interface SessionRecord {
   participants: ParticipantRecord[];
   tracks: TrackRecord[];
   usedClaims?: { jti: string; exp: number }[];
+  /** Server-side invites: the invite token names one by id. At most the last one is live. Absent in sessions saved before invites were stored. */
+  invites?: InviteRecord[];
   settings: SessionSettings;
   /** Takes in the order they were started; at most the last one is running. */
   takes: TakeRecord[];

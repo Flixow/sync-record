@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-export type TokenRole = "invite" | "participant" | "claim";
+/** `media`: a short-lived token for the project's media and transcript files only, the one token a URL may carry besides the event stream's. */
+export type TokenRole = "invite" | "participant" | "claim" | "media";
 
 export interface TokenClaims {
   /** Session id. */
@@ -12,6 +13,10 @@ export interface TokenClaims {
   host?: boolean;
   /** Single-use id (claim tokens only). */
   jti?: string;
+  /** Token generation of the participant (participant tokens only). A token whose generation is not the participant's current one is revoked. Absent = 0. */
+  gen?: number;
+  /** Server-side invite id (invite tokens only). Invite tokens without one are refused. */
+  iid?: string;
   /** Expiry, ms since the epoch. */
   exp: number;
 }
@@ -36,7 +41,7 @@ export function verifyToken(secret: string, token: string, now = Date.now()): To
   try {
     const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as TokenClaims;
     if (typeof claims.sid !== "string" || typeof claims.exp !== "number") return null;
-    if (claims.role !== "invite" && claims.role !== "participant" && claims.role !== "claim") return null;
+    if (claims.role !== "invite" && claims.role !== "participant" && claims.role !== "claim" && claims.role !== "media") return null;
     if (claims.exp < now) return null;
     return claims;
   } catch {

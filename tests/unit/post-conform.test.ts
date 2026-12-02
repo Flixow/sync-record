@@ -189,12 +189,17 @@ describe.runIf(hasFfmpeg())("conform of a synthetic session (known offsets, drif
     expect(await readFile(path.join(dir, "mix.sources"), "utf8")).toBe(signature);
   }, 120_000);
 
-  it("serves a proxy with byte ranges for the browser", async () => {
-    const response = await fetch(`${server.base}/api/sessions/${SID}/project/media/proxies/mix.m4a?token=${encodeURIComponent(token)}`, { headers: { range: "bytes=0-99" } });
+  it("serves a proxy with byte ranges for the browser, through a media token only", async () => {
+    const mediaToken = (await api(server, "POST", `/api/sessions/${SID}/media-token`, { token, json: {} })).body.mediaToken as string;
+    const response = await fetch(`${server.base}/api/sessions/${SID}/project/media/proxies/mix.m4a?token=${encodeURIComponent(mediaToken)}`, { headers: { range: "bytes=0-99" } });
     expect(response.status).toBe(206);
     expect((await response.arrayBuffer()).byteLength).toBe(100);
-    const escape = await fetch(`${server.base}/api/sessions/${SID}/project/media/..%2F..%2Fsession%2F${SID}%2Fmanifest.json?token=${encodeURIComponent(token)}`);
+    const escape = await fetch(`${server.base}/api/sessions/${SID}/project/media/..%2F..%2Fsession%2F${SID}%2Fmanifest.json?token=${encodeURIComponent(mediaToken)}`);
     expect(escape.status).toBe(404);
+    // the participant token is not accepted in a media URL, and the media token is good for nothing but media
+    expect((await fetch(`${server.base}/api/sessions/${SID}/project/media/proxies/mix.m4a?token=${encodeURIComponent(token)}`)).status).toBe(401);
+    expect((await api(server, "GET", `/api/sessions/${SID}/project`, { token: mediaToken })).status).toBe(403);
+    expect((await fetch(`${server.base}/api/sessions/${SID}/project?token=${encodeURIComponent(mediaToken)}`)).status).toBe(401);
   });
 
   it("answers only the host and refuses a job when the disk is below the limit", async () => {

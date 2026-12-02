@@ -2,6 +2,7 @@ import path from "node:path";
 import { readFileSync } from "node:fs";
 import { DEFAULT_CALL_TOKEN_TTL_SECONDS, livekitOrigins, type LivekitSettings } from "./livekit.js";
 import { telemetryOrigin, type TelemetrySettings } from "./telemetry.js";
+import { MAX_JOINS_PER_SESSION } from "../shared/protocol.js";
 import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_ANTHROPIC_URL, DEFAULT_LLM_TIMEOUT_MS, DEFAULT_SHORTS_TIMEOUT_MS, LLM_PROVIDER_NAMES, llmTransport, type LlmProviderName, type LlmSettings } from "./post/llm.js";
 
 export type StorageDriverName = "local" | "s3";
@@ -23,6 +24,10 @@ export interface Config {
   tokenTtlMs: number;
   /** How long an invite token (the link the host shares) stays valid. Participant tokens use `tokenTtlMs`. */
   inviteTtlMs: number;
+  /** Absolute cap on a participant token's life, counted from its first issue (or the last revocation/claim): renewal never goes past it. */
+  tokenMaxLifetimeMs: number;
+  /** How many joins one invite link allows before it is used up. */
+  inviteMaxUses: number;
   /** New sessions start with the lobby on (joins wait for the host) when true. The host can switch it per session. */
   lobbyDefault: boolean;
   /** New sessions start with auto take on: the host's client starts the first take when a second person is in the call. */
@@ -301,6 +306,8 @@ export function loadConfig(env: Env = process.env): Config {
     createKey: text(env, "SESSION_CREATE_KEY") ?? null,
     tokenTtlMs: integer(env, "TOKEN_TTL_HOURS", 72, 1, 24 * 365) * 3_600_000,
     inviteTtlMs: integer(env, "INVITE_TTL_HOURS", 168, 1, 24 * 365) * 3_600_000,
+    tokenMaxLifetimeMs: integer(env, "TOKEN_MAX_LIFETIME_HOURS", 14 * 24, 1, 24 * 365) * 3_600_000,
+    inviteMaxUses: integer(env, "INVITE_MAX_USES", MAX_JOINS_PER_SESSION, 1, 1000),
     lobbyDefault: onOff(env, "LOBBY_DEFAULT", true),
     autoTakeDefault: onOff(env, "AUTO_TAKE_DEFAULT", true),
     rateLimit: onOff(env, "RATE_LIMIT", true),

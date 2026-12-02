@@ -83,7 +83,8 @@ describe.runIf(hasFfmpeg())("shorts in the order of the model", () => {
     [1000, 4000, 7000].forEach((expected, index) => expect(Math.abs((tones[index] as number) - expected)).toBeLessThanOrEqual(1000 / 30 + 40));
     // the rough cut is a preview: no export record, and the file is served like any media of the project
     expect(((await api(server, "GET", url("/exports"), { token })).body as { exports: unknown[] }).exports).toHaveLength(before);
-    const media = await fetch(`${server.base}/api/sessions/${SID}/project/media/${result.file}?token=${encodeURIComponent(token)}`);
+    const mediaToken = (await api(server, "POST", `/api/sessions/${SID}/media-token`, { token, json: {} })).body.mediaToken as string;
+    const media = await fetch(`${server.base}/api/sessions/${SID}/project/media/${result.file}?token=${encodeURIComponent(mediaToken)}`);
     expect(media.status).toBe(200);
     expect(media.headers.get("content-type")).toContain("video/mp4");
     await media.arrayBuffer();

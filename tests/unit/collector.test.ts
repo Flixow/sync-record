@@ -130,7 +130,7 @@ describe("sessions and access", () => {
     }
   });
 
-  it("keeps the host's invite link valid: the host's visit renews the invite token, a guest's visit does not", async () => {
+  it("gives the host the same invite link with a fixed end: the host's visit does not extend it, a guest's visit gets none", async () => {
     await server.close();
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
@@ -138,14 +138,13 @@ describe("sessions and access", () => {
       const host = await session();
       vi.advanceTimersByTime(50 * 60_000);
       const view = await api(server, "GET", `/api/sessions/${host.sessionId}`, { token: host.participantToken });
-      const renewedInvite = view.body.renewedInviteToken as string;
-      expect(renewedInvite).toBeTruthy();
-      vi.advanceTimersByTime(20 * 60_000); // the first invite is now past its hour, the renewed one is not
-      expect((await api(server, "POST", `/api/sessions/${host.sessionId}/join`, { token: host.inviteToken, json: { name: "Late" } })).status).toBe(401);
-      const joined = await api(server, "POST", `/api/sessions/${host.sessionId}/join`, { token: renewedInvite, json: { name: "Guest" } });
+      expect(view.body.renewedInviteToken).toBe(host.inviteToken);
+      const joined = await api(server, "POST", `/api/sessions/${host.sessionId}/join`, { token: host.inviteToken, json: { name: "Guest" } });
       expect(joined.status).toBe(201);
       const guestView = await api(server, "GET", `/api/sessions/${host.sessionId}`, { token: joined.body.participantToken as string });
       expect(guestView.body.renewedInviteToken).toBeUndefined();
+      vi.advanceTimersByTime(20 * 60_000); // past the invite's hour: renewing never moved it
+      expect((await api(server, "POST", `/api/sessions/${host.sessionId}/join`, { token: host.inviteToken, json: { name: "Late" } })).status).toBe(401);
     } finally {
       vi.useRealTimers();
     }

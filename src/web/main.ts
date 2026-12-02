@@ -79,14 +79,20 @@ async function renderProject(sid: string, ticket: number): Promise<void> {
   }
   // Visiting the page renews the host token (sliding expiry), as the room page does.
   let token = credentials.participantToken;
+  let mediaToken = "";
   try {
     token = (await new SessionApi(sid, token).view()).renewedToken;
     saveCredentials(sid, { ...credentials, participantToken: token });
   } catch {
     // the project calls report an expired token themselves
   }
+  try {
+    mediaToken = (await new SessionApi(sid, token).mediaToken()).mediaToken;
+  } catch {
+    // without it the media URLs are refused; the project calls report the cause
+  }
   if (ticket !== rendering) return;
-  const view = projectView(new ProjectApi(sid, token));
+  const view = projectView(new ProjectApi(sid, token, mediaToken));
   disposeProject = view.dispose;
   show(view.el);
 }

@@ -141,12 +141,26 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
     }
   }
 
+  /**
+   * The token comes in the Authorization header. A `token` query parameter is accepted only where the browser cannot send a header:
+   * a participant token for the event stream (EventSource), and a short-lived media token for the project's media and transcript
+   * files (media elements, downloads). A media token is good for nothing else.
+   */
   function claims(req: IncomingMessage, url: URL, role: TokenClaims["role"], sid: string): TokenClaims {
     const header = req.headers.authorization;
-    const token = header?.startsWith("Bearer ") ? header.slice(7) : url.searchParams.get("token");
+    const fromHeader = header?.startsWith("Bearer ") ? header.slice(7) : null;
+    const token = fromHeader ?? url.searchParams.get("token");
     const verified = token ? verifyToken(config.tokenSecret, token) : null;
     if (!verified) throw new HttpError(401, "unauthorized");
-    if (verified.sid !== sid || verified.role !== role) throw new HttpError(403, "forbidden");
+    if (verified.sid !== sid) throw new HttpError(403, "forbidden");
+    if (fromHeader === null) {
+      const tail = url.pathname.split("/").filter(Boolean).slice(3); // after "api", "sessions", the id
+      const events = role === "participant" && verified.role === "participant" && req.method === "GET" && tail.length === 1 && tail[0] === "events";
+      const media = role === "participant" && verified.role === "media" && req.method === "GET" && tail[0] === "project" && (tail[1] === "media" || tail[1] === "transcript");
+      if (!events && !media) throw new HttpError(401, "unauthorized");
+      return media ? { ...verified, role: "participant" } : verified;
+    }
+    if (verified.role !== role) throw new HttpError(403, "forbidden");
     return verified;
   }
 
@@ -194,19 +208,19 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
     const rest = parts.slice(2);
 
     if (method === "POST" && rest.length === 1 && rest[0] === "join") {
-      claims(req, url, "invite", sid);
+      const invite = claims(req, url, "invite", sid);
       enforce(limits.joinPerAddress, clientAddress(req, config.trustProxy));
       enforce(limits.joinPerSession, sid);
       const body = await readJson(req, SMALL_BODY_BYTES);
-      const joined = await collector.join(sid, v.displayName(body.name, "name", 60), userAgent(req));
+      const joined = await collector.join(sid, invite.iid, v.displayName(body.name, "name", 60), userAgent(req));
       telemetry.capture("session_joined", { participants: (await collector.view(sid, joined.participantId)).seatsUsed });
       json(res, 201, joined);
       return;
     }
 
     if (method === "GET" && rest.length === 1 && rest[0] === "join-info") {
-      claims(req, url, "invite", sid);
-      const info: JoinInfoResponse = await collector.joinInfo(sid);
+      const invite = claims(req, url, "invite", sid);
+      const info: JoinInfoResponse = await collector.joinInfo(sid, invite.iid);
       json(res, 200, info);
       return;
     }
@@ -218,6 +232,18 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
     }
 
     const who = participant(req, url, sid);
+    await collector.authorize(sid, who); // per-participant revocation: the token's generation must be the current one
+
+    if (method === "POST" && rest.length === 2 && rest[0] === "invite" && rest[1] === "revoke") {
+      host(req, url, sid);
+      json(res, 200, await collector.revokeInvite(sid, who.pid));
+      return;
+    }
+
+    if (method === "POST" && rest.length === 1 && rest[0] === "media-token") {
+      json(res, 201, collector.mediaToken(sid, who));
+      return;
+    }
 
     if (method === "POST" && rest.length === 1 && rest[0] === "claim-links") {
       host(req, url, sid);
@@ -286,6 +312,10 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
         }
         if (rest[2] === "remove") {
           json(res, 200, await collector.remove(sid, who.pid, pid));
+          return;
+        }
+        if (rest[2] === "revoke") {
+          json(res, 200, await collector.revokeParticipant(sid, who.pid, pid));
           return;
         }
         if (rest[2] === "mute") {

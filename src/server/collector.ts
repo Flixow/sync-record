@@ -36,7 +36,7 @@ import { HttpError } from "./errors.js";
 import type { CallAdmin } from "./livekit-admin.js";
 import { callRoomName } from "./livekit.js";
 import { buildManifest } from "./manifest.js";
-import { normalizeSession, type ParticipantRecord, type SessionRecord, type TrackRecord } from "./model.js";
+import { normalizeSession, type InviteRecord, type ParticipantRecord, type SessionRecord, type TrackRecord } from "./model.js";
 import { remuxTrack } from "./remux.js";
 import { chooseStudioSeat, decideJoin, hasFreeSeat, isAbandoned, nextStudioSeat, seatsUsed } from "./seats.js";
 import type { Storage } from "./storage/index.js";
@@ -46,6 +46,8 @@ import { freeBytes } from "./post/jobs.js";
 
 const MARKER_LEAD_MS = 3000;
 export const CLAIM_TTL_MS = CLAIM_MINUTES * 60_000;
+/** Lifetime of a media token: long enough for one editing visit (the page asks for a new one when it opens). */
+export const MEDIA_TOKEN_TTL_MS = 12 * 3_600_000;
 const PART_NAME = /^\d{12}$/;
 const MAX_TRACKS_PER_PARTICIPANT = 300;
 const MAX_STREAMS_PER_PARTICIPANT = 3;
@@ -179,23 +181,77 @@ export class Collector {
     };
     const runtime = this.adopt(record);
     const host = this.addParticipant(runtime, name, true, "active", userAgent);
+    const invite = this.newInvite(record);
     await this.persist(runtime);
     return {
       sessionId: id,
       participantId: host.id,
       participantToken: this.participantToken(id, host),
-      inviteToken: this.inviteToken(id),
+      inviteToken: this.inviteToken(id, invite),
     };
+  }
+
+  /**
+   * Checks a participant token against the session: the participant must exist and the token's generation must be their current
+   * one (a revoked participant's older tokens are refused here, without rotating the signing secret).
+   */
+  async authorize(sid: string, claims: TokenClaims): Promise<void> {
+    // A session known only by its recorded files (no session.json: an imported recording) has no participant state to check.
+    if (!this.sessions.has(sid) && !(await this.storage.get(`session/${sid}/session.json`))) return;
+    const runtime = await this.load(sid);
+    const found = runtime.record.participants.find((participant) => participant.id === claims.pid);
+    if (!found) throw new HttpError(403, "forbidden");
+    if ((claims.gen ?? 0) !== (found.tokenGen ?? 0)) throw new HttpError(401, "token_revoked");
+  }
+
+  /** The live server-side invite an invite token names, or a refusal: unknown, revoked, used up or past its absolute end. */
+  private liveInvite(record: SessionRecord, iid: string | undefined): InviteRecord {
+    const invite = iid === undefined ? undefined : (record.invites ?? []).find((entry) => entry.id === iid);
+    if (!invite) throw new HttpError(403, "invite_invalid");
+    if (invite.revoked) throw new HttpError(403, "invite_revoked");
+    if (invite.uses >= invite.maxUses) throw new HttpError(403, "invite_used_up");
+    if (invite.expiresAtMs < Date.now()) throw new HttpError(403, "invite_expired");
+    return invite;
+  }
+
+  private newInvite(record: SessionRecord): InviteRecord {
+    const now = Date.now();
+    const invite: InviteRecord = { id: randomBytes(8).toString("hex"), createdAtMs: now, expiresAtMs: now + this.config.inviteTtlMs, maxUses: this.config.inviteMaxUses, uses: 0, revoked: false };
+    record.invites = [...(record.invites ?? []), invite];
+    return invite;
+  }
+
+  /** Host: revokes every invite link of the session and answers with a fresh one. */
+  async revokeInvite(sid: string, hostPid: string): Promise<{ inviteToken: string }> {
+    const runtime = await this.load(sid);
+    this.hostOf(runtime, hostPid);
+    for (const invite of runtime.record.invites ?? []) invite.revoked = true;
+    const invite = this.newInvite(runtime.record);
+    this.log(sid, `invite revoked, new ${invite.id}`);
+    await this.persist(runtime);
+    return { inviteToken: this.inviteToken(sid, invite) };
+  }
+
+  /** Host: removes a participant and revokes every token they hold (bumps their token generation). */
+  async revokeParticipant(sid: string, hostPid: string, targetPid: string): Promise<ParticipantActionResponse> {
+    const result = await this.remove(sid, hostPid, targetPid);
+    const runtime = await this.load(sid);
+    const target = this.target(runtime, targetPid);
+    target.tokenGen = (target.tokenGen ?? 0) + 1;
+    this.log(sid, `tokens revoked ${target.id}`);
+    await this.persist(runtime);
+    return result;
   }
 
   /**
    * A new participant through the invite link: `waiting` when the session has a lobby, else seated. There is no `await` between
    * the checks and the insert, so of several requests for the last seat exactly one wins.
    */
-  async join(sid: string, name: string, userAgent: string | null): Promise<JoinResponse> {
+  async join(sid: string, iid: string | undefined, name: string, userAgent: string | null): Promise<JoinResponse> {
     const runtime = await this.load(sid);
     const { record } = runtime;
     if (record.endedAtMs !== null) throw new HttpError(409, "session_ended");
+    const invite = this.liveInvite(record, iid);
     let decision = decideJoin(record.participants, record.settings);
     if ("refused" in decision && decision.refused === "session_full") {
       this.releaseAbandonedSeats(runtime);
@@ -203,6 +259,7 @@ export class Collector {
     }
     if ("refused" in decision) throw new HttpError(409, decision.refused);
     const participant = this.addParticipant(runtime, name, false, decision.status, userAgent);
+    invite.uses += 1;
     this.log(sid, `join ${participant.id} ${participant.status}`);
     await this.persist(runtime);
     this.broadcastRoster(runtime);
@@ -210,9 +267,10 @@ export class Collector {
   }
 
   /** What a person with the invite link is told before joining. The session must exist and be running, like for a join. */
-  async joinInfo(sid: string): Promise<JoinInfoResponse> {
+  async joinInfo(sid: string, iid: string | undefined): Promise<JoinInfoResponse> {
     const runtime = await this.load(sid);
     if (runtime.record.endedAtMs !== null) throw new HttpError(409, "session_ended");
+    this.liveInvite(runtime.record, iid);
     return { lobby: runtime.record.settings.lobby, studio: runtime.record.settings.studio, seat: nextStudioSeat(runtime.record.participants) };
   }
 
@@ -241,7 +299,7 @@ export class Collector {
     const caller = this.member(runtime, pid);
     return {
       renewedToken: this.participantToken(sid, caller),
-      ...(caller.host ? { renewedInviteToken: this.inviteToken(sid) } : {}),
+      ...(caller.host ? { renewedInviteToken: this.hostInviteToken(runtime.record) } : {}),
       sessionId: sid,
       ended: runtime.record.endedAtMs !== null,
       maxParticipants: MAX_PARTICIPANTS,
@@ -443,6 +501,9 @@ export class Collector {
     if (used.some((entry) => entry.jti === claim.jti)) throw new HttpError(403, "claim_used");
     used.push({ jti: claim.jti, exp: claim.exp });
     runtime.record.usedClaims = used;
+    // A claim is the operator's recovery of the host seat: it revokes every older host token and starts a new bounded lifetime.
+    host.tokenGen = (host.tokenGen ?? 0) + 1;
+    host.tokenSinceMs = now;
     await this.persist(runtime);
     return { sessionId: sid, participantId: host.id, participantToken: this.participantToken(sid, host), status: host.status, name: host.name };
   }
@@ -747,6 +808,7 @@ export class Collector {
       status,
       ...(status === "waiting" ? { admitted: false } : {}),
       joinedAtMs: at,
+      tokenSinceMs: Date.now(), // tokens keep the real clock
       leftAtMs: null,
       userAgent: userAgent ? userAgent.slice(0, 300) : null,
       consent: null,
@@ -874,18 +936,47 @@ export class Collector {
     this.sweepTimer = null;
   }
 
-  private inviteToken(sid: string): string {
-    return issueToken(this.config.tokenSecret, { sid, role: "invite", exp: Date.now() + this.config.inviteTtlMs });
+  /** The invite token never outlives its server-side invite: renewing it does not move `expiresAtMs`. */
+  private inviteToken(sid: string, invite: InviteRecord): string {
+    return issueToken(this.config.tokenSecret, { sid, role: "invite", iid: invite.id, exp: invite.expiresAtMs });
   }
 
+  /**
+   * The link the host's view carries: the latest invite. A session saved before invites were stored gets its first one here; a
+   * used-up, revoked or expired invite is not replaced silently (the host asks for a new link), so the host still sees the dead link.
+   */
+  private hostInviteToken(record: SessionRecord): string {
+    const latest = record.invites?.at(-1) ?? this.newInvite(record);
+    return this.inviteToken(record.id, latest);
+  }
+
+  /**
+   * Renewal never goes past the participant's absolute cap: `tokenSinceMs` (first issue, last revocation or claim) plus
+   * TOKEN_MAX_LIFETIME_HOURS. A participant saved before the cap existed starts it at this issue (stored with the next save),
+   * so an upgrade does not end the sign-ins of people who joined long ago.
+   */
   private participantToken(sid: string, participant: ParticipantRecord): string {
+    const now = Date.now();
+    participant.tokenSinceMs ??= now;
+    const cap = participant.tokenSinceMs + this.config.tokenMaxLifetimeMs;
     return issueToken(this.config.tokenSecret, {
       sid,
       role: "participant",
       pid: participant.id,
       host: participant.host,
-      exp: Date.now() + this.config.tokenTtlMs,
+      gen: participant.tokenGen ?? 0,
+      exp: Math.min(now + this.config.tokenTtlMs, cap),
     });
+  }
+
+  /**
+   * A token for the project's media and transcript URLs (media elements cannot send a header). It ends with the participant token
+   * it was asked with, and at most MEDIA_TOKEN_TTL_MS from now; it carries the same generation, so revoking the participant ends it too.
+   */
+  mediaToken(sid: string, who: TokenClaims & { pid: string }): { mediaToken: string; expiresAtMs: number } {
+    const expiresAtMs = Math.min(Date.now() + MEDIA_TOKEN_TTL_MS, who.exp);
+    const mediaToken = issueToken(this.config.tokenSecret, { sid, role: "media", pid: who.pid, host: who.host, gen: who.gen ?? 0, exp: expiresAtMs });
+    return { mediaToken, expiresAtMs };
   }
 
   private async trackRuntime(sid: string, track: TrackRecord): Promise<TrackRuntime> {
