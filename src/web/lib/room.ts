@@ -1843,6 +1843,16 @@ export class Room implements DeviceSource {
     await this.hostAction(() => this.api.revoke(participantId));
   }
 
+  /** Replaces the invite link: every link sent earlier stops working, the host gets a new one. */
+  async replaceInvite(): Promise<boolean> {
+    const response = await this.hostAction(() => this.api.revokeInvite());
+    if (!response) return false;
+    this.creds.inviteToken = response.inviteToken;
+    saveCredentials(this.sid, { ...this.creds, participantToken: this.api.token });
+    this.notify();
+    return true;
+  }
+
   /** Asks the media server to mute one participant's microphone. They can unmute themselves; their recording is unaffected. */
   async muteParticipant(participantId: string): Promise<void> {
     const response = await this.hostAction(() => this.api.mute(participantId));

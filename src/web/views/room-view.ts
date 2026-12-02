@@ -63,6 +63,9 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const retryLockButton = button("retry-lock", "btn btn-small", () => void room.retryLock());
   const inviteInput = h("input", { type: "text", readonly: true, "aria-label": t("room.invite.label"), "data-testid": "invite-link" });
   inviteInput.addEventListener("focus", () => inviteInput.select());
+  const replaceButton = button("replace-invite", "btn btn-small btn-ghost", () => {
+    if (confirm(t("room.invite.replaceConfirm"))) void room.replaceInvite().then((ok) => (copiedNote.textContent = ok ? t("room.invite.replaced") : ""));
+  });
   const copiedNote = h("span", { class: "hint", role: "status" });
   const inviteUntil = h("p", { class: "hint", "data-testid": "invite-until" });
 
@@ -183,6 +186,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     inviteInput,
     inviteUntil,
     copyButton,
+    replaceButton,
     copiedNote,
   );
 
@@ -411,6 +415,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     const until = inviteExpiresAtMs(token);
     inviteUntil.hidden = until === null;
     if (until !== null) inviteUntil.textContent = t("room.invite.until", { when: formatInviteExpiry(until, getLang()) });
+    replaceButton.textContent = t("room.invite.replace");
     copyButton.onclick = () => void navigator.clipboard.writeText(inviteInput.value).then(() => (copiedNote.textContent = t("room.invite.copied")));
   }
 

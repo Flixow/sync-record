@@ -142,6 +142,8 @@ export class SessionApi {
   deny = (participantId: string) => this.call<ParticipantActionResponse>("POST", this.participantPath(participantId, "deny"), { token: this.token, json: {} });
   remove = (participantId: string) => this.call<ParticipantActionResponse>("POST", this.participantPath(participantId, "remove"), { token: this.token, json: {} });
   revoke = (participantId: string) => this.call<ParticipantActionResponse>("POST", this.participantPath(participantId, "revoke"), { token: this.token, json: {} });
+  /** Host: revokes every invite link of the session and returns a new one. */
+  revokeInvite = () => this.call<{ inviteToken: string }>("POST", this.path("/invite/revoke"), { token: this.token, json: {} });
   mute = (participantId: string) => this.call<MuteResponse>("POST", this.participantPath(participantId, "mute"), { token: this.token, json: {} });
   muteAll = () => this.call<MuteResponse>("POST", this.path("/participants/mute-all"), { token: this.token, json: {} });
   /** A short-lived token for the project's media and transcript URLs, so the participant token never goes into one. */
