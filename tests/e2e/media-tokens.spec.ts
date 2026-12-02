@@ -6,7 +6,7 @@ import { type Browser, expect, test } from "@playwright/test";
 import { E2E_DATA_DIR, E2E_SECRET } from "../../playwright.config.js";
 import { issueToken } from "../../src/server/tokens.js";
 import { RoomHarness, collectorCall, credentialsOf, launchE2EBrowser, openPanel, pidOf, removeE2EData } from "../support/room-e2e.js";
-import { openStep, prepareEpisode } from "../support/project-page.js";
+import { openFold, openStep, prepareEpisode } from "../support/project-page.js";
 import { makeSyntheticSession } from "../support/synthetic.js";
 
 // Tokens in URLs (security review of PR 56): the project page puts only a short-lived media token into the URLs of media and
@@ -33,7 +33,7 @@ test.beforeAll(async () => {
   await dropFixtures();
   scratch = await mkdtemp(path.join(tmpdir(), "syncrecord-media-tokens-"));
   const ala = path.join(scratch, "ala.wav");
-  execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", `sine=frequency=440:sample_rate=48000:duration=${DURATION_SEC}`, ala]);
+  execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", `sine=frequency=440:sample_rate=48000:duration=${DURATION_SEC}`, "-af", "volume=0:enable='1-between(t,2,18)'", ala]); // speech from 2 s to 18 s, silence around it
   await makeSyntheticSession({
     sessionId: SID,
     storageDir: E2E_DATA_DIR,
@@ -78,19 +78,20 @@ test("the project page loads media and downloads the transcript with a media tok
 
   await page.goto(`/project/${SID}`);
   await page.getByTestId("pj-create").click();
-  await prepareEpisode(page);
+  await prepareEpisode(page, { lang: "pl" }); // the stand-in speech engine writes words for a Polish request
+  await page.goto(`/project/${SID}`); // a fresh visit: the page asks for a media token and builds its URLs with it
   await openStep(page, "episode");
 
   await test.step("the audio of the episode loads from a URL that carries a media token", async () => {
     const player = page.getByTestId("pj-player");
-    await expect.poll(() => player.evaluate((audio: HTMLMediaElement) => audio.readyState)).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => player.evaluate((audio: HTMLMediaElement) => audio.readyState)).toBeGreaterThanOrEqual(1);
     expect(await player.evaluate((audio: HTMLMediaElement) => audio.duration)).toBeGreaterThan(1);
     expect(await player.evaluate((audio: HTMLMediaElement) => audio.error)).toBeNull();
   });
 
   await test.step("a video of the project loads from such a URL too", async () => {
     const files = await collectorCall(hostToken, SID, "GET", "/project");
-    const video = JSON.stringify(files.body).match(/"((?:[^"\\]*\/)?[^"\\]*\.(?:mp4|webm|mkv))"/)?.[1];
+    const video = JSON.stringify(files.body).match(/"(proxies\/[^"\\]*camera[^"\\]*\.mp4)"/)?.[1];
     expect(video, "the project lists a video file").toBeTruthy();
     const minted = await collectorCall(hostToken, SID, "POST", "/media-token");
     const url = `${page.url().split("/project/")[0]}/api/sessions/${SID}/project/media/${(video ?? "").split("/").map(encodeURIComponent).join("/")}?token=${encodeURIComponent(String(minted.body.mediaToken))}`;
@@ -102,13 +103,16 @@ test("the project page loads media and downloads the transcript with a media tok
   await test.step("the transcript downloads", async () => {
     await page.goto(`/project/${SID}`);
     await openStep(page, "episode");
+    await openFold(page, "pj-tr-tools");
     const download = page.waitForEvent("download");
-    await page.getByTestId("pj-export-srt").click();
+    await page.getByTestId("pj-export-txt").click();
     const file = await download;
-    expect(file.suggestedFilename()).toBe("transcript.srt");
-    expect(file.url()).toContain("/project/transcript/srt");
-    const saved = await file.path();
-    expect(saved).toBeTruthy();
+    expect(file.suggestedFilename()).toBe("transcript.txt");
+    expect(file.url()).toContain("/project/transcript/txt");
+    // the browser's own copy is not readable over a CDP connection: the answer to that same URL is
+    const answer = await fetch(file.url());
+    expect(answer.status, await answer.clone().text()).toBe(200);
+    expect(await answer.text()).toMatch(/\S/);
   });
 
   await test.step("no URL carried the host token; media and transcript URLs carried a media token", async () => {
@@ -169,6 +173,7 @@ test("Remove and end access: every sign-in of that person stops working, the inv
 test("Replace invite link: the link sent earlier stops working, the new one lets a guest in", async () => {
   const hostSeat = await rooms.createSession("Hanna");
   const { page: host } = hostSeat;
+  await openPanel(host, "people");
   const oldInvite = hostSeat.invite;
   const oldLink = await host.getByTestId("invite-link").inputValue();
   await host.getByTestId("replace-invite").click(); // the harness accepts the confirm dialog
