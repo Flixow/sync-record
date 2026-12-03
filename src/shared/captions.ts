@@ -39,6 +39,18 @@ export interface CaptionStyle {
   pop?: boolean;
 }
 
+/** What a render or a preview may change on a caption style: where the block sits and the colour of the highlighted word. */
+export interface CaptionOverrides {
+  position?: CaptionStyle["position"];
+  /** #RRGGBB */
+  highlight?: string;
+}
+
+/** The style with the overrides applied; the style itself is not changed. */
+export function withCaptionOverrides(style: CaptionStyle, overrides: CaptionOverrides): CaptionStyle {
+  return { ...style, ...(overrides.position ? { position: overrides.position } : {}), ...(overrides.highlight ? { highlight: overrides.highlight } : {}) };
+}
+
 export interface CaptionWord {
   text: string;
   /** ms on the timeline the captions are for (the output timeline when an EDL was given). */

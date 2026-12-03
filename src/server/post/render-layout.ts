@@ -8,6 +8,7 @@ import { studioLookId, studioWindow, STUDIO_PICTURE, type StudioSegment } from "
 import type { ProjectSource } from "../../shared/project.js";
 import type { Scene } from "../../shared/scenes.js";
 import { videoTimelineFilter } from "./conform.js";
+import { sourceSeek, type SeekWindow } from "./render-windows.js";
 
 /** A name card the scenes may show: the source id and the name of the participant who has no camera. */
 export interface CardInput {
@@ -16,8 +17,13 @@ export interface CardInput {
 }
 
 export interface LayoutVideoInput {
-  /** Video sources with the ffmpeg input index of their original recording. */
-  inputs: { source: ProjectSource; input: number }[];
+  /**
+   * Video sources with the ffmpeg input index of their original recording. With `windows` a source has one input per window
+   * (`window` is its index), each opened with `-ss` at the start of its window; a source without `window` is read from the start.
+   */
+  inputs: { source: ProjectSource; input: number; window?: number }[];
+  /** The windows the seeked inputs belong to: pieces `kept[first .. first + count)` are cut from the input of their window, at `range - originMs`. */
+  windows?: SeekWindow[];
   /**
    * The studio recordings, with the ffmpeg input index of each (ADR 0001, D18). A scene whose `look` is "studio" shows a camera that has some of them
    * as the camera with its studio segments laid over it: the studio picture where it exists, the raw camera everywhere else. Absent: every scene
@@ -39,6 +45,7 @@ export interface LayoutVideoInput {
 }
 
 const sec = (frames: number, fps: number): string => (frames / fps).toFixed(6);
+
 
 /** The bundled fonts (captions, thumbnails, name cards); `assets/` sits next to `src/` and `dist/` in a checkout and in the image. */
 export const FONTS_DIR = fileURLToPath(new URL("../../../assets/fonts", import.meta.url));
@@ -90,7 +97,11 @@ export function layoutVideoGraph(input: LayoutVideoInput): { graph: string; labe
   const { fps, canvas } = input;
   const frame = frameMs(fps);
   const lines: string[] = [];
-  const byId = new Map(input.inputs.map((item) => [item.source.id, item]));
+  const byId = new Map(input.inputs.filter((item) => item.window === undefined).map((item) => [item.source.id, item]));
+  /** The sources that are read in windows: one input per window. */
+  const windowed = new Map<string, { source: ProjectSource; input: number; window: number }[]>();
+  for (const item of input.inputs) if (item.window !== undefined) windowed.set(item.source.id, [...(windowed.get(item.source.id) ?? []), { source: item.source, input: item.input, window: item.window }]);
+  const known = (id: string): { source: ProjectSource } | undefined => byId.get(id) ?? windowed.get(id)?.[0];
   const cardNames = new Map((input.cards ?? []).map((card) => [card.id, card.name]));
   const studioOf = (cameraId: string): { source: StudioSegment; input: number }[] => (input.studio ?? []).filter((item) => item.source.studio.cameraId === cameraId);
   /** The id a scene's source is drawn as: the studio look of a camera when the scene asks for it and the camera has a studio recording. */
@@ -129,7 +140,7 @@ export function layoutVideoGraph(input: LayoutVideoInput): { graph: string; labe
   const composed = input.scenes.map((scene, index) => {
     const sources: LayoutSource[] = scene.sources.flatMap((id): LayoutSource[] => {
       if (cardNames.has(id)) return [{ id, kind: "card", width: CARD_SIZE.width, height: CARD_SIZE.height }];
-      const source = byId.get(id)?.source;
+      const source = known(id)?.source;
       if (!source || source.width === null || source.height === null) return [];
       const drawn = drawnAs(scene, id);
       if (drawn !== id) return [{ id: drawn, kind: "camera", width: STUDIO_PICTURE.width, height: STUDIO_PICTURE.height }];
@@ -170,8 +181,53 @@ export function layoutVideoGraph(input: LayoutVideoInput): { graph: string; labe
       rawLabels.set(raw, names);
     }
   }
+  /** How long the black after a source's last frame lasts: the window's length with a little slack (a full read: the whole project). */
+  const padSec = (win: SeekWindow): string => (win.originMs > 0 ? (win.endMs - win.originMs) / 1000 + 2 : input.totalMs / 1000).toFixed(6);
+  /** One use of a cut source is one branch of its program picture: the picture is split when a source is drawn more than once. */
+  const splitCut = (tag: string, count: number): string[] => {
+    const names = Array.from({ length: count }, (_, i) => `u_${tag}_${i}`);
+    lines.push(`[cut_${tag}]split=${count}${names.map((name) => `[${name}]`).join("")}`);
+    return names;
+  };
+  /**
+   * The cut of a source that is read in windows: each window's input (opened at the window start) is conformed on the window's own
+   * timeline, its pieces are cut out at `range - originMs`, and the pieces of all windows are joined in playing order.
+   */
+  const windowedCut = (tag: string, openings: { source: ProjectSource; input: number; window: number }[]): string[] => {
+    const out: string[] = [];
+    const cut = (label: string, win: SeekWindow, range: Range): string => `trim=start_frame=${Math.round((range.s - win.originMs) / frame)}:end_frame=${Math.round((range.e - win.originMs) / frame)},setpts=PTS-STARTPTS[${label}]`;
+    const wins = input.windows as SeekWindow[];
+    if (input.kept.length === 1) {
+      const item = openings[0] as { source: ProjectSource; input: number; window: number };
+      const win = wins[item.window] as SeekWindow;
+      out.push(`[${item.input}:v]${videoTimelineFilter(item.source, fps, [], false, sourceSeek(item.source, win.originMs))},tpad=stop_mode=add:stop_duration=${padSec(win)}:color=black[full_${tag}]`);
+      out.push(`[full_${tag}]${cut(`cut_${tag}`, win, input.kept[0] as Range)}`);
+      return out;
+    }
+    const pieces: string[] = [];
+    for (const item of [...openings].sort((a, b) => a.window - b.window)) {
+      const win = wins[item.window] as SeekWindow;
+      const full = `full_${tag}_w${item.window}`;
+      out.push(`[${item.input}:v]${videoTimelineFilter(item.source, fps, [], false, sourceSeek(item.source, win.originMs))},tpad=stop_mode=add:stop_duration=${padSec(win)}:color=black[${full}]`);
+      const mine = Array.from({ length: win.count }, (_, k) => win.first + k);
+      if (mine.length > 1) out.push(`[${full}]split=${mine.length}${mine.map((i) => `[p_${tag}_${i}]`).join("")}`);
+      for (const i of mine) {
+        out.push(`[${mine.length > 1 ? `p_${tag}_${i}` : full}]${cut(`q_${tag}_${i}`, win, input.kept[i] as Range)}`);
+        pieces.push(`[q_${tag}_${i}]`);
+      }
+    }
+    out.push(`${pieces.join("")}concat=n=${input.kept.length}:v=1:a=0,setpts=N/(${fps}*TB)[cut_${tag}]`);
+    return out;
+  };
   for (const [id, count] of uses) {
     const raw = studioRawId(id);
+    const seeked = windowed.get(raw);
+    if (seeked) {
+      if (id !== raw) throw new Error(`source ${raw} is read in windows and cannot be drawn as a studio look`);
+      lines.push(...windowedCut(tagOf(id), seeked));
+      branch.set(id, count === 1 ? [`cut_${tagOf(id)}`] : splitCut(tagOf(id), count));
+      continue;
+    }
     const item = byId.get(raw);
     if (!item) continue;
     const tag = tagOf(id);
@@ -194,13 +250,7 @@ export function layoutVideoGraph(input: LayoutVideoInput): { graph: string; labe
       });
       lines.push(`${pieces.join("")}concat=n=${input.kept.length}:v=1:a=0,setpts=N/(${fps}*TB)[cut_${tag}]`);
     }
-    if (count === 1) {
-      branch.set(id, [`cut_${tag}`]);
-    } else {
-      const names = Array.from({ length: count }, (_, i) => `u_${tag}_${i}`);
-      lines.push(`[cut_${tag}]split=${count}${names.map((name) => `[${name}]`).join("")}`);
-      branch.set(id, names);
-    }
+    branch.set(id, count === 1 ? [`cut_${tag}`] : splitCut(tag, count));
   }
   const take = (id: string): string => {
     const list = branch.get(id);
