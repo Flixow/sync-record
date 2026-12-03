@@ -51,8 +51,9 @@ flowchart LR
    **Rough cut** (`short-preview` job, `src/server/post/short-preview.ts`): ffmpeg joins the segments in the short's order
    from the editing copies (480p pictures and the mixed audio) into one 540x960 H.264/AAC file (`previews/<id>.mp4`, `.m4a` for an
    audio-only project). No captions, no loudness pass, no export record. The cut follows the episode edit and the scene layout.
-   The editing copies are deleted after an export under the default retention (`keep-exports`), and the rough cuts with them;
-   **Prepare again** on the details step brings them back.
+   The editing copies are deleted after an export of the whole episode under the default retention (`keep-exports`), and the rough cuts
+   with them, unless the episode has shorts in work (a saved `clips.json`); the render of a short never deletes them
+   (`src/server/post/retention.ts`). **Prepare again** on the details step, or "Przygotuj podgląd" in the Shorts step, brings them back.
 8. **Approve** saves a clip project (`clips.json`): `{ id, parentSid, s, e, preset, name, hook, style?, segments? }`. `s`/`e` are where the
    short lies in the recording; `segments` (two or more, in playing order) is present only for a compilation. `hook` and `style` are
    the choices of the short, below ("Stored with a short").

@@ -1,4 +1,4 @@
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { writeJson } from "./projects.js";
 
@@ -28,6 +28,14 @@ export async function listExports(dir: string): Promise<ExportRecord[]> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
+}
+
+/** An export as the page reads it: `exists` is whether its file is on the disk now (an export record can outlive its file). */
+export type ExportWithFile = ExportRecord & { exists: boolean };
+
+export async function listExportsWithFiles(dir: string): Promise<ExportWithFile[]> {
+  const all = await listExports(dir);
+  return Promise.all(all.map(async (record) => ({ ...record, exists: await stat(path.join(dir, record.file)).then((info) => info.isFile() && info.size > 0, () => false) })));
 }
 
 function serial<T>(dir: string, work: () => Promise<T>): Promise<T> {

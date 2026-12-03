@@ -19,12 +19,31 @@ export interface ShortEffects {
   pushIn: boolean;
   progressBar: boolean;
   endCard: EndCard | null;
+  /** How long the hook card stays, ms: one of `HOOK_CARD_CHOICES_MS`. */
+  hookMs: number;
+  /** A short fade in at the start and out at the end of the sound (and at the ends of each excerpt). */
+  audioFade: boolean;
+  /** The highlight colour (#RRGGBB) of the progress bar; null: white. The same colour reaches the highlighted caption word through `captions.highlight`. */
+  accent: string | null;
 }
 
-export const NO_EFFECTS: ShortEffects = { hook: null, transitions: "cut", pushIn: false, progressBar: false, endCard: null };
+export const NO_EFFECTS: ShortEffects = { hook: null, transitions: "cut", pushIn: false, progressBar: false, endCard: null, hookMs: 2000, audioFade: false, accent: null };
 
-/** How long the hook card stays over the start of the short. */
+/** How long the hook card stays over the start of the short, by default. */
 export const HOOK_CARD_MS = 2000;
+/** The lengths the hook card may have, ms. */
+export const HOOK_CARD_CHOICES_MS: readonly number[] = [2000, 3000, 4000];
+/** Where the captions may sit (`captions.position` of a render; absent: as the caption style says). */
+export const CAPTION_POSITIONS = ["top", "center", "bottom"] as const;
+export type CaptionPosition = (typeof CAPTION_POSITIONS)[number];
+/** The longest line of the end card, in characters. */
+export const END_LINE_MAX = 48;
+
+/** A colour as #RRGGBB, upper case; throws on anything else. */
+export function parseColor(value: unknown, field: string): string {
+  if (typeof value !== "string" || !/^#[0-9a-fA-F]{6}$/.test(value)) throw new Error(`invalid ${field}`);
+  return value.toUpperCase();
+}
 /** The push-in zooms each excerpt from 1.00 to this. */
 export const PUSH_IN_END = 1.06;
 /** The end card is appended after the last excerpt. */
@@ -46,7 +65,7 @@ export function parseEffects(value: unknown): ShortEffects {
   if (value === undefined || value === null) return NO_EFFECTS;
   if (typeof value !== "object" || Array.isArray(value)) throw new Error("invalid effects");
   const o = value as Record<string, unknown>;
-  for (const key of Object.keys(o)) if (!["hook", "transitions", "pushIn", "progressBar", "endCard"].includes(key)) throw new Error(`invalid effects.${key}`);
+  for (const key of Object.keys(o)) if (!["hook", "transitions", "pushIn", "progressBar", "endCard", "hookMs", "audioFade", "accent"].includes(key)) throw new Error(`invalid effects.${key}`);
   const flag = (field: string): boolean => {
     const item = o[field];
     if (item === undefined || item === false) return false;
@@ -67,7 +86,16 @@ export function parseEffects(value: unknown): ShortEffects {
     pushIn: flag("pushIn"),
     progressBar: flag("progressBar"),
     endCard,
+    hookMs: hookMs(o.hookMs),
+    audioFade: flag("audioFade"),
+    accent: o.accent === undefined || o.accent === null ? null : parseColor(o.accent, "effects.accent"),
   };
+}
+
+function hookMs(value: unknown): number {
+  if (value === undefined) return HOOK_CARD_MS;
+  if (typeof value !== "number" || !HOOK_CARD_CHOICES_MS.includes(value)) throw new Error("invalid effects.hookMs");
+  return value;
 }
 
 /**
@@ -103,6 +131,16 @@ export interface ShortStyle {
   pushIn: boolean;
   progressBar: boolean;
   endCard: boolean;
+  /** The small line of the end card; absent: the line the page offers ("the full episode in the description"). At most `END_LINE_MAX` characters. */
+  endLine?: string;
+  /** Where the captions sit; absent: as the caption style says. */
+  captionPosition?: CaptionPosition;
+  /** The highlight colour (#RRGGBB) of the caption word being spoken and of the progress bar; absent: the style's own. */
+  accent?: string;
+  /** How long the hook card stays, in seconds (2, 3 or 4); absent: 2. */
+  hookSeconds?: 2 | 3 | 4;
+  /** A short fade of the sound at the start and the end; absent: off. */
+  audioFade?: boolean;
 }
 
 /** Only the hook card is on, as before the choices were stored. */
@@ -113,7 +151,7 @@ export function parseShortStyle(value: unknown): ShortStyle {
   if (value === undefined || value === null) return DEFAULT_SHORT_STYLE;
   if (typeof value !== "object" || Array.isArray(value)) throw new Error("invalid style");
   const o = value as Record<string, unknown>;
-  for (const key of Object.keys(o)) if (!["hookCard", "captions", "transitions", "pushIn", "progressBar", "endCard"].includes(key)) throw new Error(`invalid style.${key}`);
+  for (const key of Object.keys(o)) if (!["hookCard", "captions", "transitions", "pushIn", "progressBar", "endCard", "endLine", "captionPosition", "accent", "hookSeconds", "audioFade"].includes(key)) throw new Error(`invalid style.${key}`);
   const flag = (field: "hookCard" | "pushIn" | "progressBar" | "endCard"): boolean => {
     const item = o[field];
     if (item === undefined) return DEFAULT_SHORT_STYLE[field];
@@ -124,7 +162,26 @@ export function parseShortStyle(value: unknown): ShortStyle {
   if (transitions !== "cut" && transitions !== "crossfade" && transitions !== "slide") throw new Error("invalid style.transitions");
   const captions = o.captions ?? null;
   if (captions !== null && (typeof captions !== "string" || !/^[a-z0-9-]{1,32}$/.test(captions))) throw new Error("invalid style.captions");
-  return { hookCard: flag("hookCard"), captions, transitions, pushIn: flag("pushIn"), progressBar: flag("progressBar"), endCard: flag("endCard") };
+  const extra: Partial<ShortStyle> = {};
+  if (o.endLine !== undefined) {
+    if (typeof o.endLine !== "string" || o.endLine.length > END_LINE_MAX) throw new Error("invalid style.endLine");
+    const line = o.endLine.replace(/\s+/g, " ").trim();
+    if (line !== "") extra.endLine = line;
+  }
+  if (o.captionPosition !== undefined) {
+    if (!(CAPTION_POSITIONS as readonly unknown[]).includes(o.captionPosition)) throw new Error("invalid style.captionPosition");
+    extra.captionPosition = o.captionPosition as CaptionPosition;
+  }
+  if (o.accent !== undefined) extra.accent = parseColor(o.accent, "style.accent");
+  if (o.hookSeconds !== undefined) {
+    if (o.hookSeconds !== 2 && o.hookSeconds !== 3 && o.hookSeconds !== 4) throw new Error("invalid style.hookSeconds");
+    extra.hookSeconds = o.hookSeconds;
+  }
+  if (o.audioFade !== undefined) {
+    if (typeof o.audioFade !== "boolean") throw new Error("invalid style.audioFade");
+    extra.audioFade = o.audioFade;
+  }
+  return { hookCard: flag("hookCard"), captions, transitions, pushIn: flag("pushIn"), progressBar: flag("progressBar"), endCard: flag("endCard"), ...extra };
 }
 
 /** A hook text as it is stored and drawn: spaces collapsed, at most `HOOK_TEXT_MAX` characters (cut at a word, with no ellipsis). */
@@ -155,6 +212,9 @@ export function effectsOfShort(clip: StoredShort, endLine: string): ShortEffects
     transitions: style.transitions,
     pushIn: style.pushIn,
     progressBar: style.progressBar,
-    endCard: style.endCard ? { title: clip.name.trim().slice(0, 100) || " ", line: endLine } : null,
+    endCard: style.endCard ? { title: clip.name.trim().slice(0, 100) || " ", line: style.endLine ?? endLine } : null,
+    hookMs: (style.hookSeconds ?? 2) * 1000,
+    audioFade: style.audioFade === true,
+    accent: style.accent ?? null,
   };
 }

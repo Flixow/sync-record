@@ -84,6 +84,10 @@ export interface ExportRecord {
   loudnessLufs: number | null;
   /** The revision of the cut list the export was rendered from. */
   edlRev: number;
+  /** The id of the approved short this export was made from; absent for an export of the whole episode. */
+  clip?: string;
+  /** Whether the file is on the server's disk now. An export record can outlive its file; a short whose render has no file is not "done". */
+  exists: boolean;
 }
 
 /** The saved clips of a project; `rev` counts the saves (a save made on another revision is refused). */

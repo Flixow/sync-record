@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { issueToken } from "../../src/server/tokens.js";
@@ -146,6 +146,35 @@ describe.runIf(hasFfmpeg())("export render", () => {
       const project = ((await api(fresh, "GET", url(""), { token: t })).body as { project: { mixProxy: string | null } }).project;
       expect(project.mixProxy).toBeNull();
       expect(((await api(fresh, "GET", url("/exports"), { token: t })).body as { exports: unknown[] }).exports).toHaveLength(1);
+    } finally {
+      await fresh.close();
+    }
+  }, 120_000);
+
+  it("keeps the editing copies after the render of a short and while the episode has shorts in work; an export whose file is gone says so", async () => {
+    const fresh = await startServer({ POST_MIN_FREE_GB: "0" });
+    try {
+      await makeSyntheticSession({ sessionId: SID, storageDir: fresh.dir, durationSec: 12, eventsMs: [3000], participants: [{ name: "Anna", startOffsetMs: 0, audioPpm: 0, clientClockPpm: 0, camera: false }] });
+      const t = issueToken(SECRET, { sid: SID, role: "participant", pid: "p1-anna", host: true, exp: Date.now() + 3_600_000 });
+      await api(fresh, "POST", url(""), { token: t });
+      await api(fresh, "POST", url("/jobs"), { token: t, json: { kind: "conform" } });
+      await fresh.app.post.idle();
+      const mix = async () => ((await api(fresh, "GET", url(""), { token: t })).body as { project: { mixProxy: string | null } }).project.mixProxy;
+      // a render of a short (it names its clip) leaves the copies of the whole episode alone
+      await api(fresh, "POST", url("/jobs"), { token: t, json: { kind: "render", params: { preset: "audio-mp3", range: { s: 1000, e: 6000 }, clip: "clip-one" } } });
+      await fresh.app.post.idle();
+      expect(await mix()).not.toBeNull();
+      const exports = ((await api(fresh, "GET", url("/exports"), { token: t })).body as { exports: { id: string; file: string; exists: boolean; clip?: string }[] }).exports;
+      expect(exports[0]).toMatchObject({ exists: true });
+      // an episode export with a short in work keeps them as well
+      await writeFile(path.join(fresh.dir, "post", SID, "clips.json"), JSON.stringify({ schemaVersion: 1, rev: 1, updatedAtMs: 0, clips: [{ id: "clip-one", parentSid: SID, s: 1000, e: 6000, preset: "audio-mp3", name: "One" }] }));
+      await api(fresh, "POST", url("/jobs"), { token: t, json: { kind: "render", params: { preset: "audio-wav" } } });
+      await fresh.app.post.idle();
+      expect(await mix()).not.toBeNull();
+      // the file of an export removed from the disk: the record stays, `exists` is false
+      await rm(path.dirname(path.join(fresh.dir, "post", SID, exports[0]?.file ?? "")), { recursive: true, force: true });
+      const after = ((await api(fresh, "GET", url("/exports"), { token: t })).body as { exports: { id: string; exists: boolean }[] }).exports;
+      expect(after.find((record) => record.id === exports[0]?.id)?.exists).toBe(false);
     } finally {
       await fresh.close();
     }

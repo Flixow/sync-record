@@ -16,7 +16,7 @@ import { parseEffects } from "../../shared/effects.js";
 import { captionStyleById } from "../../shared/captions.js";
 import { ensureRnnoiseModel } from "./audio-clean.js";
 import { handlePublishRoutes, readClips } from "./api-publish.js";
-import { listExports, removeExport } from "./exports.js";
+import { listExportsWithFiles, removeExport } from "./exports.js";
 import { presetById } from "../../shared/presets.js";
 import { parseSegments } from "../../shared/segments.js";
 import { parseRanges, readEdl, saveEdl } from "./edl-store.js";
@@ -57,7 +57,9 @@ export async function serveProjectFile(req: IncomingMessage, res: ServerResponse
   const info = await stat(target).catch(() => null);
   if (!info || !info.isFile()) throw new HttpError(404, "not_found");
   const type = MEDIA_TYPES[path.extname(target)] ?? "application/octet-stream";
-  const headers: Record<string, string | number> = { "content-type": type, "accept-ranges": "bytes", "cache-control": "no-store" };
+  // A file whose address names its version (`?v=` of the editing copies, the folder of an export, which is the id of the render) never changes under that address.
+  const versioned = new URL(req.url ?? "/", "http://localhost").searchParams.has("v") || /^exports\//.test(path.relative(root, target));
+  const headers: Record<string, string | number> = { "content-type": type, "accept-ranges": "bytes", "cache-control": versioned ? "private, max-age=31536000, immutable" : "no-store" };
   if (download) headers["content-disposition"] = `attachment; filename="${download.replace(/[^A-Za-z0-9._-]/g, "_")}"`;
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
   let start = 0;
@@ -295,12 +297,12 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
   if (rest[0] === "exports") {
     await post.store.require(sid);
     if (rest.length === 1 && method === "GET") {
-      http.json(res, 200, { exports: await listExports(post.store.dir(sid)) });
+      http.json(res, 200, { exports: await listExportsWithFiles(post.store.dir(sid)) });
       return true;
     }
     if (rest.length === 2 && method === "DELETE") {
       if (!(await removeExport(post.store.dir(sid), v.id(rest[1], "exportId")))) throw new HttpError(404, "export_not_found");
-      http.json(res, 200, { exports: await listExports(post.store.dir(sid)) });
+      http.json(res, 200, { exports: await listExportsWithFiles(post.store.dir(sid)) });
       return true;
     }
   }

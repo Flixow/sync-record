@@ -20,6 +20,7 @@ import { cardsOf, layoutSources, resolveScenes } from "./layout-plan.js";
 import { FONTS_DIR, layoutVideoGraph } from "./render-layout.js";
 import { readScenes } from "./scenes-store.js";
 import { addExport } from "./exports.js";
+import { dropAfterExport } from "./retention.js";
 import { ffmpeg, runTool, type ToolContext } from "./exec.js";
 import type { JobContext } from "./jobs.js";
 import type { ProjectStore } from "./projects.js";
@@ -366,7 +367,7 @@ export function renderHandler(deps: RenderDeps) {
       await writeFile(path.join(outDir, `export-${preset.id}${clipTag}.vtt`), sidecars.vtt);
     }
     await addExport(dir, { id: job.id, preset: preset.id, file: path.join("exports", job.id, base), bytes: info.size, durationMs: Math.round(programMs), createdAtMs: Date.now(), loudnessLufs: loudnessOn ? target.lufs : null, edlRev: edl.rev });
-    if (deps.config.post.retention === "keep-exports") await deps.store.dropIntermediates(job.sid, "proxies").catch(() => undefined);
+    await dropAfterExport(deps.store, job.sid, deps.config.post.retention, job.params.clip);
     return { file: path.join("exports", job.id, base), bytes: info.size, keptMs: programMs, wallMs: Date.now() - startedAt, measured };
   };
 }
