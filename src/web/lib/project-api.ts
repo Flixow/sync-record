@@ -266,6 +266,14 @@ export class ProjectApi implements EdlBackend, ScenesBackend {
     return `${this.path("/media/")}${relative.split("/").map(encodeURIComponent).join("/")}?token=${encodeURIComponent(this.mediaToken)}`;
   }
 
+  /**
+   * URL of the server's stream of the project's jobs (server-sent events): every message is `{ "jobs": JobRecord[] }`, the same list `state()` carries.
+   * An `EventSource` cannot send headers, so the media token goes in the query, as for the media URLs.
+   */
+  eventsUrl(): string {
+    return `${this.path("/events")}?token=${encodeURIComponent(this.mediaToken)}`;
+  }
+
   /** A waveform peaks file (one unsigned byte per 10 ms, aligned to the project timeline). */
   async peaks(relative: string): Promise<Uint8Array> {
     const response = await fetch(this.mediaUrl(relative), { signal: AbortSignal.timeout(60_000) });
