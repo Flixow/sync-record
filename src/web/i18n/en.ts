@@ -1,3 +1,7 @@
+import { shortsBoardEn } from "./shorts-board.js";
+import { shortsStageEn } from "./shorts-stage.js";
+import { shortsTimeEn } from "./shorts-time.js";
+
 export const en = {
   "brand.name": "SyncRecord",
   "brand.tagline": "Every voice at full quality, recorded locally.",
@@ -1069,6 +1073,9 @@ export const en = {
   "studio.storageLow": "The studio recording stopped because the disk is nearly full. The plain camera recording goes on.",
   "rec.track.studio": "Studio camera",
   "prejoin.studio": "You will sit in the {studio}, seat {n}.",
+  ...shortsTimeEn,
+  ...shortsBoardEn,
+  ...shortsStageEn,
 } as const;
 
 export type MessageKey = keyof typeof en;

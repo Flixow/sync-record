@@ -1,4 +1,7 @@
 import type { MessageKey } from "./en.js";
+import { shortsBoardPl } from "./shorts-board.js";
+import { shortsStagePl } from "./shorts-stage.js";
+import { shortsTimePl } from "./shorts-time.js";
 
 export const pl: Record<MessageKey, string> = {
   "brand.name": "SyncRecord",
@@ -1066,4 +1069,7 @@ export const pl: Record<MessageKey, string> = {
   "studio.storageLow": "Nagranie studia zatrzymano, bo na dysku zostało mało miejsca. Zwykłe nagranie kamery trwa dalej.",
   "rec.track.studio": "Kamera studia",
   "prejoin.studio": "Usiądziesz w studiu „{studio}”, miejsce {n}.",
+  ...shortsTimePl,
+  ...shortsBoardPl,
+  ...shortsStagePl,
 };
