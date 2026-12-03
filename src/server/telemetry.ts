@@ -22,8 +22,17 @@ export interface TelemetryEvents {
   project_ready: Record<string, never>;
   /** A track could not be remuxed into its final file; no message, path or id. */
   remux_failed: Record<string, never>;
-  /** `kind` is a job kind of this program (conform, transcribe, render ...), never a message or a path. */
-  job_failed: { kind: string };
+  /**
+   * A job ended as failed. `kind` is a job kind of this program (conform, transcribe, render ...), `stage` the stage it was in (a fixed word of the
+   * job), `reason` a stable word or `ffmpeg_exit_<code>`; never a message, a path or an id.
+   */
+  job_failed: { kind: string; stage?: string; reason?: string; wallMs?: number };
+  /**
+   * A job ended as done: how long it took, in total and per stage (fixed stage words), how long it waited, with the threads it was given and
+   * the load of the machine. A render adds the length of the program in seconds, the excerpts, the preset and the effects switched on
+   * (fixed words), and the estimate that was shown. Nothing from the recording.
+   */
+  job_done: { kind: string; wallMs: number; waitMs: number; stageMs: Record<string, number>; threads: number; load1: number; estimateMs?: number; programSec?: number; excerpts?: number; preset?: string; effects?: string };
   /** `error` is the class name of an unexpected request error, never its message. */
   server_error: { error: string };
 }

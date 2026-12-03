@@ -181,6 +181,30 @@ line (the hint in the Effects fold) and this is the list of the differences:
 | Sound | The page's player on the mix: no loudness normalisation, no fades, no overlap at joins | Normalised, faded, overlapping at transitions |
 | Length | The sum of the excerpts: the joins do not overlap, so the time axis is longer by the overlaps | Shorter by the overlap of every join between excerpts |
 
+## Time of a render, the queue and the stream of jobs (v2)
+
+- **Estimate.** `estimateRenderMs` (`src/shared/render-estimate.ts`) gives the expected wall time of a render from the length of the program and the effects:
+  3 s fixed, plus about 0.6 s per second of short, a quarter more for the push-in, half again for joins that overlap excerpts (measured with the
+  recordings read from the place of the short). The API stores it on the job (`estimateMs`, `estimateJobMs` in `src/server/post/job-estimate.ts`)
+  when the render is queued. The server multiplies it by `Calibration` (`calibration.ts`): the median ratio of measured to estimated time of its last
+  15 renders, 1 until there are 3. The page reads the factor from `settings.renderCalibration` and shows "ok. 0:25" before a click.
+- **Time left.** Every job in `GET .../jobs`, `GET .../project` and the event stream carries `timing` (`JobTiming`): `remainingMs` (a render in its
+  encode stage is judged by the speed of the encode so far, anything else by its progress, before that by the estimate), `startsInMs` for a waiting job
+  (what runs plus the estimates of what is ahead; null when a take holds the job or something ahead has no estimate) and `queueAhead`.
+  The page rounds with `roundEta` (5 s steps, "a few seconds" under 8 s).
+- **Order.** `queueOrder` (`jobs.ts`): what a person waits for in the Shorts step (render, rough cut, editing copies) goes before the transcript of
+  another episode, before thumbnails; a waiting job moves up a step every 2 minutes, so nothing waits for ever.
+- **Stream.** `GET .../project/events` is a Server-Sent Events stream of `{ jobs }` (the same objects as the job list): at once, on every change (at
+  most twice a second while a job reports progress) and every second while one runs. The page opens it with the media token of the project
+  (`?token=`, as it does for media files; the token is good for this read-only stream, media and the transcript, nothing else). It sends
+  `X-Accel-Buffering: no`; an nginx in front must not buffer `/events`. Without a working stream the page polls the job list as before.
+- **Telemetry.** With PostHog on, a finished job sends `job_done` (kind, wall time, wait, time per stage, threads, load, and for a render the length of
+  the program, the excerpts, the preset and the effects as fixed words) and a failed one `job_failed` (kind, stage, reason word, time); never text or
+  names of the recording (`src/server/post/job-telemetry.ts`).
+- **Files of a finished short.** `GET .../exports` says per record whether its file `exists`; a short is "done" for the page only with a file. The
+  editing copies stay after the render of a short and while the episode has a saved short (`retention.ts`), and the media files with a versioned
+  address (`?v=`, `exports/<job id>/`) are served `immutable`.
+
 ## Hand-off to a caption and visual stage
 
 The hand-off is the approved clip project (with its stored `hook` and `style`, above) plus the `render` job parameters above: an ordered list of segments on the project timeline,

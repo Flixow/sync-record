@@ -12,7 +12,8 @@ import { microphoneLevels } from "./mic-levels.js";
 import { parseScenes, readScenes, saveScenes } from "./scenes-store.js";
 import { suggestScenePlan } from "./scene-suggest.js";
 import { llmTransport } from "./llm.js";
-import { parseEffects } from "../../shared/effects.js";
+import { CAPTION_POSITIONS, parseColor, parseEffects } from "../../shared/effects.js";
+import { estimateJobMs } from "./job-estimate.js";
 import { captionStyleById } from "../../shared/captions.js";
 import { ensureRnnoiseModel } from "./audio-clean.js";
 import { handlePublishRoutes, readClips } from "./api-publish.js";
@@ -88,6 +89,33 @@ export async function serveProjectFile(req: IncomingMessage, res: ServerResponse
   stream.pipe(res);
 }
 
+/**
+ * Server-Sent Events of the jobs of a project: `data: {"jobs":[...]}` straight away, on every change of a job (at most about twice a second
+ * while one reports progress) and at least every second while one runs, so the page needs no polling. A comment line every 15 s keeps proxies from
+ * closing an idle stream. nginx must not buffer it: `X-Accel-Buffering: no` says so.
+ */
+function streamJobs(post: PostProduction, req: IncomingMessage, res: ServerResponse, sid: string): void {
+  res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", connection: "keep-alive", "x-accel-buffering": "no" });
+  const send = (jobs: unknown): void => void res.write(`data: ${JSON.stringify({ jobs })}\n\n`);
+  const current = (): ReturnType<PostProduction["jobs"]["list"]> => post.jobs.list(sid).slice(0, 30);
+  send(current());
+  const stop = post.jobs.subscribe(sid, send);
+  let beat = 0;
+  const timer = setInterval(() => {
+    beat += 1;
+    const jobs = current();
+    // the remaining time of a running job moves with the clock, so it is sent again every second even when nothing else changed
+    if (jobs.some((job) => job.status === "running")) send(jobs);
+    else if (beat % 15 === 0) res.write(": keep-alive\n\n");
+  }, 1000);
+  const close = (): void => {
+    clearInterval(timer);
+    stop();
+  };
+  req.on("close", close);
+  res.on("error", close);
+}
+
 /** Routes below `/api/sessions/<sid>/project`. The caller has already checked that the token belongs to the host. */
 export async function postRoutes(post: PostProduction, http: Http, req: IncomingMessage, res: ServerResponse, sid: string, rest: string[]): Promise<boolean> {
   const method = req.method ?? "GET";
@@ -107,8 +135,13 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
       mixStale,
       jobs: post.jobs.list(sid).slice(0, 30),
       disk: { freeBytes: free, minFreeBytes: post.config.post.minFreeBytes },
-      settings: { loudnessLufs: post.config.post.loudnessLufs, truePeakDb: post.config.post.truePeakDb, retention: post.config.post.retention, autoPrepare: post.config.post.autoPrepare, studioRender: post.config.post.studio !== null, llm: post.config.post.llm !== null, llmRemote: post.config.post.llm !== null && llmTransport(post.config.post.llm.url ?? "")?.local !== true },
+      settings: { renderCalibration: post.jobs.calibration.value(), loudnessLufs: post.config.post.loudnessLufs, truePeakDb: post.config.post.truePeakDb, retention: post.config.post.retention, autoPrepare: post.config.post.autoPrepare, studioRender: post.config.post.studio !== null, llm: post.config.post.llm !== null, llmRemote: post.config.post.llm !== null && llmTransport(post.config.post.llm.url ?? "")?.local !== true },
     });
+    return true;
+  }
+  if (rest[0] === "events" && rest.length === 1 && method === "GET") {
+    await post.store.require(sid);
+    streamJobs(post, req, res, sid);
     return true;
   }
   if (rest[0] === "jobs") {
@@ -150,8 +183,17 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
       if (kind === "render") {
         if (!presetById(String(params.preset))) throw new HttpError(400, "invalid_field", { field: "preset" });
         if (params.captions !== undefined && params.captions !== false) {
-          const style = typeof params.captions === "object" && params.captions !== null ? (params.captions as Record<string, unknown>).style : "clean";
-          if (typeof style !== "string" || !captionStyleById(style)) throw new HttpError(400, "invalid_field", { field: "captions" });
+          const captions = typeof params.captions === "object" && params.captions !== null ? (params.captions as Record<string, unknown>) : { style: "clean" };
+          if (typeof captions.style !== "string" || !captionStyleById(captions.style)) throw new HttpError(400, "invalid_field", { field: "captions" });
+          for (const key of Object.keys(captions)) if (!["style", "position", "highlight"].includes(key)) throw new HttpError(400, "invalid_field", { field: "captions" });
+          if (captions.position !== undefined && !(CAPTION_POSITIONS as readonly unknown[]).includes(captions.position)) throw new HttpError(400, "invalid_field", { field: "captions.position" });
+          if (captions.highlight !== undefined) {
+            try {
+              parseColor(captions.highlight, "captions.highlight");
+            } catch {
+              throw new HttpError(400, "invalid_field", { field: "captions.highlight" });
+            }
+          }
         }
         try {
           parseEffects(params.effects);
@@ -179,7 +221,9 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
         if (params.lufs !== undefined && !(typeof params.lufs === "number" && params.lufs >= -40 && params.lufs <= -5)) throw new HttpError(400, "invalid_field", { field: "lufs" });
         if (params.truePeakDb !== undefined && !(typeof params.truePeakDb === "number" && params.truePeakDb >= -9 && params.truePeakDb <= 0)) throw new HttpError(400, "invalid_field", { field: "truePeakDb" });
       }
-      http.json(res, 202, await post.jobs.enqueue(sid, kind, params));
+      const project = await post.store.require(sid);
+      const estimateMs = estimateJobMs(kind, params, project.durationMs, await readEdl(post.store.dir(sid)));
+      http.json(res, 202, await post.jobs.enqueue(sid, kind, params, estimateMs));
       return true;
     }
     const id = v.id(rest[1], "jobId");

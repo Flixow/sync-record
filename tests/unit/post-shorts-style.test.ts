@@ -58,7 +58,7 @@ describe("the effect choices of a short", () => {
 
   it("make the effects of the render: the stored hook text (none when empty or switched off) and the stored choices", () => {
     const base = { name: "The cache story", hook: "Nobody expected it." };
-    expect(effectsOfShort(base, "Full episode")).toEqual({ hook: "Nobody expected it.", transitions: "cut", pushIn: false, progressBar: false, endCard: null });
+    expect(effectsOfShort(base, "Full episode")).toEqual({ hook: "Nobody expected it.", transitions: "cut", pushIn: false, progressBar: false, endCard: null, hookMs: 2000, audioFade: false, accent: null });
     expect(effectsOfShort({ ...base, hook: "" }, "Full episode").hook).toBeNull();
     expect(effectsOfShort({ ...base, style: { ...DEFAULT_SHORT_STYLE, hookCard: false } }, "Full episode").hook).toBeNull();
     expect(effectsOfShort({ ...base, style: { ...DEFAULT_SHORT_STYLE, transitions: "crossfade", pushIn: true, progressBar: true, endCard: true } }, "Full episode")).toEqual({
@@ -67,7 +67,19 @@ describe("the effect choices of a short", () => {
       pushIn: true,
       progressBar: true,
       endCard: { title: "The cache story", line: "Full episode" },
+      hookMs: 2000,
+      audioFade: false,
+      accent: null,
     });
+  });
+
+  it("carries the new options of a short: its own end line, the hook for 3 s, the accent and the sound fade; refuses what the render cannot honour", () => {
+    const base = { name: "The cache story", hook: "Nobody expected it." };
+    const style = parseShortStyle({ endCard: true, endLine: "  Pełny   odcinek w opisie ", captionPosition: "top", accent: "#4ade80", hookSeconds: 3, audioFade: true });
+    expect(style).toMatchObject({ endLine: "Pełny odcinek w opisie", captionPosition: "top", accent: "#4ADE80", hookSeconds: 3, audioFade: true });
+    expect(effectsOfShort({ ...base, style }, "Full episode")).toMatchObject({ endCard: { title: "The cache story", line: "Pełny odcinek w opisie" }, hookMs: 3000, audioFade: true, accent: "#4ADE80" });
+    expect(parseShortStyle({ endLine: "   " })).toEqual(DEFAULT_SHORT_STYLE);
+    for (const bad of [{ hookSeconds: 5 }, { accent: "yellow" }, { captionPosition: "left" }, { endLine: "x".repeat(49) }, { audioFade: "yes" }]) expect(() => parseShortStyle(bad), JSON.stringify(bad)).toThrow();
   });
 });
 

@@ -29,7 +29,9 @@ describe("effects parameters", () => {
   it("reads the defaults as no effect and refuses values it cannot honour", () => {
     expect(parseEffects(undefined)).toEqual(NO_EFFECTS);
     expect(parseEffects({})).toEqual(NO_EFFECTS);
-    expect(parseEffects({ hook: "Listen", transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T", line: "L" } })).toEqual({ hook: "Listen", transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T", line: "L" } });
+    expect(parseEffects({ hook: "Listen", transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T", line: "L" } })).toEqual({ hook: "Listen", transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T", line: "L" }, hookMs: 2000, audioFade: false, accent: null });
+    expect(parseEffects({ hookMs: 4000, audioFade: true, accent: "#ffe14d" })).toMatchObject({ hookMs: 4000, audioFade: true, accent: "#FFE14D" });
+    for (const bad of [{ hookMs: 2500 }, { accent: "#fff" }, { audioFade: "on" }]) expect(() => parseEffects(bad)).toThrow();
     for (const bad of ["x", [], { transitions: "wipe" }, { pushIn: "yes" }, { hook: "" }, { hook: "x".repeat(200) }, { endCard: { title: "T" } }, { unknown: true }]) {
       expect(() => parseEffects(bad), JSON.stringify(bad)).toThrow();
     }
