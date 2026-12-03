@@ -3,7 +3,7 @@ import { captionBoxes, captionStyleById, layoutCaptions } from "../../src/shared
 import { safeArea, insideRect } from "../../src/shared/safe-area.js";
 import { wordsOnSegments } from "../../src/shared/segments.js";
 import { PUSH_IN_END, TRANSITION_MS } from "../../src/shared/effects.js";
-import { buildOverlayModel, eventAt, excerptSpans, locate, pushInScale, SHORT_CANVAS, shortTime, transitionProgress } from "../../src/web/views/caption-overlay.js";
+import { buildOverlayModel, captionStyleFor, eventAt, excerptSpans, hookVisible, locate, NO_PREVIEW_EFFECTS, pushInScale, SHORT_CANVAS, shortTime, transitionProgress } from "../../src/web/views/caption-overlay.js";
 import { script } from "../support/talk.js";
 
 const words = script([
@@ -89,5 +89,55 @@ describe("the effects the preview draws", () => {
     expect(some.effects).toMatchObject({ transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T" } });
     expect(some.sizes).toEqual([2, 1]);
     expect(some.style?.pop).toBe(true);
+  });
+});
+
+describe("the options of a short the preview draws", () => {
+  const segments = [range(0, sentenceEnds[0] ?? 0)];
+
+  it("lays the captions where the short says: top, middle or bottom of the safe area, whatever the preset", () => {
+    const at = (position: "top" | "center" | "bottom" | null) => buildOverlayModel(words, segments, "clean", null, { ...NO_PREVIEW_EFFECTS, captionPosition: position });
+    const top = at("top");
+    const middle = at("center");
+    const bottom = at("bottom");
+    const preset = at(null);
+    const safe = safeArea(SHORT_CANVAS);
+    expect(top.events).toEqual(bottom.events);
+    for (const [index, place] of top.placements.entries()) {
+      expect(place.rect.y).toBe(safe.y);
+      const centre = (middle.placements[index]?.rect.y ?? 0) + (middle.placements[index]?.rect.h ?? 0) / 2;
+      expect(Math.abs(centre - (safe.y + safe.h / 2))).toBeLessThanOrEqual(1);
+      const low = bottom.placements[index]?.rect;
+      expect((low?.y ?? 0) + (low?.h ?? 0)).toBe(safe.y + safe.h);
+    }
+    // "clean" sits at the bottom by itself: no choice is the same as choosing the bottom
+    expect(preset.placements).toEqual(bottom.placements);
+    // the render burns in the same placements the preview draws
+    const style = captionStyleFor("clean", { captionPosition: "top", accent: null });
+    if (!style) throw new Error("no clean style");
+    expect(top.placements.map((place) => place.rect)).toEqual(captionBoxes(top.events, SHORT_CANVAS, style));
+    for (const place of top.placements) expect(insideRect(place.rect, safe)).toBe(true);
+  });
+
+  it("gives the spoken word the accent colour, or the preset's own colour without one", () => {
+    expect(buildOverlayModel(words, segments, "pop", null, { ...NO_PREVIEW_EFFECTS, accent: "#60A5FA" }).style?.highlight).toBe("#60A5FA");
+    expect(buildOverlayModel(words, segments, "pop", null).style?.highlight).toBe(captionStyleById("pop")?.highlight);
+    expect(captionStyleFor("no-such-style", { captionPosition: null, accent: null })).toBeNull();
+  });
+
+  it("keeps the hook card for the length the short chose", () => {
+    const model = buildOverlayModel(words, segments, "clean", "A hook", { ...NO_PREVIEW_EFFECTS, hookMs: 3000 });
+    expect(hookVisible(model, 0)).toBe(true);
+    expect(hookVisible(model, 2999)).toBe(true);
+    expect(hookVisible(model, 3000)).toBe(false);
+    const short = buildOverlayModel(words, segments, "clean", "A hook");
+    expect(hookVisible(short, 1999)).toBe(true);
+    expect(hookVisible(short, 2000)).toBe(false);
+    expect(hookVisible(buildOverlayModel(words, segments, "clean", null), 0)).toBe(false);
+  });
+
+  it("carries the end card line the short chose into the model", () => {
+    const model = buildOverlayModel(words, segments, "clean", null, { ...NO_PREVIEW_EFFECTS, endCard: { title: "Episode", line: "Pełny odcinek w opisie" } });
+    expect(model.effects.endCard).toEqual({ title: "Episode", line: "Pełny odcinek w opisie" });
   });
 });
