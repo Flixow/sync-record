@@ -84,8 +84,8 @@ describe("the effects the preview draws", () => {
 
   it("carries the chosen effects in the model, and none when none is chosen", () => {
     const none = buildOverlayModel(words, [range(0, 1)], "clean", null);
-    expect(none.effects).toEqual({ transitions: "cut", pushIn: false, progressBar: false, endCard: null });
-    const some = buildOverlayModel(words, pieces, "pop", "A hook", { transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T", line: "L" } }, [2, 1]);
+    expect(none.effects).toEqual({ transitions: "cut", pushIn: false, progressBar: false, endCard: null, hookMs: 2000, captionPosition: null, accent: null });
+    const some = buildOverlayModel(words, pieces, "pop", "A hook", { transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T", line: "L" }, hookMs: 2000, captionPosition: null, accent: null }, [2, 1]);
     expect(some.effects).toMatchObject({ transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T" } });
     expect(some.sizes).toEqual([2, 1]);
     expect(some.style?.pop).toBe(true);

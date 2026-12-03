@@ -6,7 +6,7 @@
 
 import { captionPlacements, captionStyleById, hookCardLayout, layoutCaptions, POP_SCALE, type CaptionLine, type CaptionPlacement, type CaptionStyle } from "../../shared/captions.js";
 import type { Range } from "../../shared/edl.js";
-import { END_CARD_MS, HOOK_CARD_MS, PROGRESS_BAR_PX, PUSH_IN_END, TRANSITION_MS, type EndCard, type JoinTransition } from "../../shared/effects.js";
+import { END_CARD_MS, HOOK_CARD_MS, PROGRESS_BAR_PX, PUSH_IN_END, TRANSITION_MS, type CaptionPosition, type EndCard, type JoinTransition } from "../../shared/effects.js";
 import { wordsOnSegments } from "../../shared/segments.js";
 import type { Canvas } from "../../shared/safe-area.js";
 import type { TranscriptWord } from "../../shared/transcript.js";
@@ -21,9 +21,15 @@ export interface PreviewEffects {
   pushIn: boolean;
   progressBar: boolean;
   endCard: EndCard | null;
+  /** How long the hook card stays, ms (2000, 3000 or 4000). */
+  hookMs: number;
+  /** Where the captions sit; null: where the caption style puts them. */
+  captionPosition: CaptionPosition | null;
+  /** The highlight colour (#RRGGBB) of the spoken caption word and of the progress bar; null: the style's own (white bar). */
+  accent: string | null;
 }
 
-export const NO_PREVIEW_EFFECTS: PreviewEffects = { transitions: "cut", pushIn: false, progressBar: false, endCard: null };
+export const NO_PREVIEW_EFFECTS: PreviewEffects = { transitions: "cut", pushIn: false, progressBar: false, endCard: null, hookMs: HOOK_CARD_MS, captionPosition: null, accent: null };
 
 /** What the preview of one short shows over the picture. */
 export interface ClipOverlayModel {

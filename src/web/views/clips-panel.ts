@@ -16,7 +16,7 @@ import { captionStyleSelect } from "./caption-style-select.js";
 import { failureBanner, progressBar, stageLabel } from "./job-status.js";
 import { banner } from "./layout.js";
 import { formatSelect } from "./preset-select.js";
-import type { PreviewEffects } from "./caption-overlay.js";
+import { NO_PREVIEW_EFFECTS, type PreviewEffects } from "./caption-overlay.js";
 import type { ClipPlayback, ClipRequest } from "./stage.js";
 
 const ACTIVE = new Set(["queued", "running"]);
@@ -184,7 +184,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
     captionStyle: string;
     effects: PreviewEffects;
   }
-  const NO_EFFECTS_PREVIEW: PreviewEffects = { transitions: "cut", pushIn: false, progressBar: false, endCard: null };
+  const NO_EFFECTS_PREVIEW: PreviewEffects = NO_PREVIEW_EFFECTS;
 
   /**
    * The button that previews a short in the browser (no render), and stops it while it plays. A compilation plays its excerpts
@@ -755,6 +755,9 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
           pushIn: video && (boxes.get("pushIn")?.checked ?? false),
           progressBar: video && (boxes.get("progressBar")?.checked ?? false),
           endCard: video && boxes.get("endCard")?.checked ? { title: clip.name.trim().slice(0, 48), line: t("pj.cl.fx.endLine") } : null,
+          hookMs: 2000,
+          captionPosition: null,
+          accent: null,
         },
       };
     };
