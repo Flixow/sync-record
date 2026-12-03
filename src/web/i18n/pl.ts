@@ -1,5 +1,6 @@
 import type { MessageKey } from "./en.js";
 import { shortsBoardPl } from "./shorts-board.js";
+import { shortsRangePl } from "./shorts-range.js";
 import { shortsStagePl } from "./shorts-stage.js";
 import { shortsTimePl } from "./shorts-time.js";
 
@@ -1072,4 +1073,5 @@ export const pl: Record<MessageKey, string> = {
   ...shortsTimePl,
   ...shortsBoardPl,
   ...shortsStagePl,
+  ...shortsRangePl,
 };

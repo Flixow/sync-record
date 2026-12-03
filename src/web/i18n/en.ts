@@ -1,4 +1,5 @@
 import { shortsBoardEn } from "./shorts-board.js";
+import { shortsRangeEn } from "./shorts-range.js";
 import { shortsStageEn } from "./shorts-stage.js";
 import { shortsTimeEn } from "./shorts-time.js";
 
@@ -1076,6 +1077,7 @@ export const en = {
   ...shortsTimeEn,
   ...shortsBoardEn,
   ...shortsStageEn,
+  ...shortsRangeEn,
 } as const;
 
 export type MessageKey = keyof typeof en;

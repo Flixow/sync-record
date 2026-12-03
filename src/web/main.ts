@@ -1,4 +1,5 @@
 import "./styles.css";
+import "./styles-shorts-range.css";
 import { ApiError, SessionApi, forgetCredentials, loadCredentials, saveCredentials, type StoredCredentials } from "./lib/api.js";
 import { inviteOpensJoinForm } from "./lib/invite-reentry.js";
 import { LocalRecording } from "./lib/opfs.js";
