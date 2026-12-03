@@ -38,6 +38,8 @@ export interface OpenShort {
    * saying why it was refused (a start after the end, a fragment shorter than the minimum, …).
    */
   setEdge(edge: "s" | "e", atMs: number): string | null;
+  /** The short's format is audio only (no picture, so no live preview picture); absent: a video short. `file.audio` says the same of the rendered file. */
+  audio?: boolean;
   /** The file that plays in "File" mode; null when there is none (never rendered, or the file is gone: state "deleted"). */
   file: OpenFile | null;
   /** The settings changed after the render the file comes from. */
