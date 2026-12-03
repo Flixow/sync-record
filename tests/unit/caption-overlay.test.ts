@@ -3,7 +3,7 @@ import { captionBoxes, captionStyleById, layoutCaptions } from "../../src/shared
 import { safeArea, insideRect } from "../../src/shared/safe-area.js";
 import { wordsOnSegments } from "../../src/shared/segments.js";
 import { PUSH_IN_END, TRANSITION_MS } from "../../src/shared/effects.js";
-import { buildOverlayModel, captionStyleFor, eventAt, excerptSpans, hookVisible, locate, NO_PREVIEW_EFFECTS, pushInScale, SHORT_CANVAS, shortTime, transitionProgress } from "../../src/web/views/caption-overlay.js";
+import { buildOverlayModel, captionStyleFor, eventAt, excerptSpans, hookVisible, locate, NO_PREVIEW_EFFECTS, projectTime, pushInScale, SHORT_CANVAS, segmentsLength, shortTime, transitionProgress } from "../../src/web/views/caption-overlay.js";
 import { script } from "../support/talk.js";
 
 const words = script([
@@ -139,5 +139,28 @@ describe("the options of a short the preview draws", () => {
   it("carries the end card line the short chose into the model", () => {
     const model = buildOverlayModel(words, segments, "clean", null, { ...NO_PREVIEW_EFFECTS, endCard: { title: "Episode", line: "Pełny odcinek w opisie" } });
     expect(model.effects.endCard).toEqual({ title: "Episode", line: "Pełny odcinek w opisie" });
+  });
+});
+
+describe("the time of a short on the project timeline", () => {
+  const parts = [{ s: 20_000, e: 26_000 }, { s: 2000, e: 5000 }];
+
+  it("is the inverse of the short time, segment by segment", () => {
+    expect(segmentsLength(parts)).toBe(9000);
+    expect(projectTime(parts, 0)).toEqual({ index: 0, ms: 20_000 });
+    expect(projectTime(parts, 5999)).toEqual({ index: 0, ms: 25_999 });
+    expect(projectTime(parts, 6000)).toEqual({ index: 1, ms: 2000 });
+    expect(projectTime(parts, 7500)).toEqual({ index: 1, ms: 3500 });
+    for (const at of [0, 1234, 6000, 8999]) {
+      const found = projectTime(parts, at);
+      expect(shortTime(parts, found?.ms ?? -1)).toBe(at);
+    }
+  });
+
+  it("puts a time past the end just inside the last segment, and a negative one at the start", () => {
+    expect(projectTime(parts, 9000)).toEqual({ index: 1, ms: 4999 });
+    expect(projectTime(parts, 99_999)).toEqual({ index: 1, ms: 4999 });
+    expect(projectTime(parts, -50)).toEqual({ index: 0, ms: 20_000 });
+    expect(projectTime([], 10)).toBeNull();
   });
 });

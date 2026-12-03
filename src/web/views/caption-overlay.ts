@@ -115,6 +115,26 @@ export function locate(segments: Range[], ms: number, from = 0): { index: number
   return null;
 }
 
+/** The length of the short, ms: the segments one after the other. */
+export const segmentsLength = (segments: Range[]): number => segments.reduce((sum, segment) => sum + (segment.e - segment.s), 0);
+
+/**
+ * Where the time `shortMs` of the short falls on the project timeline: the segment and the project time. A time past the end lands just
+ * before the end of the last segment (never on the edge, which belongs to nothing); null for a short without segments.
+ */
+export function projectTime(segments: Range[], shortMs: number): { index: number; ms: number } | null {
+  if (segments.length === 0) return null;
+  let left = Math.max(0, shortMs);
+  for (const [index, segment] of segments.entries()) {
+    const length = segment.e - segment.s;
+    if (left < length) return { index, ms: segment.s + left };
+    left -= length;
+  }
+  const last = segments.length - 1;
+  const tail = segments[last] as Range;
+  return { index: last, ms: Math.max(tail.s, tail.e - 1) };
+}
+
 /** The time on the short that the project time `ms` plays at; null when it is in none of the segments. */
 export const shortTime = (segments: Range[], ms: number, from = 0): number | null => locate(segments, ms, from)?.at ?? null;
 
