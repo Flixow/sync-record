@@ -20,7 +20,18 @@ export interface ProjectState {
   mixStale: boolean;
   jobs: JobRecord[];
   disk: { freeBytes: number | null; minFreeBytes: number };
-  settings: { /** The server names a renderer for the full edit of a short; absent or false: the offer is not shown. */ studioRender?: boolean; loudnessLufs: number; truePeakDb: number; retention: string; llm: boolean; llmRemote: boolean; autoPrepare: boolean };
+  settings: {
+    /** The server names a renderer for the full edit of a short; absent or false: the offer is not shown. */
+    studioRender?: boolean;
+    /** How much slower (above 1) or faster (below 1) this server renders than the built-in estimate, from its finished renders; absent: 1. The page's "about 0:25" before the click is scaled by it. */
+    renderCalibration?: number;
+    loudnessLufs: number;
+    truePeakDb: number;
+    retention: string;
+    llm: boolean;
+    llmRemote: boolean;
+    autoPrepare: boolean;
+  };
 }
 
 /** The saved edit decision list of a project; `rev` counts its saves. */
@@ -233,8 +244,8 @@ export class ProjectApi implements EdlBackend, ScenesBackend {
   suggestClips = (llm: boolean) => call<{ run: ShortsRun }>(this.token, "POST", this.path("/clips/suggest"), { llm });
   /** The proposals the server keeps (recomputed first when the transcript or the episode edit changed), and what asking the model would cost. */
   proposals = () => call<ProposalsView>(this.token, "GET", this.path("/clips/proposals"));
-  /** Discards one proposal for good; answers with the list as it is now. */
-  discardProposal = (list: ProposalList, id: string) => call<ProposalsView>(this.token, "POST", this.path("/clips/proposals/discard"), { list, id });
+  /** Discards one proposal for good; answers with the list as it is now. `keepalive` lets the request finish while the page is being left (the board's discard waits for its "Undo"). */
+  discardProposal = (list: ProposalList, id: string, keepalive = false) => call<ProposalsView>(this.token, "POST", this.path("/clips/proposals/discard"), { list, id }, keepalive);
   /** The newest run of "Suggest shorts" of the project, finished or not (null: none yet). */
   shortsRun = () => call<{ run: ShortsRun | null }>(this.token, "GET", this.path("/clips/suggest"));
   /** The chapters by the rules; reading never reaches the language model. */
@@ -264,6 +275,14 @@ export class ProjectApi implements EdlBackend, ScenesBackend {
   /** URL of a project file for media elements; they cannot send headers, so the short-lived media token goes in the query. */
   mediaUrl(relative: string): string {
     return `${this.path("/media/")}${relative.split("/").map(encodeURIComponent).join("/")}?token=${encodeURIComponent(this.mediaToken)}`;
+  }
+
+  /**
+   * URL of the server's stream of the project's jobs (server-sent events): every message is `{ "jobs": JobRecord[] }`, the same list `state()` carries.
+   * An `EventSource` cannot send headers, so the media token goes in the query, as for the media URLs.
+   */
+  eventsUrl(): string {
+    return `${this.path("/events")}?token=${encodeURIComponent(this.mediaToken)}`;
   }
 
   /** A waveform peaks file (one unsigned byte per 10 ms, aligned to the project timeline). */

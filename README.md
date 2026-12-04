@@ -204,7 +204,7 @@ under the step.
    the other, with a progress bar. Nothing else is needed before the episode can be played.
 2. **Episode**: the picture that cuts to whoever is speaking, **Play the preview**, **Export video** (or audio) and the list
    of exports. The scenes and layout and the settings of the export are in folded sections.
-3. **Shorts**: when the transcript is written, rules propose two or three shorts by themselves (no language model, no cost, nothing to click); the step opens with the cards. A rough cut to watch, **Approve**, then rendering with captions. **Propose again** looks for more by the rules; a separate, priced request can ask the language model for other proposals, including compilations. Without a transcript the step offers to create it. See [docs/shorts.md](docs/shorts.md).
+3. **Shorts**: when the transcript is written, rules propose two or three shorts by themselves (no language model, no cost, nothing to click); the step opens with the cards. A live 9:16 preview to watch, **Keep**, then rendering with captions (one short, or **Render approved** for all of them); a finished short plays from its file and is downloaded with **Download MP4**. **Propose again** looks for more by the rules; a separate, priced request can ask the language model for other proposals, including compilations. Without a transcript the step offers to create it. See [docs/shorts.md](docs/shorts.md).
 4. **Cover and text**: chapters, a title and description draft, and thumbnails.
 5. **Details**: the tracks with their offsets and clock differences, the working files (prepare again, delete) and the
    one-time link for another browser.

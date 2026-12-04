@@ -6,7 +6,7 @@
 
 import { captionPlacements, captionStyleById, hookCardLayout, layoutCaptions, POP_SCALE, type CaptionLine, type CaptionPlacement, type CaptionStyle } from "../../shared/captions.js";
 import type { Range } from "../../shared/edl.js";
-import { END_CARD_MS, HOOK_CARD_MS, PROGRESS_BAR_PX, PUSH_IN_END, TRANSITION_MS, type EndCard, type JoinTransition } from "../../shared/effects.js";
+import { END_CARD_MS, HOOK_CARD_MS, PROGRESS_BAR_PX, PUSH_IN_END, TRANSITION_MS, type CaptionPosition, type EndCard, type JoinTransition } from "../../shared/effects.js";
 import { wordsOnSegments } from "../../shared/segments.js";
 import type { Canvas } from "../../shared/safe-area.js";
 import type { TranscriptWord } from "../../shared/transcript.js";
@@ -21,9 +21,15 @@ export interface PreviewEffects {
   pushIn: boolean;
   progressBar: boolean;
   endCard: EndCard | null;
+  /** How long the hook card stays, ms (2000, 3000 or 4000). */
+  hookMs: number;
+  /** Where the captions sit; null: where the caption style puts them. */
+  captionPosition: CaptionPosition | null;
+  /** The highlight colour (#RRGGBB) of the spoken caption word and of the progress bar; null: the style's own (white bar). */
+  accent: string | null;
 }
 
-export const NO_PREVIEW_EFFECTS: PreviewEffects = { transitions: "cut", pushIn: false, progressBar: false, endCard: null };
+export const NO_PREVIEW_EFFECTS: PreviewEffects = { transitions: "cut", pushIn: false, progressBar: false, endCard: null, hookMs: HOOK_CARD_MS, captionPosition: null, accent: null };
 
 /** What the preview of one short shows over the picture. */
 export interface ClipOverlayModel {
@@ -40,9 +46,19 @@ export interface ClipOverlayModel {
   endElapsedMs: number | null;
 }
 
+/**
+ * The caption style the render burns in: the preset with the short's own choices laid over it. `captions.position` moves the block to the top, the
+ * middle or the bottom of the safe area; `captions.highlight` (the accent) is the colour of the spoken word. Absent: as the preset says.
+ */
+export function captionStyleFor(styleId: string, effects: Pick<PreviewEffects, "captionPosition" | "accent">): CaptionStyle | null {
+  const preset = captionStyleById(styleId);
+  if (!preset) return null;
+  return { ...preset, position: effects.captionPosition ?? preset.position, highlight: effects.accent ?? preset.highlight };
+}
+
 /** The overlay of a short made of `segments` (project timeline, in playing order): captions of `style` (null: none) and the hook card. */
 export function buildOverlayModel(words: TranscriptWord[], segments: Range[], styleId: string | null, hook: string | null, effects: PreviewEffects = NO_PREVIEW_EFFECTS, sizes: number[] = segments.map(() => 1), canvas: Canvas = SHORT_CANVAS): ClipOverlayModel {
-  const style = styleId === null ? null : captionStyleById(styleId);
+  const style = styleId === null ? null : captionStyleFor(styleId, effects);
   const events = style ? layoutCaptions(wordsOnSegments(words, segments), canvas, style) : [];
   return { canvas, style, events, placements: style ? captionPlacements(events, canvas, style) : [], hook: hook && hook.trim() !== "" ? hook.trim() : null, effects, sizes, endElapsedMs: null };
 }
@@ -99,8 +115,31 @@ export function locate(segments: Range[], ms: number, from = 0): { index: number
   return null;
 }
 
+/** The length of the short, ms: the segments one after the other. */
+export const segmentsLength = (segments: Range[]): number => segments.reduce((sum, segment) => sum + (segment.e - segment.s), 0);
+
+/**
+ * Where the time `shortMs` of the short falls on the project timeline: the segment and the project time. A time past the end lands just
+ * before the end of the last segment (never on the edge, which belongs to nothing); null for a short without segments.
+ */
+export function projectTime(segments: Range[], shortMs: number): { index: number; ms: number } | null {
+  if (segments.length === 0) return null;
+  let left = Math.max(0, shortMs);
+  for (const [index, segment] of segments.entries()) {
+    const length = segment.e - segment.s;
+    if (left < length) return { index, ms: segment.s + left };
+    left -= length;
+  }
+  const last = segments.length - 1;
+  const tail = segments[last] as Range;
+  return { index: last, ms: Math.max(tail.s, tail.e - 1) };
+}
+
 /** The time on the short that the project time `ms` plays at; null when it is in none of the segments. */
 export const shortTime = (segments: Range[], ms: number, from = 0): number | null => locate(segments, ms, from)?.at ?? null;
+
+/** Whether the hook card is on screen at `shortMs` of the short: it has a text, and the time is inside the length the short chose (`effects.hookMs`). */
+export const hookVisible = (model: Pick<ClipOverlayModel, "hook" | "effects">, shortMs: number): boolean => model.hook !== null && shortMs < model.effects.hookMs;
 
 /** The index of the event on screen at `shortMs` of the short, or -1. */
 export function eventAt(events: CaptionLine[], shortMs: number): number {
@@ -178,6 +217,7 @@ export function clipOverlay(host: HTMLElement): ClipOverlay {
     bar.hidden = !effects.progressBar;
     if (effects.progressBar) {
       bar.style.height = px(PROGRESS_BAR_PX);
+      bar.style.background = effects.accent ?? "";
       bar.style.width = `${(spans.total > 0 ? Math.min(100, (at / spans.total) * 100) : 0).toFixed(2)}%`;
     }
     zoom(effects.pushIn ? pushInScale(spans, at) : 1);
@@ -292,7 +332,7 @@ export function clipOverlay(host: HTMLElement): ClipOverlay {
       if (found === null) return;
       segment = found.index;
       const at = found.at;
-      paintHook(model.hook !== null && at < HOOK_CARD_MS);
+      paintHook(hookVisible(model, at));
       paintCaption(eventAt(model.events, at), at);
       paintEffects(at);
     },

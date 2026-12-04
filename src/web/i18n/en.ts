@@ -1,3 +1,8 @@
+import { shortsBoardEn } from "./shorts-board.js";
+import { shortsRangeEn } from "./shorts-range.js";
+import { shortsStageEn } from "./shorts-stage.js";
+import { shortsTimeEn } from "./shorts-time.js";
+
 export const en = {
   "brand.name": "SyncRecord",
   "brand.tagline": "Every voice at full quality, recorded locally.",
@@ -463,7 +468,7 @@ export const en = {
   "flow.ep.noPicture": "This project has no picture, only sound. The picture preview and video export are not available; export it as audio (MP3 or WAV).",
   "flow.ep.layout": "Change the picture (scenes and layout)",
   "flow.ep.settings": "Export settings",
-  "flow.sh.guide": "Once the transcript is ready, rules propose 2 to 3 shorts from the whole episode by themselves, with no language model and no cost. Watch the rough cut, approve the ones you like, then render them with captions. The language model assembles shorts only when you ask it to.",
+  "flow.sh.guide": "Once the transcript is ready, rules propose 2 to 3 shorts from the whole episode by themselves, with no language model and no cost. Keep the ones you like, then render them with captions. The language model assembles shorts only when you ask it to.",
   "flow.cv.guide": "Make a cover picture, and write the title, description and chapters for the upload.",
   "flow.det.lead": "The technical side: where each recording starts, the working files and who can open this project. You rarely need it.",
   "flow.det.tracks": "Recordings",
@@ -1069,6 +1074,10 @@ export const en = {
   "studio.storageLow": "The studio recording stopped because the disk is nearly full. The plain camera recording goes on.",
   "rec.track.studio": "Studio camera",
   "prejoin.studio": "You will sit in the {studio}, seat {n}.",
+  ...shortsTimeEn,
+  ...shortsBoardEn,
+  ...shortsStageEn,
+  ...shortsRangeEn,
 } as const;
 
 export type MessageKey = keyof typeof en;

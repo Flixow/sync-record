@@ -3,7 +3,7 @@ import { captionBoxes, captionStyleById, layoutCaptions } from "../../src/shared
 import { safeArea, insideRect } from "../../src/shared/safe-area.js";
 import { wordsOnSegments } from "../../src/shared/segments.js";
 import { PUSH_IN_END, TRANSITION_MS } from "../../src/shared/effects.js";
-import { buildOverlayModel, eventAt, excerptSpans, locate, pushInScale, SHORT_CANVAS, shortTime, transitionProgress } from "../../src/web/views/caption-overlay.js";
+import { buildOverlayModel, captionStyleFor, eventAt, excerptSpans, hookVisible, locate, NO_PREVIEW_EFFECTS, projectTime, pushInScale, SHORT_CANVAS, segmentsLength, shortTime, transitionProgress } from "../../src/web/views/caption-overlay.js";
 import { script } from "../support/talk.js";
 
 const words = script([
@@ -84,10 +84,83 @@ describe("the effects the preview draws", () => {
 
   it("carries the chosen effects in the model, and none when none is chosen", () => {
     const none = buildOverlayModel(words, [range(0, 1)], "clean", null);
-    expect(none.effects).toEqual({ transitions: "cut", pushIn: false, progressBar: false, endCard: null });
-    const some = buildOverlayModel(words, pieces, "pop", "A hook", { transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T", line: "L" } }, [2, 1]);
+    expect(none.effects).toEqual({ transitions: "cut", pushIn: false, progressBar: false, endCard: null, hookMs: 2000, captionPosition: null, accent: null });
+    const some = buildOverlayModel(words, pieces, "pop", "A hook", { transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T", line: "L" }, hookMs: 2000, captionPosition: null, accent: null }, [2, 1]);
     expect(some.effects).toMatchObject({ transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T" } });
     expect(some.sizes).toEqual([2, 1]);
     expect(some.style?.pop).toBe(true);
+  });
+});
+
+describe("the options of a short the preview draws", () => {
+  const segments = [range(0, sentenceEnds[0] ?? 0)];
+
+  it("lays the captions where the short says: top, middle or bottom of the safe area, whatever the preset", () => {
+    const at = (position: "top" | "center" | "bottom" | null) => buildOverlayModel(words, segments, "clean", null, { ...NO_PREVIEW_EFFECTS, captionPosition: position });
+    const top = at("top");
+    const middle = at("center");
+    const bottom = at("bottom");
+    const preset = at(null);
+    const safe = safeArea(SHORT_CANVAS);
+    expect(top.events).toEqual(bottom.events);
+    for (const [index, place] of top.placements.entries()) {
+      expect(place.rect.y).toBe(safe.y);
+      const centre = (middle.placements[index]?.rect.y ?? 0) + (middle.placements[index]?.rect.h ?? 0) / 2;
+      expect(Math.abs(centre - (safe.y + safe.h / 2))).toBeLessThanOrEqual(1);
+      const low = bottom.placements[index]?.rect;
+      expect((low?.y ?? 0) + (low?.h ?? 0)).toBe(safe.y + safe.h);
+    }
+    // "clean" sits at the bottom by itself: no choice is the same as choosing the bottom
+    expect(preset.placements).toEqual(bottom.placements);
+    // the render burns in the same placements the preview draws
+    const style = captionStyleFor("clean", { captionPosition: "top", accent: null });
+    if (!style) throw new Error("no clean style");
+    expect(top.placements.map((place) => place.rect)).toEqual(captionBoxes(top.events, SHORT_CANVAS, style));
+    for (const place of top.placements) expect(insideRect(place.rect, safe)).toBe(true);
+  });
+
+  it("gives the spoken word the accent colour, or the preset's own colour without one", () => {
+    expect(buildOverlayModel(words, segments, "pop", null, { ...NO_PREVIEW_EFFECTS, accent: "#60A5FA" }).style?.highlight).toBe("#60A5FA");
+    expect(buildOverlayModel(words, segments, "pop", null).style?.highlight).toBe(captionStyleById("pop")?.highlight);
+    expect(captionStyleFor("no-such-style", { captionPosition: null, accent: null })).toBeNull();
+  });
+
+  it("keeps the hook card for the length the short chose", () => {
+    const model = buildOverlayModel(words, segments, "clean", "A hook", { ...NO_PREVIEW_EFFECTS, hookMs: 3000 });
+    expect(hookVisible(model, 0)).toBe(true);
+    expect(hookVisible(model, 2999)).toBe(true);
+    expect(hookVisible(model, 3000)).toBe(false);
+    const short = buildOverlayModel(words, segments, "clean", "A hook");
+    expect(hookVisible(short, 1999)).toBe(true);
+    expect(hookVisible(short, 2000)).toBe(false);
+    expect(hookVisible(buildOverlayModel(words, segments, "clean", null), 0)).toBe(false);
+  });
+
+  it("carries the end card line the short chose into the model", () => {
+    const model = buildOverlayModel(words, segments, "clean", null, { ...NO_PREVIEW_EFFECTS, endCard: { title: "Episode", line: "Pełny odcinek w opisie" } });
+    expect(model.effects.endCard).toEqual({ title: "Episode", line: "Pełny odcinek w opisie" });
+  });
+});
+
+describe("the time of a short on the project timeline", () => {
+  const parts = [{ s: 20_000, e: 26_000 }, { s: 2000, e: 5000 }];
+
+  it("is the inverse of the short time, segment by segment", () => {
+    expect(segmentsLength(parts)).toBe(9000);
+    expect(projectTime(parts, 0)).toEqual({ index: 0, ms: 20_000 });
+    expect(projectTime(parts, 5999)).toEqual({ index: 0, ms: 25_999 });
+    expect(projectTime(parts, 6000)).toEqual({ index: 1, ms: 2000 });
+    expect(projectTime(parts, 7500)).toEqual({ index: 1, ms: 3500 });
+    for (const at of [0, 1234, 6000, 8999]) {
+      const found = projectTime(parts, at);
+      expect(shortTime(parts, found?.ms ?? -1)).toBe(at);
+    }
+  });
+
+  it("puts a time past the end just inside the last segment, and a negative one at the start", () => {
+    expect(projectTime(parts, 9000)).toEqual({ index: 1, ms: 4999 });
+    expect(projectTime(parts, 99_999)).toEqual({ index: 1, ms: 4999 });
+    expect(projectTime(parts, -50)).toEqual({ index: 0, ms: 20_000 });
+    expect(projectTime([], 10)).toBeNull();
   });
 });

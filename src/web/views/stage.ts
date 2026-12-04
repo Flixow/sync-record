@@ -1,19 +1,25 @@
 import { keptDuration, toOutput, type Edl, type Range } from "../../shared/edl.js";
 import { END_CARD_MS } from "../../shared/effects.js";
+import { estimateConformMs } from "../../shared/render-estimate.js";
 import { excerptPieces } from "../../shared/segments.js";
 import type { TranscriptWord } from "../../shared/transcript.js";
 import type { Aspect } from "../../shared/layout.js";
-import type { ProjectFile } from "../../shared/project.js";
+import type { JobRecord, ProjectFile } from "../../shared/project.js";
 import { h, setChildren } from "../lib/dom.js";
 import { EditState } from "../lib/edit-state.js";
 import { FollowSwitch } from "../lib/follow-scroll.js";
+import { jobPercent } from "../lib/jobs-view.js";
 import { historyKey } from "../lib/keys.js";
 import type { EdlFile, ProjectApi } from "../lib/project-api.js";
 import { attachSkipPlayer, type SkipPlayer } from "../lib/skip-player.js";
+import { ACTIVE_JOB } from "../lib/shorts-model.js";
+import type { OpenShort } from "../lib/shorts-open.js";
+import { aboutClock, etaWords, stageWords } from "../lib/shorts-time.js";
 import { formatClock } from "../lib/time.js";
 import { t } from "../i18n/index.js";
-import { buildOverlayModel, NO_PREVIEW_EFFECTS, type ClipOverlayModel, type PreviewEffects } from "./caption-overlay.js";
+import { buildOverlayModel, locate, NO_PREVIEW_EFFECTS, projectTime, segmentsLength, shortTime, type ClipOverlayModel, type PreviewEffects } from "./caption-overlay.js";
 import { banner } from "./layout.js";
+import { shortPreview, type PreviewBridge, type PreviewView } from "./short-preview.js";
 import { combinePeaks, timeline, type Timeline } from "./timeline.js";
 
 export interface Stage {
@@ -27,7 +33,7 @@ export interface Stage {
   /** The "Follow playback" checkbox: with it off the timeline and the transcript stay where the user left them. */
   follow: FollowSwitch;
   durationMs: number;
-  /** Moves the playhead (a position inside a removed range lands after it) and refreshes everything that follows it. Ends a clip preview. */
+  /** Moves the playhead (a position inside a removed range lands after it) and refreshes everything that follows it. Ends a clip preview, except the one the Shorts step holds: that one only moves inside its short. */
   seek(ms: number): void;
   /** Called after the playhead was moved on purpose (timeline, a word, a scene, a clip), not for the player's own jumps over cuts. */
   onSeek(listener: (ms: number) => void): () => void;
@@ -40,7 +46,10 @@ export interface Stage {
   playClip(request: ClipRequest, aspect: Aspect): void;
   /** Stops a clip preview and restores the saved shape; does nothing when none is playing. */
   stopClip(): void;
-  /** Called at once and on every change with the clip preview that plays now, or null. */
+  /**
+   * Called at once and on every change with the clip preview that shows now, or null. A clip that is `held` stands at a moment (paused): the
+   * Shorts step keeps its open short on the picture that way, so the shape and the overlay stay while nothing plays.
+   */
   onClip(listener: (clip: ClipPlayback | null) => void): () => void;
   /** Plays the whole edited program from its start with the picture in the saved shape. Brings the preview into view if it is off screen. */
   playFromStart(): void;
@@ -48,9 +57,24 @@ export interface Stage {
   setMedia(project: ProjectFile): void;
   /** Called with the playhead position on every frame while playing and after every seek or edit. */
   onTick(listener: (ms: number) => void): () => void;
+  /** The jobs of the page, on every change (also of their progress alone): the stage shows the progress of preparing the preview files and of the open short's render. */
+  update(jobs: JobRecord[]): void;
+  /**
+   * The Shorts step's mode of the column: shows the open short (null: none open, or another step) as the rendered file or as an always-on live
+   * preview of the short, with a small transport; see `short-preview.ts`. The live preview is held on the picture while nothing plays.
+   */
+  showShort(open: OpenShort | null): void;
   /** Saves what is pending. */
   flush(): Promise<void>;
   dispose(): void;
+}
+
+/** What the page lets the stage start and stop on the server (the page's `run` carries the error and the refresh). */
+export interface StageOptions {
+  /** Starts preparing the preview files again (the conform job). */
+  prepare(): void;
+  /** Cancels a job. */
+  cancel(jobId: string): void;
 }
 
 /** What the panel asks the stage to preview: one short, as the segments it is made of (project timeline, in playing order). */
@@ -73,13 +97,22 @@ export interface ClipPlayback {
   segments: Range[];
   aspect: Aspect;
   overlay: ClipOverlayModel;
+  /** The short stands at a moment (paused, or at its end) instead of playing: the picture shows it, the overlay is drawn for that moment. */
+  held: boolean;
 }
+
+/** What makes a held short's picture different: a change of any of it re-poses the short (the words are compared by identity). */
+const poseOf = (request: ClipRequest): string => JSON.stringify([request.segments, request.hook, request.captionStyle, request.effects ?? null]);
+
+/** The project has a camera or a screen recording: the live preview of a short has a picture to draw. */
+const hasPicture = (project: ProjectFile): boolean => project.sources.some((source) => source.hasVideo && (source.kind === "camera" || source.kind === "screen"));
 
 /**
  * The player of the project page: one audio element on the mix, the skip logic over the cut list, the timeline strip,
  * the edit state with its undo/redo and the position readouts. The transcript and the layout preview follow it.
+ * In the Shorts step the same column is the preview of the open short (see `showShort`).
  */
-export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): Stage {
+export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile, options: StageOptions): Stage {
   const durationMs = project.durationMs;
   const edit = new EditState(api, durationMs, saved);
   // the mix is addressed with the time of its last preparation, so that a prepared-again file is not taken from the cache
@@ -97,6 +130,15 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
   let endCardAt: number | null = null;
   let endFrame = 0;
   let disposed = false;
+  let jobs: JobRecord[] = [];
+  /** The open short of the Shorts step and what the column shows of it. */
+  let shortOpen: OpenShort | null = null;
+  let spView: PreviewView = "none";
+  /** The short whose live preview is held on the picture (null: none is), and what its pose was made of. */
+  let heldRequest: ClipRequest | null = null;
+  let poseSig = "";
+  let poseEdl: Edl | null = null;
+  let pictures = hasPicture(project);
 
   const tl = timeline({ durationMs, highlights: project.highlights.map((highlight) => highlight.atMs), onSeek: (ms) => seek(ms) });
   const position = h("span", { class: "hint", "data-testid": "pj-ed-pos" });
@@ -114,7 +156,7 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
       endFrame = 0;
       if (clip !== mine || endCardAt === null || disposed) return;
       const elapsed = performance.now() - endCardAt;
-      if (elapsed >= END_CARD_MS) return setClip(null);
+      if (elapsed >= END_CARD_MS) return endClip();
       mine.overlay.endElapsedMs = elapsed;
       for (const listener of [...listeners]) listener((mine.segments.at(-1)?.e ?? 0) + elapsed);
       endFrame = requestAnimationFrame(step);
@@ -131,17 +173,42 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
     for (const listener of [...clipListeners]) listener(clip);
   }
 
+  /** A clip preview ends: the picture goes back to the saved shape, or (in the Shorts step) the short stays on it at its last moment. */
+  function endClip(): void {
+    if (heldRequest) holdAtEnd();
+    else setClip(null);
+  }
+
+  /** The playing short stands where it is (a pause by the user, or the page's own pause). */
+  function holdHere(): void {
+    if (!clip || clip.held) return;
+    if (heldRequest) setClip({ ...clip, held: true });
+    else setClip(null);
+  }
+
+  function holdAtEnd(): void {
+    const mine = clip;
+    const last = mine?.segments.at(-1);
+    if (!mine || !last) return;
+    mine.overlay.endElapsedMs = null;
+    clipIndex = mine.segments.length - 1;
+    setClip({ ...mine, held: true });
+    moveTo(Math.max(last.s, last.e - 1));
+  }
+
   function refresh(): void {
     let ms = audio.currentTime * 1000;
-    // a clip preview jumps to its next segment at the end of one and stops at the end of the last
-    while (clip) {
+    // a clip preview jumps to its next segment at the end of one and stops at the end of the last; a held one stands still
+    while (clip && !clip.held) {
       const segment = clip.segments[clipIndex] as Range;
       if (ms < segment.e) break;
       const next = clip.segments[clipIndex + 1];
       if (!next) {
         if (clip.overlay.effects.endCard) holdEndCard(clip);
-        else setClip(null);
+        else endClip();
         audio.pause();
+        // a short that ended into its held last moment moved the playhead itself
+        if (clip?.held) ms = audio.currentTime * 1000;
         break;
       }
       clipIndex += 1;
@@ -161,6 +228,15 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
   }
 
   function seek(ms: number): void {
+    if (heldRequest && clip) {
+      // the Shorts step: the playhead stays inside the open short
+      const found = locate(clip.segments, ms);
+      if (found) {
+        clipIndex = found.index;
+        moveTo(ms);
+      }
+      return;
+    }
     setClip(null);
     moveTo(ms);
   }
@@ -170,19 +246,24 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
     (previewSlot.hasChildNodes() ? previewSlot : el).scrollIntoView({ block: "nearest" });
   }
 
+  /** A short as the stage plays it: the pieces left after the episode's cuts, with how many belong to each excerpt (a join with a transition is between excerpts only). */
+  function clipFor(request: ClipRequest, aspect: Aspect, held: boolean): ClipPlayback | null {
+    const { pieces: segments, sizes } = excerptPieces(request.segments, edit.edl);
+    if (segments.length === 0) return null;
+    return { key: request.key, segments, aspect, held, overlay: buildOverlayModel(request.words, segments, request.captionStyle, request.hook, request.effects ?? NO_PREVIEW_EFFECTS, sizes) };
+  }
+
   function playClip(request: ClipRequest, aspect: Aspect): void {
     setClip(null);
-    // the pieces left after the episode's cuts, with how many belong to each excerpt: a join with a transition is between excerpts only
-    const { pieces: segments, sizes } = excerptPieces(request.segments, edit.edl);
-    const first = segments[0];
-    if (!first) return;
+    const mine = clipFor(request, aspect, false);
+    const first = mine?.segments[0];
+    if (!mine || !first) return;
     moveTo(first.s);
     clipIndex = 0;
-    const mine: ClipPlayback = { key: request.key, segments, aspect, overlay: buildOverlayModel(request.words, segments, request.captionStyle, request.hook, request.effects ?? NO_PREVIEW_EFFECTS, sizes) };
     setClip(mine);
     showPreview();
     void audio.play().catch(() => {
-      if (clip === mine) setClip(null);
+      if (clip === mine) holdHere();
     });
   }
 
@@ -199,6 +280,99 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
     void audio.play().catch(() => undefined);
   }
 
+  /** The Shorts step's transport: play the held short from where it stands, from its start when it stands at its end. */
+  function resumeShort(): void {
+    const request = heldRequest;
+    if (!request || media === null) return;
+    if (!clip) holdClip(request, 0);
+    const current = clip;
+    if (!current || !current.held) return;
+    const total = segmentsLength(current.segments);
+    const at = shortTime(current.segments, audio.currentTime * 1000, clipIndex) ?? 0;
+    const start = projectTime(current.segments, at >= total - 50 ? 0 : at);
+    if (!start) return;
+    clipIndex = start.index;
+    setClip({ ...current, held: false });
+    moveTo(start.ms);
+    void audio.play().catch(() => holdHere());
+  }
+
+  function pauseShort(): void {
+    if (endCardAt !== null) holdAtEnd();
+    else {
+      audio.pause();
+      holdHere();
+    }
+  }
+
+  /** The Shorts step's transport: moves the open short to `shortMs` of its own time (a playing short goes on playing from there). */
+  function seekShort(shortMs: number): void {
+    if (!clip) return;
+    const found = projectTime(clip.segments, shortMs);
+    if (!found) return;
+    if (endCardAt !== null) {
+      clip.overlay.endElapsedMs = null;
+      setClip({ ...clip, held: true });
+    }
+    clipIndex = found.index;
+    moveTo(found.ms);
+  }
+
+  /** The request's short as the held picture, at `shortMs` of its own time (its first moment by default). */
+  function holdClip(request: ClipRequest, shortMs: number): void {
+    audio.pause();
+    const mine = clipFor(request, "9:16", true);
+    const start = mine ? projectTime(mine.segments, shortMs) : null;
+    heldRequest = request;
+    poseSig = poseOf(request);
+    poseEdl = edit.edl;
+    if (!mine || !start) {
+      setClip(null);
+      return;
+    }
+    clipIndex = start.index;
+    setClip(mine);
+    moveTo(start.ms);
+  }
+
+  /**
+   * Keeps the live preview of the open short on the picture, in step with what the column shows: held at the short's first moment when it is
+   * opened, redrawn in place when its settings or the episode's cuts change (it stays at its moment when that is still inside), released when the
+   * file or nothing is shown, or the project has no preview files.
+   */
+  function syncHeld(): void {
+    const open = shortOpen;
+    const live = open !== null && (spView === "live" || spView === "audio") && media !== null;
+    if (!open || !live) {
+      if (heldRequest) {
+        heldRequest = null;
+        poseSig = "";
+        audio.pause();
+        setClip(null);
+      }
+      return;
+    }
+    const request = open.request;
+    if (heldRequest?.key === request.key) {
+      if (poseSig === poseOf(request) && poseEdl === edit.edl && heldRequest.words === request.words) {
+        heldRequest = request;
+        return;
+      }
+      const mine = clipFor(request, "9:16", clip?.held ?? true);
+      const found = mine && clip ? locate(mine.segments, audio.currentTime * 1000) : null;
+      if (mine && found) {
+        heldRequest = request;
+        poseSig = poseOf(request);
+        poseEdl = edit.edl;
+        clipIndex = found.index;
+        setClip(mine);
+        refresh();
+        return;
+      }
+    }
+    holdClip(request, 0);
+  }
+
   let frame = 0;
   const loop = (): void => {
     frame = 0;
@@ -213,7 +387,7 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
   audio.addEventListener("seeked", refresh);
   // a pause by the user (or the end of the recording) ends a clip preview; the end of the clip itself is handled in `refresh`
   audio.addEventListener("pause", () => {
-    if (endCardAt === null) setClip(null);
+    if (endCardAt === null) holdHere();
   });
   audio.addEventListener("loadedmetadata", refresh);
 
@@ -241,6 +415,8 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
     kept.setAttribute("data-kept-ms", String(keptMs));
     kept.setAttribute("data-total-ms", String(durationMs));
     refresh();
+    // the cuts of the episode are part of what a short plays: the held picture follows them
+    if (heldRequest) syncHeld();
   }
   const unsubscribe = edit.subscribe(onEdit);
 
@@ -256,12 +432,71 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
   const onLeave = (): void => edit.saveOnLeave();
   window.addEventListener("pagehide", onLeave);
 
-  const noMedia = h("p", { class: "hint", "data-testid": "pj-ed-nomedia", hidden: media !== null }, t("pj.ed.noMedia"));
-  const previewSlot = h("div");
+  // No preview files (after an export, or never prepared): the recovery block. It asks, with the estimate, and while the job runs it shows its progress.
+  const prepareButton = h("button", { type: "button", class: "btn btn-primary", "data-testid": "pj-ed-prepare", onclick: () => options.prepare() }, t("sh.prepare.button", { time: aboutClock(estimateConformMs(durationMs)) }));
+  const ask = h(
+    "div",
+    { class: "sp-nm-ask" },
+    h("span", { class: "sp-msg-icon", "aria-hidden": "true" }, "!"),
+    h("b", {}, t("sp.nomedia.title")),
+    h("span", {}, t("sp.nomedia.body")),
+    prepareButton,
+    h("span", { class: "sp-note" }, t("sp.nomedia.note")),
+  );
+  const prepLine = h("span", { "data-testid": "pj-ed-prep-progress" });
+  const prepFill = h("div", { class: "bar-fill" });
+  const prepBar = h("div", { class: "bar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100" }, prepFill);
+  let preparingId = "";
+  const prepCancel = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-ed-prep-cancel", onclick: () => options.cancel(preparingId) }, t("pj.cancel"));
+  const busy = h("div", { class: "sp-nm-busy", hidden: true }, h("span", { class: "sp-spin", "aria-hidden": "true" }), h("b", {}, t("sp.preparing")), prepLine, prepBar, prepCancel);
+  const noMedia = h("div", { class: "sp-nomedia", "data-testid": "pj-ed-nomedia", hidden: media !== null }, ask, busy);
+
+  /** Shows the question, or the progress of the conform job that answers it. The elements stay, so a click on Cancel is never lost to a repaint. */
+  function paintNoMedia(): void {
+    const job = jobs.find((item) => item.kind === "conform" && ACTIVE_JOB.has(item.status));
+    ask.hidden = job !== undefined;
+    busy.hidden = job === undefined;
+    if (!job) return;
+    preparingId = job.id;
+    prepLine.textContent = [stageWords(job), etaWords(job)].filter((part) => part !== "").join(" · ");
+    const percent = jobPercent(job);
+    prepBar.toggleAttribute("data-ind", percent === null);
+    if (percent === null) prepBar.removeAttribute("aria-valuenow");
+    else prepBar.setAttribute("aria-valuenow", String(percent));
+    prepFill.style.width = percent === null ? "" : `${percent}%`;
+  }
+
+  const bridge: PreviewBridge = {
+    media: () => media !== null,
+    picture: () => pictures,
+    clip: () => clip,
+    onClip(listener) {
+      clipListeners.add(listener);
+      return () => clipListeners.delete(listener);
+    },
+    onTick(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    play: resumeShort,
+    pause: pauseShort,
+    seek: seekShort,
+  };
+  const sp = shortPreview(bridge, (view) => {
+    spView = view;
+    syncView();
+    syncHeld();
+  });
+
+  const previewSlot = h("div", { "data-sp-slot": "" });
+  // the box: the layout preview, the frame of the file and its messages, and the render's badge share one place; the view decides which is shown
+  const box = h("div", { class: "sp-box" }, previewSlot, sp.frame, sp.badge);
   const el = h(
     "div",
-    { class: "stack", "data-testid": "pj-stage" },
-    previewSlot,
+    { class: "stack", "data-testid": "pj-stage", "data-sp-view": "none" },
+    box,
+    sp.head,
+    sp.under,
     audio,
     noMedia,
     h("div", { class: "row editor-status" }, position, kept, h("div", { class: "row editor-toolbar", role: "toolbar", "aria-label": t("pj.ed.title") }, undoButton, redoButton), saveStatus),
@@ -269,6 +504,12 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
     conflictHost,
   );
 
+  /** Without preview files the live view is the recovery block instead of the picture. */
+  function syncView(): void {
+    el.dataset.spView = spView === "live" && media === null ? "nomedia" : spView;
+  }
+
+  paintNoMedia();
   onEdit();
 
   return {
@@ -294,10 +535,17 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
     },
     playFromStart,
     setMedia(next) {
+      const seen = hasPicture(next);
+      if (seen !== pictures) {
+        pictures = seen;
+        sp.show(shortOpen, jobs);
+      }
       const url = mediaOf(next);
       if (url === media) return;
       media = url;
       const at = audio.currentTime;
+      // the new copy is a new picture: the held short is posed again once it is loaded (after the player has gone back to where it was)
+      poseSig = "";
       if (url) {
         audio.src = url;
         audio.addEventListener(
@@ -307,21 +555,35 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
           },
           { once: true },
         );
+        audio.addEventListener("loadedmetadata", syncHeld, { once: true });
       } else {
         audio.pause();
         audio.removeAttribute("src");
         audio.load();
       }
       noMedia.hidden = url !== null;
+      syncView();
+      if (!url) syncHeld();
       refresh();
     },
     onTick(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    update(next) {
+      jobs = next;
+      paintNoMedia();
+      sp.show(shortOpen, jobs);
+    },
+    showShort(open) {
+      shortOpen = open;
+      sp.show(open, jobs);
+      syncHeld();
+    },
     flush: () => edit.flush(),
     dispose() {
       disposed = true;
+      heldRequest = null;
       setClip(null);
       clipListeners.clear();
       seekListeners.clear();
@@ -330,6 +592,7 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile): St
       window.removeEventListener("pagehide", onLeave);
       unsubscribe();
       listeners.clear();
+      sp.dispose();
       player.dispose();
       tl.dispose();
       edit.dispose();

@@ -5,10 +5,12 @@ import { ApiError, SessionApi } from "../lib/api.js";
 import { h, setChildren } from "../lib/dom.js";
 import { autoStartStage } from "../lib/prepare-chain.js";
 import { SceneState } from "../lib/scene-state.js";
+import { openJobsStream, sameJobStatuses, type JobsStream } from "../lib/jobs-stream.js";
 import type { ExportRecord, ProjectApi, ProjectState } from "../lib/project-api.js";
 import { formatBytes, formatDuration } from "../lib/storage-math.js";
 import { formatNumber } from "../lib/number.js";
 import { isStartOfParticipant, startNoteText } from "../lib/start-note-text.js";
+import type { OpenShort, RangeTarget } from "../lib/shorts-open.js";
 import { getLang, t, type MessageKey } from "../i18n/index.js";
 import { clipsPanel, type ClipsPanel } from "./clips-panel.js";
 import { exportPanel, type ExportPanel } from "./export-panel.js";
@@ -20,7 +22,8 @@ import { episodeTimeline, type EpisodeTimeline } from "./episode-timeline.js";
 import { layoutPanel, type LayoutPanel } from "./layout-panel.js";
 import { sceneSources } from "./scene-sources.js";
 import { publishPanel, type PublishPanel } from "./publish-panel.js";
-import { stage, type ClipRequest, type Stage } from "./stage.js";
+import { jobsChipView } from "./jobs-chip.js";
+import { stage, type Stage } from "./stage.js";
 import { isStepId, stepTabs, type StepId } from "./steps.js";
 import { transcriptPanel, type TranscriptPanel } from "./transcript-panel.js";
 import { liveTranscript, type LiveTranscript } from "./transcript-live.js";
@@ -31,6 +34,15 @@ const WIDE_QUERY = "(min-width: 1000px)";
 const LANGS = ["auto", "en", "pl"] as const;
 type AsrLang = (typeof LANGS)[number];
 const isAsrLang = (value: string | null): value is AsrLang => LANGS.some((code) => code === value);
+/** Progress comes by the server's job stream; until it is up (or after it broke) the page asks every 1.5 s, and with it up only now and then, as a safety net. */
+const POLL_MS = 1500;
+const POLL_STREAMING_MS = 10_000;
+/** A broken or refused stream is tried again at most this often. */
+const STREAM_RETRY_MS = 30_000;
+/** Progress that arrives by stream is painted at most this often; the page reads the whole state again only when a job starts, ends or changes status. */
+const LIGHT_MS = 400;
+/** The prepare step is drawn again at most this often while it works: its Cancel button is replaced with it. */
+const PREPARE_REDRAW_MS = 1500;
 
 function errorText(error: unknown): string {
   if (error instanceof ApiError) {
@@ -114,7 +126,10 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     },
     (id) => {
       shownStep = id;
-      if (built) syncEditor();
+      if (built) {
+        syncEditor();
+        applyOpen();
+      }
       // the episode edit may have changed since the proposals were made: the server recomputes stale ones when asked
       if (built && id === "shorts") clPanel?.refresh();
       // the same for the chapters and the draft: the chapter times of a description follow the cut as it is now
@@ -211,12 +226,106 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     }
     if (disposed) return;
     render();
-    if (state?.jobs.some((job) => ACTIVE.has(job.status))) timer = window.setTimeout(() => void refresh(), 1500);
+    if (state) openStream();
+    if (state?.jobs.some((job) => ACTIVE.has(job.status))) timer = window.setTimeout(() => void refresh(), stream ? POLL_STREAMING_MS : POLL_MS);
+  }
+
+  // ---- the server's job stream: progress without asking ------------------------------------------------------------------
+  let stream: JobsStream | null = null;
+  let streamTriedAt = 0;
+  let lightTimer: number | undefined;
+  let lightAt = 0;
+  let prepareDrawnAt = 0;
+  let syncTimer: number | undefined;
+  let syncAt = 0;
+  /** A change of the jobs read again by the stream asks for the state at most this often, whatever the stream sends. */
+  const SYNC_MS = 1000;
+
+  /** Opens the stream once the page has a state; a browser without EventSource, or a stream that broke, leaves the polling as it was. */
+  function openStream(): void {
+    if (stream || disposed || Date.now() - streamTriedAt < STREAM_RETRY_MS) return;
+    streamTriedAt = Date.now();
+    stream = openJobsStream(api.eventsUrl(), applyJobs, () => {
+      stream = null;
+      void refresh();
+    });
+  }
+
+  /** The jobs of the server as the stream sends them. A job that started, ended or changed status gets the whole state read again; progress alone is only painted. */
+  function applyJobs(jobs: JobRecord[]): void {
+    const current = state;
+    if (!current || disposed) return;
+    const same = sameJobStatuses(current.jobs, jobs);
+    state = { ...current, jobs };
+    if (same) {
+      scheduleLight();
+      return;
+    }
+    chip.update(jobs);
+    refreshSoon();
+  }
+
+  function refreshSoon(): void {
+    if (syncTimer !== undefined) return;
+    syncTimer = window.setTimeout(
+      () => {
+        syncTimer = undefined;
+        syncAt = Date.now();
+        void refresh();
+      },
+      Math.max(0, SYNC_MS - (Date.now() - syncAt)),
+    );
+  }
+
+  function scheduleLight(): void {
+    if (lightTimer !== undefined) return;
+    lightTimer = window.setTimeout(
+      () => {
+        lightTimer = undefined;
+        lightAt = Date.now();
+        renderJobs();
+      },
+      Math.max(0, LIGHT_MS - (Date.now() - lightAt)),
+    );
+  }
+
+  /** What follows the jobs' progress: the chip, the stage's badge and recovery bar, the board, the transcript's busy state, the step marks. */
+  function renderJobs(): void {
+    const current = state;
+    if (!current || disposed) return;
+    chip.update(current.jobs);
+    stg?.update(current.jobs);
+    trPanel?.update(current.jobs);
+    clPanel?.update(current);
+    if ((activeJob("conform") || activeJob("transcribe")) && Date.now() - prepareDrawnAt >= PREPARE_REDRAW_MS) renderPrepare(current);
+    askLive();
+    updateMarks();
+  }
+
+  // ---- the open short: the board tells the preview column and the transcript column about it -----------------------------
+  let openShort: OpenShort | null = null;
+  let rangeTarget: RangeTarget | null = null;
+  let rangeKey = "";
+  let offOpen: (() => void) | null = null;
+
+  /** The preview column shows the open short in the Shorts step only, and the transcript marks its range there too. */
+  function applyOpen(): void {
+    const open = shownStep === "shorts" ? openShort : null;
+    stg?.showShort(open);
+    const key = open ? `${open.id}|${open.name}|${JSON.stringify(open.fragments)}` : "";
+    if (key === rangeKey) return;
+    rangeKey = key;
+    rangeTarget = open ? { id: open.id, name: open.name, fragments: open.fragments, setEdge: (edge, atMs) => openShort?.setEdge(edge, atMs) ?? null } : null;
+    trPanel?.setRangeTarget(rangeTarget);
   }
 
   function activeJob(kind: string): JobRecord | undefined {
     return state?.jobs.find((job) => ACTIVE.has(job.status) && job.kind === kind);
   }
+
+  /** Prepares the preview files again (the stage's recovery block and the board's "Prepare preview"). */
+  const prepareFiles = (): void => void run(() => api.startJob("conform"));
+  const cancelJob = (id: string): void => void run(() => api.cancelJob(id));
 
   function prepare(): void {
     const current = state;
@@ -408,9 +517,11 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
       try {
         const saved = await api.edl();
         if (disposed || stgKey !== key || !state) return;
-        stg = stage(api, state.project, saved);
+        stg = stage(api, state.project, saved, { prepare: prepareFiles, cancel: cancelJob });
+        stg.update(state.jobs);
         setChildren(stageHost, stg.el);
         stageSection.hidden = false;
+        applyOpen();
         syncPanels(state);
       } catch (error) {
         stgKey = "";
@@ -509,6 +620,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
       .then((file) => {
         if (disposed || trKey !== key || stg !== mine) return;
         trPanel = transcriptPanel(api, mine, project, file, { run });
+        if (rangeTarget) trPanel.setRangeTarget(rangeTarget);
         setTranscriptWords(file.words);
         trEmpty.hidden = true;
         setChildren(trHost, trPanel.el);
@@ -604,7 +716,11 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     pubSection.hidden = !available;
     if (!available) return;
     if (!clPanel) {
-      clPanel = clipsPanel(api, { run, play, stop: () => stg?.stopClip(), onPlaying: (listener) => stg?.onClip(listener) ?? (() => undefined), transcribe: prepare, languageField });
+      clPanel = clipsPanel(api, { run, transcribe: prepare, languageField, prepare: prepareFiles });
+      offOpen = clPanel.onOpen((open) => {
+        openShort = open;
+        applyOpen();
+      });
       setChildren(clHost, clPanel.el);
     }
     if (!pubPanel) {
@@ -613,11 +729,6 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     }
     clPanel.update(current);
     pubPanel.update(current);
-  }
-
-  /** Plays a short on the stage's player, with the picture in the shape of a short and the captions over it. */
-  function play(request: ClipRequest): void {
-    stg?.playClip(request, "9:16");
   }
 
   // ---- step 1: prepare ---------------------------------------------------------------------------------------------------
@@ -641,6 +752,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
   }
 
   function renderPrepare(current: ProjectState): void {
+    prepareDrawnAt = Date.now();
     const { project, disk } = current;
     const { conform, transcript } = project;
     const conformJob = activeJob("conform");
@@ -838,7 +950,8 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
   suppressNativeContextMenu(workspace, () => workspace.classList.contains("ws-nle"));
   // the sound of the player was mixed from other levels than the project has now: one click rebuilds it (opening a page never starts a job)
   const staleHost = h("div", { class: "ws-notice" });
-  const stepBar = h("div", { class: "card ws-steps", hidden: true }, tabs.bar);
+  const chip = jobsChipView({ nameOf: (id) => clPanel?.nameOf(id), cancel: cancelJob });
+  const stepBar = h("div", { class: "card ws-steps", hidden: true }, tabs.bar, chip.el);
 
   function renderStale(current: ProjectState): void {
     const rebuilding = current.jobs.some((job) => ACTIVE.has(job.status) && job.kind === "conform");
@@ -901,6 +1014,8 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     syncPanels(state);
     syncExport(state);
     syncPublishing(state);
+    chip.update(state.jobs);
+    stg?.update(state.jobs);
     updateMarks();
   }
 
@@ -921,6 +1036,11 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     dispose: () => {
       disposed = true;
       window.clearTimeout(timer);
+      stream?.close();
+      window.clearTimeout(lightTimer);
+      window.clearTimeout(syncTimer);
+      offOpen?.();
+      chip.dispose();
       wide.removeEventListener("change", keepOpen);
       trPanel?.dispose();
       trLive?.dispose();

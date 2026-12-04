@@ -5,6 +5,8 @@ import { h } from "../lib/dom.js";
 import { FollowState, followTarget, scrollTopFor, startedAt, type ScrollBox } from "../lib/follow-scroll.js";
 import { isTyping } from "../lib/keys.js";
 import type { ProjectApi } from "../lib/project-api.js";
+import { WORD_EDGE_END, WORD_EDGE_START, WORD_IN, firstRangeWord, rangeWordFlags } from "../lib/range-words.js";
+import type { RangeTarget } from "../lib/shorts-open.js";
 import { formatDuration } from "../lib/storage-math.js";
 import { formatClock } from "../lib/time.js";
 import { t } from "../i18n/index.js";
@@ -21,6 +23,10 @@ const SCROLLBAR_ZONE_PX = 18;
 const FOLLOW_BUTTON_ROOM_PX = 16;
 /** A word found by a search is put in the middle of the column. */
 const CENTER = 0.5;
+/** The first word of an open short is put this far down the visible column (a fifth). */
+const REVEAL_ANCHOR = 0.2;
+/** Frames to wait for the column to get a size (it can be built before it is on the page) before giving up on the scroll to a short. */
+const REVEAL_TRIES = 60;
 
 export interface PanelHooks {
   /** Runs a call that changes the project: shows its error and refreshes the page's state. */
@@ -32,6 +38,8 @@ export interface TranscriptPanel {
   /** The page's latest job list (for the preview render). */
   update: (jobs: JobRecord[]) => void;
   dispose: () => void;
+  /** The short that is open on the board (null: none): its range is shown at the top and its words are highlighted; the person sets its start and end from a picked word. */
+  setRangeTarget: (target: RangeTarget | null) => void;
 }
 
 /**
@@ -60,6 +68,8 @@ export function transcriptPanel(api: ProjectApi, stg: Stage, project: ProjectFil
   const spans: HTMLElement[] = [];
   /** The lines of the transcript (a speaker's turn) and where each starts, for marking the one being played and for a click on it. */
   const turns: HTMLElement[] = [];
+  /** The line each word belongs to (index into `turns`). */
+  const wordTurn: number[] = [];
   const turnStarts: number[] = [];
   const body = h("div", { class: "transcript", "data-testid": "pj-transcript", lang: transcript.lang });
   let turn: HTMLElement | null = null;
@@ -75,6 +85,7 @@ export function transcriptPanel(api: ProjectApi, stg: Stage, project: ProjectFil
     }
     const span = h("span", { class: "w", "data-i": index }, word.t);
     spans.push(span);
+    wordTurn.push(turns.length - 1);
     turn.append(span, " ");
     lastPid = word.pid;
     lastEnd = word.e;
@@ -186,6 +197,7 @@ export function transcriptPanel(api: ProjectApi, stg: Stage, project: ProjectFil
     keepButton.disabled = none;
     restoreButton.disabled = none;
     selInfo.textContent = range ? t("pj.ed.selection", { count: selLast - selFirst + 1, time: formatClock(range.e - range.s) }) : t("pj.ed.noSelection");
+    showRangeSelection();
   }
 
   function setSelection(first: number, last: number): void {
@@ -201,6 +213,118 @@ export function transcriptPanel(api: ProjectApi, stg: Stage, project: ProjectFil
     anchor = -1;
     setSelection(-1, -1);
   };
+
+  // ---- the range of the open short -------------------------------------------------------------------------------------------
+  let rangeTarget: RangeTarget | null = null;
+  let shownFlags = new Array<number>(words.length).fill(0);
+  let shownFragments = "";
+  let scrollPending = false;
+  let scrollFrame = 0;
+  const rangeName = h("span", { class: "tr-short-name" });
+  const rangeFrags = h("span", { class: "tr-short-frags" });
+  const rangeStart = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-tr-range-start", onclick: () => setEdge("s") }, t("sr.start"));
+  const rangeEnd = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-tr-range-end", onclick: () => setEdge("e") }, t("sr.end"));
+  const rangeHint = h("span", { class: "hint", "data-testid": "pj-tr-range-hint" });
+  const rangeMessage = h("p", { class: "tr-short-msg", role: "status", "data-testid": "pj-tr-range-error" });
+  const rangeBlock = h(
+    "div",
+    { class: "tr-short", "data-testid": "pj-tr-range", hidden: true },
+    h("span", { class: "hint" }, t("sr.title")),
+    rangeName,
+    rangeFrags,
+    h("div", { class: "row" }, rangeStart, rangeEnd),
+    rangeHint,
+    rangeMessage,
+  );
+
+  /** The buttons and the hint follow the selection; an old refusal goes away with the selection it was about. */
+  function showRangeSelection(): void {
+    const word = words[selFirst];
+    rangeStart.disabled = !word;
+    rangeEnd.disabled = !word;
+    rangeHint.textContent = word ? t("sr.hint.word", { word: word.t, time: formatClock(word.s) }) : t("sr.hint.none");
+    rangeMessage.textContent = "";
+  }
+
+  // "Start here" moves the start to the first selected word, "End here" the end to the last one
+  function setEdge(edge: "s" | "e"): void {
+    const word = words[edge === "s" ? selFirst : selLast];
+    if (!rangeTarget || !word) return;
+    const problem = rangeTarget.setEdge(edge, edge === "s" ? word.s : word.e);
+    if (problem) {
+      rangeMessage.textContent = problem;
+      return;
+    }
+    clearSelection();
+  }
+
+  /** Scrolls the column once, at once, to the first word of the open short; waits for a column that has no size yet. */
+  function revealRange(tries: number): void {
+    scrollFrame = 0;
+    if (!scrollPending || !rangeTarget) return;
+    const index = firstRangeWord(starts, rangeTarget.fragments);
+    if (index < 0) {
+      scrollPending = false;
+      return;
+    }
+    if (el.clientHeight === 0) {
+      if (tries > 0 && typeof requestAnimationFrame === "function") scrollFrame = requestAnimationFrame(() => revealRange(tries - 1));
+      return;
+    }
+    scrollPending = false;
+    const behavior = el.style.scrollBehavior;
+    el.style.scrollBehavior = "auto";
+    scrollWord(index, (box, wordTop, wordHeight) => scrollTopFor(box, wordTop, wordHeight, REVEAL_ANCHOR));
+    el.style.scrollBehavior = behavior;
+  }
+
+  /** Draws the highlight of the fragments on the words and the lines that hold them, touching only what changed. */
+  function paintRange(): void {
+    const flags = rangeTarget ? rangeWordFlags(starts, rangeTarget.fragments) : new Array<number>(words.length).fill(0);
+    const lineIn = new Array<boolean>(turns.length).fill(false);
+    flags.forEach((flag, index) => {
+      if (flag !== shownFlags[index]) {
+        const span = spans[index];
+        span?.classList.toggle("in", (flag & WORD_IN) !== 0);
+        span?.classList.toggle("edge-s", (flag & WORD_EDGE_START) !== 0);
+        span?.classList.toggle("edge-e", (flag & WORD_EDGE_END) !== 0);
+      }
+      if ((flag & WORD_IN) !== 0) lineIn[wordTurn[index] as number] = true;
+    });
+    shownFlags = flags;
+    lineIn.forEach((inside, index) => {
+      const line = turns[index];
+      if (line && line.hasAttribute("data-in") !== inside) line.toggleAttribute("data-in", inside);
+    });
+  }
+
+  function setRangeTarget(next: RangeTarget | null): void {
+    const previous = rangeTarget;
+    rangeTarget = next;
+    rangeBlock.hidden = next === null;
+    if (!next) {
+      shownFragments = "";
+      scrollPending = false;
+      rangeMessage.textContent = "";
+      paintRange();
+      return;
+    }
+    const label = next.fragments.map((fragment) => `${formatClock(fragment.s)} → ${formatClock(fragment.e)}`).join(" · ");
+    const otherShort = previous?.id !== next.id;
+    rangeName.textContent = next.name;
+    rangeName.title = next.name;
+    if (otherShort) rangeMessage.textContent = "";
+    // the same short with the same fragments (the board tells about every change of its state): nothing to redraw
+    if (!otherShort && label === shownFragments) return;
+    rangeFrags.textContent = label;
+    shownFragments = label;
+    paintRange();
+    if (otherShort) {
+      scrollPending = true;
+      if (scrollFrame) cancelAnimationFrame(scrollFrame);
+      revealRange(REVEAL_TRIES);
+    }
+  }
 
   const wordIndex = (target: EventTarget | null): number => {
     const span = target instanceof Element ? target.closest(".w") : null;
@@ -332,6 +456,7 @@ export function transcriptPanel(api: ProjectApi, stg: Stage, project: ProjectFil
       h("button", { type: "button", class: "btn btn-small", "aria-label": t("pj.tr.next"), title: t("pj.tr.next"), onclick: () => gotoHit(1) }, "↓"),
       count,
     ),
+    rangeBlock,
   );
   const tools = h(
     "details",
@@ -384,7 +509,9 @@ export function transcriptPanel(api: ProjectApi, stg: Stage, project: ProjectFil
   return {
     el,
     update: (jobs) => preview.update(jobs),
+    setRangeTarget,
     dispose: () => {
+      if (scrollFrame) cancelAnimationFrame(scrollFrame);
       window.removeEventListener("mouseup", onMouseUp);
       document.removeEventListener("keydown", onKey);
       stopFollowing();
