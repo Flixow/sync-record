@@ -5,12 +5,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { captionStyleById, layoutCaptions, toAss, withCaptionOverrides } from "../../src/shared/captions.js";
-import { NO_EFFECTS, parseEffects } from "../../src/shared/effects.js";
+import { DEFAULT_SHORT_STYLE, effectsOfShort, NO_EFFECTS, parseEffects } from "../../src/shared/effects.js";
 import { frameMs, type ProjectSource } from "../../src/shared/project.js";
 import { wordsOnSegments } from "../../src/shared/segments.js";
 import { videoTimelineFilter } from "../../src/server/post/conform.js";
 import { audioProgramGraph, parseCaptionOverrides, PROGRAM_FADE_MS } from "../../src/server/post/render.js";
-import { programEffectsGraph, programFrames } from "../../src/server/post/render-effects.js";
+import { endCardGraph, programEffectsGraph, programFrames } from "../../src/server/post/render-effects.js";
 import { layoutVideoGraph } from "../../src/server/post/render-layout.js";
 import { audioInputArgs, isFullRead, MAX_VIDEO_DECODERS, planWindows, sourceSeek, videoInputArgs } from "../../src/server/post/render-windows.js";
 
@@ -275,5 +275,14 @@ describe("the options of a short (S7)", () => {
     expect(bar()).toContain("color=c=0xFFFFFF:");
     expect(bar(null)).toContain("color=c=0xFFFFFF:");
     expect(bar("#12abef")).toContain("color=c=0x12ABEF:");
+  });
+
+  it("draws the end line a short chose on its end card, and the line of the page when it chose none", () => {
+    const clip = { name: "Late tone", style: { ...DEFAULT_SHORT_STYLE, endCard: true, endLine: "Full talk on the channel" } };
+    const effects = effectsOfShort(clip, "the full episode in the description");
+    expect(effects.endCard).toEqual({ title: "Late tone", line: "Full talk on the channel" });
+    expect(endCardGraph("[v]", effects.endCard as NonNullable<typeof effects.endCard>, canvas, FPS).lines.join("\n")).toContain("text='Full talk on the channel'");
+    const page = effectsOfShort({ name: "Late tone", style: { ...DEFAULT_SHORT_STYLE, endCard: true } }, "the full episode in the description");
+    expect(page.endCard?.line).toBe("the full episode in the description");
   });
 });
