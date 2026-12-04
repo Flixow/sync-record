@@ -39,7 +39,7 @@ for ((i=1;i<=$#;i++)); do
     cp "$(dirname "$script")"/*.ass "${capture}/call-$n.ass" 2>/dev/null
   fi
 done
-exec ffmpeg "$@"
+exec "${process.env.SEEK_REAL_FFMPEG ?? "ffmpeg"}" "$@"
 `);
     await chmod(wrapper, 0o755);
     server = await startServer({ POST_MIN_FREE_GB: "0", POST_RETENTION: "keep-all", FFMPEG_PATH: wrapper });
