@@ -4,7 +4,7 @@
 import type { OpenFile, OpenShort } from "./shorts-open.js";
 import { getLang, t, type Lang } from "../i18n/index.js";
 import { formatBytes } from "./storage-math.js";
-import { clockMs } from "./shorts-time.js";
+import { formatClock } from "./time.js";
 
 export type PreviewMode = "file" | "live";
 
@@ -35,5 +35,5 @@ export function whenWords(atMs: number, nowMs: number, lang: Lang = getLang(), t
 
 /** The line under the finished file: format, length, size and when it was rendered. */
 export function fileMeta(file: OpenFile, nowMs: number, lang: Lang = getLang(), timeZone?: string): string {
-  return t(file.audio ? "sp.meta.audio" : "sp.meta.video", { length: clockMs(file.durationMs), size: formatBytes(file.bytes), when: whenWords(file.createdAtMs, nowMs, lang, timeZone) });
+  return t(file.audio ? "sp.meta.audio" : "sp.meta.video", { length: formatClock(file.durationMs), size: formatBytes(file.bytes), when: whenWords(file.createdAtMs, nowMs, lang, timeZone) });
 }

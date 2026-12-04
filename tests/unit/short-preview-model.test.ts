@@ -42,7 +42,7 @@ describe("the words about the file", () => {
   });
 
   it("gives format, length, size and render time of a video, and of an audio file", () => {
-    expect(fileMeta(file, now, "en", "UTC")).toBe("MP4 · 1080×1920 · 0:31 · 2.4 MB · rendered today at 14:32");
-    expect(fileMeta({ ...file, audio: true }, now, "en", "UTC")).toBe("MP3 · 0:31 · 2.4 MB · rendered today at 14:32");
+    expect(fileMeta(file, now, "en", "UTC")).toBe("MP4 · 1080×1920 · 00:31.4 · 2.4 MB · rendered today at 14:32");
+    expect(fileMeta({ ...file, audio: true }, now, "en", "UTC")).toBe("MP3 · 00:31.4 · 2.4 MB · rendered today at 14:32");
   });
 });

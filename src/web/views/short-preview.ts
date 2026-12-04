@@ -316,7 +316,7 @@ export function shortPreview(bridge: PreviewBridge, onView: (view: PreviewView) 
           "div",
           { class: "row sp-actions" },
           h("a", { class: "btn btn-primary", download: file.downloadName, href: file.url, "data-testid": "pj-sh-download" }, t(file.audio ? "sp.download.audio" : "sp.download.video")),
-          file.srtUrl ? h("a", { class: "btn", download: file.srtName, href: file.srtUrl, "data-testid": "pj-sh-srt" }, t("sp.srt")) : null,
+          file.srtUrl ? h("a", { class: "link-button", download: file.srtName, href: file.srtUrl, "data-testid": "pj-sh-srt" }, t("sp.srt")) : null,
         ),
       );
     } else if (active === "message") {
