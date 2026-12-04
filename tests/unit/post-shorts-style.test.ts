@@ -58,7 +58,7 @@ describe("the effect choices of a short", () => {
 
   it("make the effects of the render: the stored hook text (none when empty or switched off) and the stored choices", () => {
     const base = { name: "The cache story", hook: "Nobody expected it." };
-    expect(effectsOfShort(base, "Full episode")).toEqual({ hook: "Nobody expected it.", transitions: "cut", pushIn: false, progressBar: false, endCard: null });
+    expect(effectsOfShort(base, "Full episode")).toEqual({ hook: "Nobody expected it.", transitions: "cut", pushIn: false, progressBar: false, endCard: null, hookMs: 2000, audioFade: false, accent: null });
     expect(effectsOfShort({ ...base, hook: "" }, "Full episode").hook).toBeNull();
     expect(effectsOfShort({ ...base, style: { ...DEFAULT_SHORT_STYLE, hookCard: false } }, "Full episode").hook).toBeNull();
     expect(effectsOfShort({ ...base, style: { ...DEFAULT_SHORT_STYLE, transitions: "crossfade", pushIn: true, progressBar: true, endCard: true } }, "Full episode")).toEqual({
@@ -67,6 +67,9 @@ describe("the effect choices of a short", () => {
       pushIn: true,
       progressBar: true,
       endCard: { title: "The cache story", line: "Full episode" },
+      hookMs: 2000,
+      audioFade: false,
+      accent: null,
     });
   });
 });
