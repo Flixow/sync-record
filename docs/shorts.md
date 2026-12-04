@@ -109,11 +109,13 @@ unchanged). Everything is ffmpeg and libass in the existing render, no new depen
 | # | Effect | Parameter | How |
 | --- | --- | --- | --- |
 | E1 | Caption preset `pop` | `captions: {style: "pop"}` | A caption style (`CAPTION_STYLES`): the spoken word is coloured and scaled to 118 % in 70 ms and back in 130 ms, an ASS `\t` on `\fscx`/`\fscy`. |
-| E2 | Hook card | `hook: "text"` | An opaque box at the top of the safe area over the first 2 s, slid in from the left with `\move` and faded out, in the same ASS file as the captions (`hookCardLayout`, `toAss`). Long text is cut at 90 characters and wrapped to three lines. Without captions the file holds the card alone. |
-| E3 | Join transitions | `transitions: "cut" \| "crossfade" \| "slide"` | Hard cut is the default. `crossfade` overlaps each join by 0.3 s (`xfade=fade`; the sound is faded and delayed per excerpt and mixed, because `acrossfade` after an `asplit` deadlocked the ffmpeg 6.1 of Ubuntu 24.04 in CI), `slide` by 0.25 s rounded to frames, 8 frames at 30 fps (`xfade=slideleft`). The overlap is at most a third of the shortest excerpt, and no overlap for a single stretch. The program is shorter by the overlap of every join; the audio and the picture are shortened by the same number of frames, and `wordsOnSegments(words, segments, overlapMs)` puts the captions on the shortened timeline. |
+| E2 | Hook card | `hook: "text"` | An opaque box at the top of the safe area over the first `effects.hookMs` (2, 3 or 4 s; 2 s by default), slid in from the left with `\move` and faded out, in the same ASS file as the captions (`hookCardLayout`, `toAss`). Long text is cut at 90 characters and wrapped to three lines. Without captions the file holds the card alone. |
+| E3 | Join transitions | `transitions: "cut" \| "crossfade" \| "slide"` | Hard cut is the default. `crossfade` overlaps each join by 0.3 s (`xfade=fade`; the sound is faded and delayed per excerpt and mixed, because `acrossfade` after an `asplit` deadlocked the ffmpeg 6.1 of Ubuntu 24.04 in CI), `slide` by 0.25 s rounded to frames, 8 frames at 30 fps (`xfade=slideleft`). The overlap is at most a third of the shortest excerpt, and no overlap for a single stretch. `xfade` runs over the overlap only: each excerpt is split into a head, a body and a tail, the tail of one excerpt and the head of the next go through `xfade` alone (`offset=0`), and the bodies and the crossed overlaps are concatenated (`overlapJoins`, `render-effects.ts`). The program is shorter by the overlap of every join; the audio and the picture are shortened by the same number of frames, and `wordsOnSegments(words, segments, overlapMs)` puts the captions on the shortened timeline. |
 | E4 | Push-in | `pushIn: true` | `scale` with `eval=frame` from 1.00 to 1.06 over each excerpt and `crop` back to the canvas, centred. |
-| E5 | Progress bar | `progressBar: true` | A white bar at the bottom edge, 10 px at 1080, that grows with `overlay x='-w+w*t/D'` (`drawbox` cannot take time in its width). |
+| E5 | Progress bar | `progressBar: true` | A bar at the bottom edge, 10 px at 1080, white or the short's `effects.accent` colour, that grows with `overlay x='-w+w*t/D'` (`drawbox` cannot take time in its width). |
 | E6 | End card | `endCard: {title, line}` | 1.5 s card (title and a line on a plain background, drawtext, Noto Sans) appended after the last frame, with 1.5 s of silence. Appended, not overlaid: an overlay would hide the last 1.5 s of the short. |
+| E7 | Sound fade | `audioFade: true` | The sound fades in over 0.25 s at the start of the program and out over 0.25 s at its end, after the joins and before the loudness pass (`audioProgramGraph`, `programFadeMs`). |
+| E8 | Caption overrides | `captions: {style, position?, highlight?}` | `position` (`top`, `center`, `bottom`) and `highlight` (`#RRGGBB`) replace those of the caption style (`withCaptionOverrides`, `src/shared/captions.ts`) before the captions are laid out and written. |
 
 Decisions: the transitions and the push-in work on **excerpts**, not on the pieces an episode edit makes of them (`excerptPieces`,
 `src/shared/segments.ts`). A cut of the episode inside one excerpt is a plain cut: no transition, and the push-in runs on across it
@@ -163,6 +165,25 @@ transition or an unknown caption preset (400 `invalid_field`).
 **The limit of the hook text.** The hook card is a box inside the safe area of 9:16 (864 px of 1080 at the top left, 54 px type, at most three
 lines). 70 characters of ordinary prose fill two or three lines; the card itself cuts at 90 characters and three lines, so a text of 70 never gets an
 ellipsis (`tests/unit/post-shorts-style.test.ts` lays out prose, Polish and an all-capitals text at the limit). The field has `maxlength` 70 and a counter.
+
+## Where the render reads its inputs
+
+A short is a few seconds of a long episode, so the render opens each input at the place of the short instead of decoding the episode from its
+start (`src/server/post/render-windows.ts`). Every camera and every conformed audio track gets `-ss <t>` before its `-i` (and `-t` to end
+the read after the window); a camera also gets `-noaccurate_seek`, so the frames from the key frame on come through with timestamps before
+zero and `fps=...:start_time=0` holds the first slot with the last frame before it, exactly as a full read would. The window starts on a
+whole frame, so the output frame grid stays the grid of the episode. The source time of a frame at project time `p` is `(p - offsetMs) * rate`
+(`sourceSeek`); everything that is written on the project timeline (the `trim` frames, `atrim`, the conform retiming through
+`videoTimelineFilter`'s `seek` argument, `tpad`) is shifted by the window start. The decisions about the episode stay on the project time:
+the fades at the ends of the pieces (`range.s > 0`, `range.e < totalMs`) and the scenes. The captions, the hook and the sidecars are on the
+program timeline and do not depend on the windows.
+
+A compilation gets a window per jump (`planWindows`): pieces that follow each other in time with a gap of at most 10 s share one. Each window opens each used camera and track
+once. At most 8 video decoders (windows times cameras) and 6 windows are open at once: over that the neighbours with the smallest gap are merged.
+
+Not seeked, and the same graph as before: a short that starts before 5 s (and so every export of the whole episode), the cameras that a scene
+shows in the studio look (their studio segments lie over the whole camera timeline), the audio of a render with the cleanup (its extra files are
+derived from the full tracks), and the thumbnail, the rough cut and the studio render, which do not pass windows. The loudness pass uses the same inputs and graph, so it is faster and measures the same value.
 
 ## Preview and render
 

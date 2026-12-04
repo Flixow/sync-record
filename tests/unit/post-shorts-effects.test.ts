@@ -52,7 +52,8 @@ describe("transitions and the push-in belong between excerpts", () => {
     // two excerpts: the first is 270 + 90 frames in two pieces (frames of the excerpt, not of the piece), the second 90 frames
     const graph = programEffectsGraph({ label: "[v]", canvas: { width: 1080, height: 1920 }, fps: 30, pieceFrames: [360, 90], overlapFrames: 9, transition: "crossfade", pushIn: true, progressBar: false });
     expect(graph.lines.filter((line) => line.includes("xfade="))).toHaveLength(1);
-    expect(graph.lines.filter((line) => line.includes("trim=start_frame="))).toHaveLength(2);
+    // two trims cut the excerpts out of the program, four more cut each excerpt into its body, the tail of the first and the head of the second (the overlap)
+    expect(graph.lines.filter((line) => line.includes("trim=start_frame="))).toHaveLength(6);
     expect(programFrames([360, 90], 9)).toBe(441);
   });
 
