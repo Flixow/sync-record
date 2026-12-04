@@ -40,15 +40,15 @@ flowchart LR
    Stretches the episode edit removed are left out.
 6. **Validation** (`validateShorts`, `src/shared/shorts.ts`): see the README section "The shorts agent". The length is measured after the episode edit's cuts. Anything invalid is dropped
    whole; if nothing is left, the rules' list stays and the reason is in `llmFailure`.
-7. **Preview in the browser** (no server work, `src/web/views/stage.ts`, `caption-overlay.ts`): the Preview in 9:16 button of a card or a
-   saved short plays the segments in order on the page's player (after the episode's cuts; a jump to the next segment at the end of one,
+7. **Preview in the browser** (no server work, `src/web/views/stage.ts`, `short-preview.ts`, `caption-overlay.ts`): the right column of the Shorts step
+   always shows the open short in 9:16 and its play button plays the segments in order on the page's player (after the episode's cuts; a jump to the next segment at the end of one,
    stop at the end of the last) inside the 9:16 layout preview. Over the picture the overlay draws the caption events that
    `layoutCaptions(wordsOnSegments(...))` gives, at the boxes `captionPlacements` (the placement code behind `captionBoxes`) gives, with the
    style chosen for the short (the default `clean` for a proposal) and, for the first two seconds, the hook card (the short's hook text, laid out by `hookCardLayout` as in the render).
    For a saved short it also draws the effects the person chose, as the browser can ("Preview and render" below).
    It needs the editing copies and the transcript. It differs from the render by the browser's font rendering (no libass), the
    480p pictures, the audio without loudness normalisation and fades, and a jump between segments that can overshoot by one frame.
-   **Rough cut** (`short-preview` job, `src/server/post/short-preview.ts`): ffmpeg joins the segments in the short's order
+   **Rough cut** (`short-preview` job; the page no longer offers it, the always-on preview replaced it, `src/server/post/short-preview.ts`): ffmpeg joins the segments in the short's order
    from the editing copies (480p pictures and the mixed audio) into one 540x960 H.264/AAC file (`previews/<id>.mp4`, `.m4a` for an
    audio-only project). No captions, no loudness pass, no export record. The cut follows the episode edit and the scene layout.
    The editing copies are deleted after an export of the whole episode under the default retention (`keep-exports`), and the rough cuts
@@ -59,6 +59,24 @@ flowchart LR
    the choices of the short, below ("Stored with a short").
 9. **Render** is the existing `render` job with `params.segments` (or `params.range` for a single moment) plus the caption style and the
    vertical preset. Captions and the sidecar `.srt`/`.vtt` follow the short's own timeline.
+
+## The page (Shorts step v2)
+
+Three columns: the transcript, the board (card rail on the left, one open short on the right) and the preview. Files: `src/web/views/clips-panel.ts` (board),
+`short-preview.ts` and `stage.ts` (preview column), `transcript-panel.ts` (range of the open short), `jobs-chip.ts` and `src/web/lib/jobs-stream.ts` (progress),
+`src/web/lib/shorts-model.ts` and `shorts-time.ts` (the pure parts), the contract between the columns in `src/web/lib/shorts-open.ts`.
+
+- **State of a short** (`shortView`): "Ready" only when the newest finished render job has an export record with `exists: true`; a finished render whose
+  file is gone is "File removed" (button "Render again"). A queued or running job wins; a cancelled one is ignored. The finished file plays from
+  `api.mediaUrl(record.file)` in the preview column, with **Download MP4** (a real `<a download>`; there is no share or public link) and the caption sidecar when the render burned captions in.
+- **Changed since the render**: `renderParamsOf` builds the params of the `render` job (captions `{style, position?, highlight?}`, `effects` with `hookMs`, `audioFade`, `accent`, `endCard.line`, range or segments);
+  the click and the test use the same function, and every param the page sends is compared with the same param of the job's `params`. A current file says "The file is up to date." and has no render button.
+- **Time**: before the click `estimateRenderMs(input, settings.renderCalibration ?? 1)` rounded by `roundEstimate`; during the render the server's `job.timing` rounded by `roundEta`
+  ("about 0:15 left", "a few seconds left", "starts in about 0:40"); the encode fraction 0.10..0.98 is shown as 0..100 %. "Prepare preview · about 1:30" uses `estimateConformMs`.
+- **Several shorts**: "Render approved (N)" queues one job per approved short without a file or with changes after the render; the message gives the sum of the estimates.
+  "Delete short" has no confirmation and a toast "Undo" for 10 s.
+- **Range of a short** is edited in the transcript: click a word, then "Start here" or "End here" (`RangeTarget.setEdge`).
+- **Progress**: `GET <project>/events` (server-sent events, the media token in the query) carries `{ jobs: JobRecord[] }`; `openJobsStream` falls back to polling every 1.5 s when `EventSource` is missing or errors.
 
 ## `shorts-proposals.json`
 
