@@ -29,7 +29,9 @@ describe("effects parameters", () => {
   it("reads the defaults as no effect and refuses values it cannot honour", () => {
     expect(parseEffects(undefined)).toEqual(NO_EFFECTS);
     expect(parseEffects({})).toEqual(NO_EFFECTS);
-    expect(parseEffects({ hook: "Listen", transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T", line: "L" } })).toEqual({ hook: "Listen", transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T", line: "L" } });
+    expect(parseEffects({ hook: "Listen", transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T", line: "L" } })).toEqual({ hook: "Listen", transitions: "slide", pushIn: true, progressBar: true, endCard: { title: "T", line: "L" }, hookMs: 2000, audioFade: false, accent: null });
+    expect(parseEffects({ hookMs: 4000, audioFade: true, accent: "#ffe14d" })).toMatchObject({ hookMs: 4000, audioFade: true, accent: "#FFE14D" });
+    for (const bad of [{ hookMs: 2500 }, { accent: "#fff" }, { audioFade: "on" }]) expect(() => parseEffects(bad)).toThrow();
     for (const bad of ["x", [], { transitions: "wipe" }, { pushIn: "yes" }, { hook: "" }, { hook: "x".repeat(200) }, { endCard: { title: "T" } }, { unknown: true }]) {
       expect(() => parseEffects(bad), JSON.stringify(bad)).toThrow();
     }
@@ -50,7 +52,8 @@ describe("transitions and the push-in belong between excerpts", () => {
     // two excerpts: the first is 270 + 90 frames in two pieces (frames of the excerpt, not of the piece), the second 90 frames
     const graph = programEffectsGraph({ label: "[v]", canvas: { width: 1080, height: 1920 }, fps: 30, pieceFrames: [360, 90], overlapFrames: 9, transition: "crossfade", pushIn: true, progressBar: false });
     expect(graph.lines.filter((line) => line.includes("xfade="))).toHaveLength(1);
-    expect(graph.lines.filter((line) => line.includes("trim=start_frame="))).toHaveLength(2);
+    // two trims cut the excerpts out of the program, four more cut each excerpt into its body, the tail of the first and the head of the second (the overlap)
+    expect(graph.lines.filter((line) => line.includes("trim=start_frame="))).toHaveLength(6);
     expect(programFrames([360, 90], 9)).toBe(441);
   });
 

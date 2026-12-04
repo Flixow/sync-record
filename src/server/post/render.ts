@@ -1,8 +1,8 @@
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { TranscriptFile } from "../../shared/transcript.js";
-import { captionFilter, captionSidecars, captionStyleById, layoutCaptions, toAss } from "../../shared/captions.js";
-import { END_CARD_MS, HOOK_CARD_MS, joinOverlapFrames, NO_EFFECTS, parseEffects, type ShortEffects } from "../../shared/effects.js";
+import { captionFilter, captionSidecars, captionStyleById, layoutCaptions, toAss, withCaptionOverrides, type CaptionOverrides } from "../../shared/captions.js";
+import { CAPTION_POSITIONS, END_CARD_MS, joinOverlapFrames, NO_EFFECTS, parseColor, parseEffects, type CaptionPosition, type ShortEffects } from "../../shared/effects.js";
 import { complement, keptRanges, normalize, type Edl, type Range } from "../../shared/edl.js";
 import type { Background } from "../../shared/layout.js";
 import { remapScenes, type Scene } from "../../shared/scenes.js";
@@ -20,11 +20,13 @@ import { cardsOf, layoutSources, resolveScenes } from "./layout-plan.js";
 import { FONTS_DIR, layoutVideoGraph } from "./render-layout.js";
 import { readScenes } from "./scenes-store.js";
 import { addExport } from "./exports.js";
+import { dropAfterExport } from "./retention.js";
 import { ffmpeg, runTool, type ToolContext } from "./exec.js";
 import type { JobContext } from "./jobs.js";
 import type { ProjectStore } from "./projects.js";
 import { FADE_MS } from "./render-audio.js";
 import { endCardGraph, programEffectsGraph, programFrames } from "./render-effects.js";
+import { audioInputArgs, isFullRead, planWindows, videoInputArgs, type SeekWindow } from "./render-windows.js";
 
 export interface RenderDeps {
   config: Config;
@@ -61,20 +63,49 @@ export function snapRanges(kept: Range[], fps: number): Range[] {
 
 const sec = (ms: number): string => (ms / 1000).toFixed(6);
 
+/** One opening of the audio inputs (see render-windows.ts): the pieces `kept[first .. first + count)`, the graph lines that prepare its tracks and their labels. */
+export interface AudioWindow {
+  first: number;
+  count: number;
+  /** Project time of the start of the window's inputs, ms: the pieces are cut at `range - originMs`. */
+  originMs: number;
+  lines: string[];
+  labels: string[];
+}
+
+export interface AudioProgramOptions {
+  /** One opening of the inputs per window; absent: every piece is cut from the one mix of the whole recording. */
+  windows?: AudioWindow[];
+  /** Fade the program in at its start and out at its end over this many ms (a short's `audioFade`), after the join and before the loudness. */
+  programFadeMs?: number;
+}
+
 /**
  * Audio of the program: every conformed track mixed, cut to the kept ranges with a short fade on every join, as
  * stereo. With `overlapMs` the joins are crossfades of that length (the pieces overlap: the program is shorter by that much per
- * join). Returns the graph text and the label of its output.
+ * join). Returns the graph text and the label of its output. The fades at the ends of the pieces are decided on the project time
+ * (`range.s > 0`, `range.e < totalMs`), whatever the window the piece is cut from.
  */
-export function audioProgramGraph(inputs: number, kept: Range[], totalMs: number, fadeMs = FADE_MS, wired?: { lines: string[]; labels: string[] }, overlapMs = 0, sizes?: number[]): { graph: string; label: string } {
-  const lines: string[] = [...(wired?.lines ?? [])];
-  const pads = wired?.labels ?? Array.from({ length: inputs }, (_, i) => `[${i}:a]`);
-  const mix = inputs === 1 ? `${pads[0]}alimiter=limit=0.95[mix]` : `${pads.join("")}amix=inputs=${inputs}:normalize=0:duration=longest,alimiter=limit=0.95[mix]`;
-  lines.push(mix);
-  if (kept.length === 1) {
-    lines.push(`[mix]atrim=start=${sec((kept[0] as Range).s)}:end=${sec((kept[0] as Range).e)},asetpts=PTS-STARTPTS[cat]`);
-  } else {
-    lines.push(`[mix]asplit=${kept.length}${kept.map((_, i) => `[s${i}]`).join("")}`);
+export function audioProgramGraph(inputs: number, kept: Range[], totalMs: number, fadeMs = FADE_MS, wired?: { lines: string[]; labels: string[] }, overlapMs = 0, sizes?: number[], options: AudioProgramOptions = {}): { graph: string; label: string } {
+  const lines: string[] = [];
+  const windows: AudioWindow[] = options.windows ?? [{ first: 0, count: kept.length, originMs: 0, lines: wired?.lines ?? [], labels: wired?.labels ?? Array.from({ length: inputs }, (_, i) => `[${i}:a]`) }];
+  const originOf = (piece: number): number => windows.find((window) => piece >= window.first && piece < window.first + window.count)?.originMs ?? 0;
+  windows.forEach((window, k) => {
+    lines.push(...window.lines);
+    const label = windows.length === 1 ? "mix" : `mix${k}`;
+    const pads = window.labels;
+    lines.push(pads.length === 1 ? `${pads[0]}alimiter=limit=0.95[${label}]` : `${pads.join("")}amix=inputs=${pads.length}:normalize=0:duration=longest,alimiter=limit=0.95[${label}]`);
+    if (kept.length === 1) {
+      lines.push(`[${label}]atrim=start=${sec((kept[0] as Range).s - window.originMs)}:end=${sec((kept[0] as Range).e - window.originMs)},asetpts=PTS-STARTPTS[cat]`);
+    } else if (window.count === 1) {
+      lines.push(`[${label}]anull[s${window.first}]`);
+    } else {
+      lines.push(`[${label}]asplit=${window.count}${Array.from({ length: window.count }, (_, i) => `[s${window.first + i}]`).join("")}`);
+    }
+  });
+  // the length of the program: where the last excerpt ends
+  let programMs = (kept[0] as Range).e - (kept[0] as Range).s;
+  if (kept.length > 1) {
     // The pieces of one excerpt (a cut of the episode inside it) meet in a plain cut; only the excerpts overlap at a transition.
     const groups: Range[][] = [];
     let at = 0;
@@ -95,7 +126,8 @@ export function audioProgramGraph(inputs: number, kept: Range[], totalMs: number
       group.forEach((range, k) => {
         const i = index++;
         const fade = Math.min(fadeMs, length(range) / 2);
-        const f = [`atrim=start=${sec(range.s)}:end=${sec(range.e)}`, "asetpts=PTS-STARTPTS"];
+        const origin = originOf(i);
+        const f = [`atrim=start=${sec(range.s - origin)}:end=${sec(range.e - origin)}`, "asetpts=PTS-STARTPTS"];
         // a piece fades at a plain cut and at the ends of the program; where the excerpts overlap, the excerpt fades over the overlap instead
         // (the same linear crossfade as acrossfade, without it: acrossfade after an asplit deadlocks ffmpeg 6.1)
         if (fade > 0 && range.s > 0 && (!overlapping || k > 0 || g === 0)) f.push(`afade=t=in:st=0:d=${sec(fade)}`);
@@ -112,8 +144,11 @@ export function audioProgramGraph(inputs: number, kept: Range[], totalMs: number
       joined.push(`[g${g}]`);
     });
     lines.push(overlapping ? `${joined.join("")}amix=inputs=${joined.length}:normalize=0:duration=longest[cat]` : `${joined.join("")}concat=n=${joined.length}:v=0:a=1[cat]`);
+    programMs = (starts[starts.length - 1] as number) + (groupMs[groupMs.length - 1] as number);
   }
-  lines.push("[cat]pan=stereo|c0=c0|c1=c0[stereo]");
+  const fadeProgram = options.programFadeMs ?? 0;
+  const faded = fadeProgram > 0 ? `afade=t=in:st=0:d=${sec(fadeProgram)},afade=t=out:st=${sec(Math.max(0, programMs - fadeProgram))}:d=${sec(fadeProgram)},` : "";
+  lines.push(`[cat]${faded}pan=stereo|c0=c0|c1=c0[stereo]`);
   return { graph: lines.join(";\n"), label: "[stereo]" };
 }
 
@@ -216,6 +251,47 @@ export async function audioProgramInputs(project: ProjectFile, dir: string, audi
 }
 
 /**
+ * The audio inputs of a seeked render: every conformed track opened once per window with `-ss` at the window start, and the lines that lift
+ * the quiet microphones, for each window. Without the cleanup (its extra files are derived from the full tracks, so a render with the cleanup reads them whole).
+ */
+export async function audioWindowInputs(project: ProjectFile, dir: string, audioSources: ProjectSource[], windows: SeekWindow[]): Promise<{ inputs: RenderInput[]; windows: AudioWindow[] }> {
+  const { boosts } = await microphoneLevels(project, dir);
+  const inputs: RenderInput[] = [];
+  const opened: AudioWindow[] = windows.map((window) => {
+    const args = audioInputArgs(window);
+    const lines: string[] = [];
+    const labels: string[] = [];
+    audioSources.forEach((source) => {
+      const pad = `[${inputs.length}:a]`;
+      inputs.push({ file: path.join(dir, source.audio?.file ?? ""), ...(args.length > 0 ? { args } : {}) });
+      const boost = boosts.get(source.id) ?? 0;
+      if (boost > 0) {
+        lines.push(`${pad}${boostFilter(boost)}[bo${inputs.length - 1}]`);
+        labels.push(`[bo${inputs.length - 1}]`);
+      } else labels.push(pad);
+    });
+    return { first: window.first, count: window.count, originMs: window.originMs, lines, labels };
+  });
+  return { inputs, windows: opened };
+}
+
+/** The length of the fade at the start and the end of the sound of a short with `audioFade`, ms. */
+export const PROGRAM_FADE_MS = 250;
+
+/** The caption overrides of a render request (`captions.position`, `captions.highlight`); throws on a value the render cannot honour. */
+export function parseCaptionOverrides(value: unknown): CaptionOverrides {
+  if (typeof value !== "object" || value === null) return {};
+  const o = value as Record<string, unknown>;
+  const out: CaptionOverrides = {};
+  if (o.position !== undefined) {
+    if (typeof o.position !== "string" || !(CAPTION_POSITIONS as readonly string[]).includes(o.position)) throw new Error("invalid captions.position");
+    out.position = o.position as CaptionPosition;
+  }
+  if (o.highlight !== undefined) out.highlight = parseColor(o.highlight, "captions.highlight");
+  return out;
+}
+
+/**
  * Export: cuts the edit into the program, normalises the loudness (two passes) and encodes one file per preset into
  * `exports/<job id>/`. Audio comes from the conformed tracks, video from the original recording conformed at full size.
  */
@@ -263,9 +339,24 @@ export function renderHandler(deps: RenderDeps) {
     };
     const loudnessOn = job.params.normalize !== false;
 
+    // Where the inputs are read: a short from late in the episode opens each input at its own place (render-windows.ts); the graph keeps the project time
+    // for every decision about the episode (the fades at the ends of the pieces, the scenes, the captions) and only the source side is moved.
+    const windows = planWindows(kept, fps, preset.kind === "video" ? project.sources.filter((source) => source.hasVideo).length : 0);
+    const seeked = !isFullRead(windows);
     const cleanDir = path.join(dir, "tmp", `${job.id}-clean`);
-    const { inputs, wired } = await audioProgramInputs(project, dir, audioSources, parseClean(job.params.clean, deps.config), cleanDir);
-    const audio = audioProgramGraph(audioSources.length, kept, project.durationMs, undefined, wired, overlapMs, sizes);
+    const clean = parseClean(job.params.clean, deps.config);
+    let inputs: RenderInput[];
+    let audio: { graph: string; label: string };
+    const programFadeMs = effects.audioFade ? PROGRAM_FADE_MS : 0;
+    if (seeked && !clean) {
+      const opened = await audioWindowInputs(project, dir, audioSources, windows);
+      inputs = opened.inputs;
+      audio = audioProgramGraph(audioSources.length, kept, project.durationMs, undefined, undefined, overlapMs, sizes, { windows: opened.windows, programFadeMs });
+    } else {
+      const base = await audioProgramInputs(project, dir, audioSources, clean, cleanDir);
+      inputs = base.inputs;
+      audio = audioProgramGraph(audioSources.length, kept, project.durationMs, undefined, base.wired, overlapMs, sizes, { programFadeMs });
+    }
     let measured: Measured | null = null;
     ctx.progress(0.01, "loudness");
     if (loudnessOn) measured = await measureLoudness(ctx, deps, dir, inputs, audio.graph, audio.label, target);
@@ -293,15 +384,24 @@ export function renderHandler(deps: RenderDeps) {
     if (preset.kind === "video") {
       const scenes = await programScenes(project, dir, kept, job.params.source, segments !== null);
       const used = new Set(scenes.flatMap((scene) => scene.sources));
-      const videoInputs: { source: ProjectSource; input: number }[] = [];
+      // a short (cut from segments) is checked in plain tiles in its preview, so its export is plain as well
+      const studioCameras = new Set(segments ? [] : scenes.filter((scene) => scene.look === "studio").flatMap((scene) => scene.sources));
+      // each camera is opened once per window; one that a scene shows in the studio look is read whole (its studio segments lie over the whole camera timeline)
+      const videoInputs: { source: ProjectSource; input: number; window?: number }[] = [];
       for (const source of project.sources.filter((item) => item.hasVideo && used.has(item.id))) {
-        inputs.push({ file: await deps.store.localSource(job.sid, source.sourceKey, source.id) });
-        videoInputs.push({ source, input: inputs.length - 1 });
+        const file = await deps.store.localSource(job.sid, source.sourceKey, source.id);
+        if (seeked && !studioCameras.has(source.id)) {
+          windows.forEach((window, index) => {
+            inputs.push({ file, args: videoInputArgs(source, window) });
+            videoInputs.push({ source, input: inputs.length - 1, window: index });
+          });
+        } else {
+          inputs.push({ file });
+          videoInputs.push({ source, input: inputs.length - 1 });
+        }
       }
       // the studio recordings of the cameras that a scene shows in the studio look; the rest of the project's studio files are never opened
       const studioInputs: { source: StudioSegment; input: number }[] = [];
-      // a short (cut from segments) is checked in plain tiles in its preview, so its export is plain as well
-      const studioCameras = new Set(segments ? [] : scenes.filter((scene) => scene.look === "studio").flatMap((scene) => scene.sources));
       for (const segment of studioSegments(project.sources)) {
         if (segment.studio.cameraId === null || !studioCameras.has(segment.studio.cameraId)) continue;
         inputs.push({ file: await deps.store.localSource(job.sid, segment.sourceKey, segment.id) });
@@ -310,24 +410,25 @@ export function renderHandler(deps: RenderDeps) {
       const saved = await readScenes(dir);
       const aspect = presetAspect(preset);
       const background: Background = saved.rev === 0 && aspect !== "16:9" ? { kind: "blur", sigma: 40 } : saved.background;
-      const video = layoutVideoGraph({ inputs: videoInputs, studio: studioInputs, cards: cardsOf(project).filter((card) => used.has(card.id)).map((card) => ({ id: card.id, name: card.name })), canvas: { width: preset.width, height: preset.height }, fps: preset.fps, scenes, kept, totalMs: project.durationMs, background });
+      const video = layoutVideoGraph({ inputs: videoInputs, studio: studioInputs, cards: cardsOf(project).filter((card) => used.has(card.id)).map((card) => ({ id: card.id, name: card.name })), canvas: { width: preset.width, height: preset.height }, fps: preset.fps, scenes, kept, totalMs: project.durationMs, background, ...(videoInputs.some((item) => item.window !== undefined) ? { windows } : {}) });
       graph += `;\n${video.graph}`;
       videoLabel = video.label;
-      const shaped = programEffectsGraph({ label: videoLabel, canvas: { width: preset.width, height: preset.height }, fps: preset.fps, pieceFrames, overlapFrames, transition: effects.transitions, pushIn: effects.pushIn, progressBar: effects.progressBar });
+      const shaped = programEffectsGraph({ label: videoLabel, canvas: { width: preset.width, height: preset.height }, fps: preset.fps, pieceFrames, overlapFrames, transition: effects.transitions, pushIn: effects.pushIn, progressBar: effects.progressBar, barColor: effects.accent });
       if (shaped.lines.length > 0) graph += `;\n${shaped.lines.join(";\n")}`;
       videoLabel = shaped.label;
       const captionsParam = job.params.captions;
       const captionsOn = captionsParam !== undefined && captionsParam !== null && captionsParam !== false;
       if (captionsOn || effects.hook !== null) {
         const styleId = !captionsOn ? "clean" : typeof captionsParam === "object" && captionsParam !== null && typeof (captionsParam as Record<string, unknown>).style === "string" ? String((captionsParam as Record<string, unknown>).style) : "clean";
-        const style = captionStyleById(styleId);
-        if (!style) throw new Error(`unknown caption style ${styleId}`);
+        const picked = captionStyleById(styleId);
+        if (!picked) throw new Error(`unknown caption style ${styleId}`);
+        const style = withCaptionOverrides(picked, parseCaptionOverrides(captionsOn ? captionsParam : undefined));
         const transcript = await readTranscript(dir);
         const canvas = { width: preset.width, height: preset.height };
         // the hook card is part of the same ASS file; without captions the file holds the card alone
         const events = captionsOn ? layoutCaptions(programWords(transcript.words), canvas, style, { removed }) : [];
         const ass = path.join(dir, "tmp", `${job.id}-captions.ass`);
-        await writeFile(ass, toAss(events, canvas, style, effects.hook !== null ? { hook: { text: effects.hook, startMs: 0, endMs: HOOK_CARD_MS } } : {}));
+        await writeFile(ass, toAss(events, canvas, style, effects.hook !== null ? { hook: { text: effects.hook, startMs: 0, endMs: effects.hookMs } } : {}));
         graph += `;\n${videoLabel}${captionFilter(ass, FONTS_DIR)}[vcap]`;
         videoLabel = "[vcap]";
         cleanup.push(ass);
@@ -366,7 +467,7 @@ export function renderHandler(deps: RenderDeps) {
       await writeFile(path.join(outDir, `export-${preset.id}${clipTag}.vtt`), sidecars.vtt);
     }
     await addExport(dir, { id: job.id, preset: preset.id, file: path.join("exports", job.id, base), bytes: info.size, durationMs: Math.round(programMs), createdAtMs: Date.now(), loudnessLufs: loudnessOn ? target.lufs : null, edlRev: edl.rev });
-    if (deps.config.post.retention === "keep-exports") await deps.store.dropIntermediates(job.sid, "proxies").catch(() => undefined);
+    await dropAfterExport(deps.store, job.sid, deps.config.post.retention, job.params.clip);
     return { file: path.join("exports", job.id, base), bytes: info.size, keptMs: programMs, wallMs: Date.now() - startedAt, measured };
   };
 }

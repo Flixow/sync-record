@@ -1,0 +1,14 @@
+/* The range of the open short in the transcript column: the block at the top and the highlight of its words. */
+.tr-short { border: 1px solid rgb(30 64 175 / 25%); background: rgb(219 234 254 / 70%); border-radius: var(--r-base); padding: 0.5rem 0.6rem; display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.84rem; }
+.tr-short[hidden] { display: none; }
+.tr-short .hint { font-size: 0.78rem; }
+.tr-short-name { font-weight: 650; color: var(--brand-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tr-short-frags { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tr-short-msg { margin: 0; color: var(--danger); font-size: 0.8rem; }
+.tr-short-msg:empty { display: none; }
+.transcript .turn[data-in]:not(.now) { border-left-color: var(--brand); background: rgb(37 99 235 / 7%); }
+.transcript .w.in:not(.now):not(.sel) { background: rgb(37 99 235 / 13%); }
+.transcript .w.edge-s { box-shadow: inset 3px 0 0 var(--brand); }
+.transcript .w.edge-e { box-shadow: inset -3px 0 0 var(--brand); }
+.transcript .w.edge-s.edge-e { box-shadow: inset 3px 0 0 var(--brand), inset -3px 0 0 var(--brand); }
+.transcript .w.sel.edge-s, .transcript .w.sel.edge-e { box-shadow: 0 0 0 1px var(--brand); }

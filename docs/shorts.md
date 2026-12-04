@@ -40,24 +40,43 @@ flowchart LR
    Stretches the episode edit removed are left out.
 6. **Validation** (`validateShorts`, `src/shared/shorts.ts`): see the README section "The shorts agent". The length is measured after the episode edit's cuts. Anything invalid is dropped
    whole; if nothing is left, the rules' list stays and the reason is in `llmFailure`.
-7. **Preview in the browser** (no server work, `src/web/views/stage.ts`, `caption-overlay.ts`): the Preview in 9:16 button of a card or a
-   saved short plays the segments in order on the page's player (after the episode's cuts; a jump to the next segment at the end of one,
+7. **Preview in the browser** (no server work, `src/web/views/stage.ts`, `short-preview.ts`, `caption-overlay.ts`): the right column of the Shorts step
+   always shows the open short in 9:16 and its play button plays the segments in order on the page's player (after the episode's cuts; a jump to the next segment at the end of one,
    stop at the end of the last) inside the 9:16 layout preview. Over the picture the overlay draws the caption events that
    `layoutCaptions(wordsOnSegments(...))` gives, at the boxes `captionPlacements` (the placement code behind `captionBoxes`) gives, with the
    style chosen for the short (the default `clean` for a proposal) and, for the first two seconds, the hook card (the short's hook text, laid out by `hookCardLayout` as in the render).
    For a saved short it also draws the effects the person chose, as the browser can ("Preview and render" below).
    It needs the editing copies and the transcript. It differs from the render by the browser's font rendering (no libass), the
    480p pictures, the audio without loudness normalisation and fades, and a jump between segments that can overshoot by one frame.
-   **Rough cut** (`short-preview` job, `src/server/post/short-preview.ts`): ffmpeg joins the segments in the short's order
+   **Rough cut** (`short-preview` job; the page no longer offers it, the always-on preview replaced it, `src/server/post/short-preview.ts`): ffmpeg joins the segments in the short's order
    from the editing copies (480p pictures and the mixed audio) into one 540x960 H.264/AAC file (`previews/<id>.mp4`, `.m4a` for an
    audio-only project). No captions, no loudness pass, no export record. The cut follows the episode edit and the scene layout.
-   The editing copies are deleted after an export under the default retention (`keep-exports`), and the rough cuts with them;
-   **Prepare again** on the details step brings them back.
+   The editing copies are deleted after an export of the whole episode under the default retention (`keep-exports`), and the rough cuts
+   with them, unless the episode has shorts in work (a saved `clips.json`); the render of a short never deletes them
+   (`src/server/post/retention.ts`). **Prepare again** on the details step, or "Przygotuj podgląd" in the Shorts step, brings them back.
 8. **Approve** saves a clip project (`clips.json`): `{ id, parentSid, s, e, preset, name, hook, style?, segments? }`. `s`/`e` are where the
    short lies in the recording; `segments` (two or more, in playing order) is present only for a compilation. `hook` and `style` are
    the choices of the short, below ("Stored with a short").
 9. **Render** is the existing `render` job with `params.segments` (or `params.range` for a single moment) plus the caption style and the
    vertical preset. Captions and the sidecar `.srt`/`.vtt` follow the short's own timeline.
+
+## The page (Shorts step v2)
+
+Three columns: the transcript, the board (card rail on the left, one open short on the right) and the preview. Files: `src/web/views/clips-panel.ts` (board),
+`short-preview.ts` and `stage.ts` (preview column), `transcript-panel.ts` (range of the open short), `jobs-chip.ts` and `src/web/lib/jobs-stream.ts` (progress),
+`src/web/lib/shorts-model.ts` and `shorts-time.ts` (the pure parts), the contract between the columns in `src/web/lib/shorts-open.ts`.
+
+- **State of a short** (`shortView`): "Ready" only when the newest finished render job has an export record with `exists: true`; a finished render whose
+  file is gone is "File removed" (button "Render again"). A queued or running job wins; a cancelled one is ignored. The finished file plays from
+  `api.mediaUrl(record.file)` in the preview column, with **Download MP4** (a real `<a download>`; there is no share or public link) and the caption sidecar when the render burned captions in.
+- **Changed since the render**: `renderParamsOf` builds the params of the `render` job (captions `{style, position?, highlight?}`, `effects` with `hookMs`, `audioFade`, `accent`, `endCard.line`, range or segments);
+  the click and the test use the same function, and every param the page sends is compared with the same param of the job's `params`. A current file says "The file is up to date." and has no render button.
+- **Time**: before the click `estimateRenderMs(input, settings.renderCalibration ?? 1)` rounded by `roundEstimate`; during the render the server's `job.timing` rounded by `roundEta`
+  ("about 0:15 left", "a few seconds left", "starts in about 0:40"); the encode fraction 0.10..0.98 is shown as 0..100 %. "Prepare preview · about 1:30" uses `estimateConformMs`.
+- **Several shorts**: "Render approved (N)" queues one job per approved short without a file or with changes after the render; the message gives the sum of the estimates.
+  "Delete short" has no confirmation and a toast "Undo" for 10 s.
+- **Range of a short** is edited in the transcript: click a word, then "Start here" or "End here" (`RangeTarget.setEdge`).
+- **Progress**: `GET <project>/events` (server-sent events, the media token in the query) carries `{ jobs: JobRecord[] }`; `openJobsStream` falls back to polling every 1.5 s when `EventSource` is missing or errors.
 
 ## `shorts-proposals.json`
 
@@ -108,11 +127,13 @@ unchanged). Everything is ffmpeg and libass in the existing render, no new depen
 | # | Effect | Parameter | How |
 | --- | --- | --- | --- |
 | E1 | Caption preset `pop` | `captions: {style: "pop"}` | A caption style (`CAPTION_STYLES`): the spoken word is coloured and scaled to 118 % in 70 ms and back in 130 ms, an ASS `\t` on `\fscx`/`\fscy`. |
-| E2 | Hook card | `hook: "text"` | An opaque box at the top of the safe area over the first 2 s, slid in from the left with `\move` and faded out, in the same ASS file as the captions (`hookCardLayout`, `toAss`). Long text is cut at 90 characters and wrapped to three lines. Without captions the file holds the card alone. |
-| E3 | Join transitions | `transitions: "cut" \| "crossfade" \| "slide"` | Hard cut is the default. `crossfade` overlaps each join by 0.3 s (`xfade=fade`; the sound is faded and delayed per excerpt and mixed, because `acrossfade` after an `asplit` deadlocked the ffmpeg 6.1 of Ubuntu 24.04 in CI), `slide` by 0.25 s rounded to frames, 8 frames at 30 fps (`xfade=slideleft`). The overlap is at most a third of the shortest excerpt, and no overlap for a single stretch. The program is shorter by the overlap of every join; the audio and the picture are shortened by the same number of frames, and `wordsOnSegments(words, segments, overlapMs)` puts the captions on the shortened timeline. |
+| E2 | Hook card | `hook: "text"` | An opaque box at the top of the safe area over the first `effects.hookMs` (2, 3 or 4 s; 2 s by default), slid in from the left with `\move` and faded out, in the same ASS file as the captions (`hookCardLayout`, `toAss`). Long text is cut at 90 characters and wrapped to three lines. Without captions the file holds the card alone. |
+| E3 | Join transitions | `transitions: "cut" \| "crossfade" \| "slide"` | Hard cut is the default. `crossfade` overlaps each join by 0.3 s (`xfade=fade`; the sound is faded and delayed per excerpt and mixed, because `acrossfade` after an `asplit` deadlocked the ffmpeg 6.1 of Ubuntu 24.04 in CI), `slide` by 0.25 s rounded to frames, 8 frames at 30 fps (`xfade=slideleft`). The overlap is at most a third of the shortest excerpt, and no overlap for a single stretch. `xfade` runs over the overlap only: each excerpt is split into a head, a body and a tail, the tail of one excerpt and the head of the next go through `xfade` alone (`offset=0`), and the bodies and the crossed overlaps are concatenated (`overlapJoins`, `render-effects.ts`). The program is shorter by the overlap of every join; the audio and the picture are shortened by the same number of frames, and `wordsOnSegments(words, segments, overlapMs)` puts the captions on the shortened timeline. |
 | E4 | Push-in | `pushIn: true` | `scale` with `eval=frame` from 1.00 to 1.06 over each excerpt and `crop` back to the canvas, centred. |
-| E5 | Progress bar | `progressBar: true` | A white bar at the bottom edge, 10 px at 1080, that grows with `overlay x='-w+w*t/D'` (`drawbox` cannot take time in its width). |
+| E5 | Progress bar | `progressBar: true` | A bar at the bottom edge, 10 px at 1080, white or the short's `effects.accent` colour, that grows with `overlay x='-w+w*t/D'` (`drawbox` cannot take time in its width). |
 | E6 | End card | `endCard: {title, line}` | 1.5 s card (title and a line on a plain background, drawtext, Noto Sans) appended after the last frame, with 1.5 s of silence. Appended, not overlaid: an overlay would hide the last 1.5 s of the short. |
+| E7 | Sound fade | `audioFade: true` | The sound fades in over 0.25 s at the start of the program and out over 0.25 s at its end, after the joins and before the loudness pass (`audioProgramGraph`, `programFadeMs`). |
+| E8 | Caption overrides | `captions: {style, position?, highlight?}` | `position` (`top`, `center`, `bottom`) and `highlight` (`#RRGGBB`) replace those of the caption style (`withCaptionOverrides`, `src/shared/captions.ts`) before the captions are laid out and written. |
 
 Decisions: the transitions and the push-in work on **excerpts**, not on the pieces an episode edit makes of them (`excerptPieces`,
 `src/shared/segments.ts`). A cut of the episode inside one excerpt is a plain cut: no transition, and the push-in runs on across it
@@ -163,6 +184,25 @@ transition or an unknown caption preset (400 `invalid_field`).
 lines). 70 characters of ordinary prose fill two or three lines; the card itself cuts at 90 characters and three lines, so a text of 70 never gets an
 ellipsis (`tests/unit/post-shorts-style.test.ts` lays out prose, Polish and an all-capitals text at the limit). The field has `maxlength` 70 and a counter.
 
+## Where the render reads its inputs
+
+A short is a few seconds of a long episode, so the render opens each input at the place of the short instead of decoding the episode from its
+start (`src/server/post/render-windows.ts`). Every camera and every conformed audio track gets `-ss <t>` before its `-i` (and `-t` to end
+the read after the window); a camera also gets `-noaccurate_seek`, so the frames from the key frame on come through with timestamps before
+zero and `fps=...:start_time=0` holds the first slot with the last frame before it, exactly as a full read would. The window starts on a
+whole frame, so the output frame grid stays the grid of the episode. The source time of a frame at project time `p` is `(p - offsetMs) * rate`
+(`sourceSeek`); everything that is written on the project timeline (the `trim` frames, `atrim`, the conform retiming through
+`videoTimelineFilter`'s `seek` argument, `tpad`) is shifted by the window start. The decisions about the episode stay on the project time:
+the fades at the ends of the pieces (`range.s > 0`, `range.e < totalMs`) and the scenes. The captions, the hook and the sidecars are on the
+program timeline and do not depend on the windows.
+
+A compilation gets a window per jump (`planWindows`): pieces that follow each other in time with a gap of at most 10 s share one. Each window opens each used camera and track
+once. At most 8 video decoders (windows times cameras) and 6 windows are open at once: over that the neighbours with the smallest gap are merged.
+
+Not seeked, and the same graph as before: a short that starts before 5 s (and so every export of the whole episode), the cameras that a scene
+shows in the studio look (their studio segments lie over the whole camera timeline), the audio of a render with the cleanup (its extra files are
+derived from the full tracks), and the thumbnail, the rough cut and the studio render, which do not pass windows. The loudness pass uses the same inputs and graph, so it is faster and measures the same value.
+
 ## Preview and render
 
 The 9:16 preview in the browser (no server render) draws the effects a short has chosen. It approximates the render; the step says so in one
@@ -179,6 +219,30 @@ line (the hint in the Effects fold) and this is the list of the differences:
 | End card | A still card with the title (cut at 48 characters, as the file does) and the line for 1.5 s after the last excerpt, the sound stopped; wrapped, not shrunk to one line | Drawn with drawtext on a plain background, 1.5 s of silence |
 | Sound | The page's player on the mix: no loudness normalisation, no fades, no overlap at joins | Normalised, faded, overlapping at transitions |
 | Length | The sum of the excerpts: the joins do not overlap, so the time axis is longer by the overlaps | Shorter by the overlap of every join between excerpts |
+
+## Time of a render, the queue and the stream of jobs (v2)
+
+- **Estimate.** `estimateRenderMs` (`src/shared/render-estimate.ts`) gives the expected wall time of a render from the length of the program and the effects:
+  3 s fixed, plus about 0.6 s per second of short, a quarter more for the push-in, half again for joins that overlap excerpts (measured with the
+  recordings read from the place of the short). The API stores it on the job (`estimateMs`, `estimateJobMs` in `src/server/post/job-estimate.ts`)
+  when the render is queued. The server multiplies it by `Calibration` (`calibration.ts`): the median ratio of measured to estimated time of its last
+  15 renders, 1 until there are 3. The page reads the factor from `settings.renderCalibration` and shows "ok. 0:25" before a click.
+- **Time left.** Every job in `GET .../jobs`, `GET .../project` and the event stream carries `timing` (`JobTiming`): `remainingMs` (a render in its
+  encode stage is judged by the speed of the encode so far, anything else by its progress, before that by the estimate), `startsInMs` for a waiting job
+  (what runs plus the estimates of what is ahead; null when a take holds the job or something ahead has no estimate) and `queueAhead`.
+  The page rounds with `roundEta` (5 s steps, "a few seconds" under 8 s).
+- **Order.** `queueOrder` (`jobs.ts`): what a person waits for in the Shorts step (render, rough cut, editing copies) goes before the transcript of
+  another episode, before thumbnails; a waiting job moves up a step every 2 minutes, so nothing waits for ever.
+- **Stream.** `GET .../project/events` is a Server-Sent Events stream of `{ jobs }` (the same objects as the job list): at once, on every change (at
+  most twice a second while a job reports progress) and every second while one runs. The page opens it with the media token of the project
+  (`?token=`, as it does for media files; the token is good for this read-only stream, media and the transcript, nothing else). It sends
+  `X-Accel-Buffering: no`; an nginx in front must not buffer `/events`. Without a working stream the page polls the job list as before.
+- **Telemetry.** With PostHog on, a finished job sends `job_done` (kind, wall time, wait, time per stage, threads, load, and for a render the length of
+  the program, the excerpts, the preset and the effects as fixed words) and a failed one `job_failed` (kind, stage, reason word, time); never text or
+  names of the recording (`src/server/post/job-telemetry.ts`).
+- **Files of a finished short.** `GET .../exports` says per record whether its file `exists`; a short is "done" for the page only with a file. The
+  editing copies stay after the render of a short and while the episode has a saved short (`retention.ts`), and the media files with a versioned
+  address (`?v=`, `exports/<job id>/`) are served `immutable`.
 
 ## Hand-off to a caption and visual stage
 

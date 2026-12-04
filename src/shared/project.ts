@@ -148,6 +148,24 @@ export interface JobRecord {
   startedAtMs: number | null;
   endedAtMs: number | null;
   result: Record<string, unknown> | null;
+  /** Expected duration of the whole job in ms, set when the job is queued (see `src/shared/render-estimate.ts`); absent for a job of a kind the server cannot estimate. */
+  estimateMs?: number;
+  /** Wall time the job spent in each stage that has ended, ms (telemetry; the stage that runs now is not in it). */
+  stageMs?: Record<string, number>;
+  /** When the current stage began (epoch ms); null before the first stage. */
+  stageStartedAtMs?: number | null;
+  /** Added by the server when the jobs are listed; never stored. */
+  timing?: JobTiming;
+}
+
+/** What the page shows about the time of a job: how long is left, when a queued job starts, and how many jobs are ahead of it. */
+export interface JobTiming {
+  /** A running job: ms left, from the speed of this job (null while there is no basis, e.g. before the first stage ends). A queued job: its whole estimate. Null: unknown. */
+  remainingMs: number | null;
+  /** A queued job: ms until it starts (the remaining time of what runs plus the estimates of what is ahead); null: unknown. Null for a job that is not queued. */
+  startsInMs: number | null;
+  /** The jobs of any session that run or wait ahead of this one. */
+  queueAhead: number;
 }
 
 /** Frame duration in ms for a constant frame rate. */

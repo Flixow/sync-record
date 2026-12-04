@@ -1,3 +1,8 @@
+import { shortsBoardEn } from "./shorts-board.js";
+import { shortsRangeEn } from "./shorts-range.js";
+import { shortsStageEn } from "./shorts-stage.js";
+import { shortsTimeEn } from "./shorts-time.js";
+
 export const en = {
   "brand.name": "SyncRecord",
   "brand.tagline": "Every voice at full quality, recorded locally.",
@@ -463,7 +468,7 @@ export const en = {
   "flow.ep.noPicture": "This project has no picture, only sound. The picture preview and video export are not available; export it as audio (MP3 or WAV).",
   "flow.ep.layout": "Change the picture (scenes and layout)",
   "flow.ep.settings": "Export settings",
-  "flow.sh.guide": "Once the transcript is ready, rules propose 2 to 3 shorts from the whole episode by themselves, with no language model and no cost. Watch the rough cut, approve the ones you like, then render them with captions. The language model assembles shorts only when you ask it to.",
+  "flow.sh.guide": "Once the transcript is ready, rules propose 2 to 3 shorts from the whole episode by themselves, with no language model and no cost. Keep the ones you like, then render them with captions. The language model assembles shorts only when you ask it to.",
   "flow.cv.guide": "Make a cover picture, and write the title, description and chapters for the upload.",
   "flow.det.lead": "The technical side: where each recording starts, the working files and who can open this project. You rarely need it.",
   "flow.det.tracks": "Recordings",
@@ -507,7 +512,7 @@ export const en = {
   "pj.disk": "{free} free on the server (jobs need at least {min}).",
   "pj.drop.proxiesConfirm": "Delete the preview files? They can be prepared again. Originals and exports stay.",
   "pj.drop.allConfirm": "Delete every intermediate file (proxies, aligned audio, waveforms)? They can be prepared again. Originals and exports stay.",
-  "pj.retention": "Originals and exports are never deleted automatically. Preview files are removed after an export unless the server keeps everything.",
+  "pj.retention": "Originals and exports are never deleted automatically. Preview files are removed after an export of the episode unless the episode has shorts in work or the server keeps everything. Rendering a short never removes them.",
   "pj.err.session_not_ended": "The session has not ended yet. End it first.",
   "pj.err.tracks_pending": "Some tracks are still uploading or being processed. Try again in a moment.",
   "pj.err.no_tracks": "This session has no usable tracks.",
@@ -715,7 +720,7 @@ export const en = {
   "pj.ex.canceled": "The last export was canceled.",
   "pj.ex.needMedia": "Prepare the recording for editing first: an export is rendered from the aligned tracks.",
   "pj.ex.invalid": "Loudness must be between -40 and -5 LUFS and the true peak between -9 and 0 dB.",
-  "pj.ex.keepNote": "When an export is done, the preview copies (proxies) are removed to save disk. The transcript, cuts and layout stay; prepare the recording for editing again to play it.",
+  "pj.ex.keepNote": "When an export of the episode is done, the preview copies (proxies) are removed to save disk unless the episode has shorts in work. Rendering a short never removes them. The transcript, cuts and layout stay; prepare the recording for editing again to play it.",
   "pj.ex.keepAll": "The preview copies are kept after an export.",
   "pj.ex.list": "Exports",
   "pj.ex.empty": "Nothing exported yet.",
@@ -1069,6 +1074,10 @@ export const en = {
   "studio.storageLow": "The studio recording stopped because the disk is nearly full. The plain camera recording goes on.",
   "rec.track.studio": "Studio camera",
   "prejoin.studio": "You will sit in the {studio}, seat {n}.",
+  ...shortsTimeEn,
+  ...shortsBoardEn,
+  ...shortsStageEn,
+  ...shortsRangeEn,
 } as const;
 
 export type MessageKey = keyof typeof en;

@@ -19,6 +19,8 @@ export interface ProgramEffectsInput {
   transition: JoinTransition;
   pushIn: boolean;
   progressBar: boolean;
+  /** The colour of the progress bar, #RRGGBB (a short's accent); null or absent: white. */
+  barColor?: string | null;
 }
 
 /** Frames of the program after the joins overlap. */
@@ -27,6 +29,37 @@ export const programFrames = (pieceFrames: number[], overlapFrames: number): num
 const sec = (frames: number, fps: number): string => (frames / fps).toFixed(6);
 
 const XFADE: Record<Exclude<JoinTransition, "cut">, string> = { crossfade: "fade", slide: "slideleft" };
+
+/**
+ * The joins that overlap, as a graph that runs `xfade` over the overlap only. The excerpts `[ef_q0]`..`[ef_q{n-1}]` are each split into a head (the
+ * first `overlap` frames, none for the first excerpt), a body and a tail (the last `overlap` frames, none for the last one); the tail of one
+ * excerpt and the head of the next go through `xfade` alone (offset 0, as long as the overlap: the same frames and the same progress per
+ * frame as when the whole excerpts are fed to one xfade at `length - overlap`), and the bodies and the crossed overlaps are concatenated.
+ * A single xfade over whole excerpts runs the filter on every frame of a picture it only passes, and holds the next excerpt back
+ * until its turn. The excerpts are at least three overlaps long (`joinOverlapFrames`), so every body has frames.
+ */
+function overlapJoins(pieceFrames: number[], overlap: number, kind: string, fps: number): string[] {
+  const n = pieceFrames.length;
+  const lines: string[] = [];
+  const order: string[] = [];
+  pieceFrames.forEach((frames, i) => {
+    const hasHead = i > 0;
+    const hasTail = i < n - 1;
+    const names = [`[ef_sb${i}]`, ...(hasHead ? [`[ef_sh${i}]`] : []), ...(hasTail ? [`[ef_st${i}]`] : [])];
+    lines.push(`[ef_q${i}]split=${names.length}${names.join("")}`);
+    const cut = (from: string, a: number, b: number, to: string): string => `${from}trim=start_frame=${a}:end_frame=${b},setpts=PTS-STARTPTS${to}`;
+    lines.push(cut(`[ef_sb${i}]`, hasHead ? overlap : 0, hasTail ? frames - overlap : frames, `[ef_b${i}]`));
+    if (hasHead) lines.push(cut(`[ef_sh${i}]`, 0, overlap, `[ef_h${i}]`));
+    if (hasTail) lines.push(cut(`[ef_st${i}]`, frames - overlap, frames, `[ef_t${i}]`));
+    order.push(`[ef_b${i}]`);
+    if (hasTail) {
+      lines.push(`[ef_t${i}][ef_h${i + 1}]xfade=transition=${kind}:duration=${sec(overlap, fps)}:offset=0[ef_x${i + 1}]`);
+      order.push(`[ef_x${i + 1}]`);
+    }
+  });
+  lines.push(`${order.join("")}concat=n=${order.length}:v=1:a=0,setpts=N/(${fps}*TB),format=yuv420p[ef_join]`);
+  return lines;
+}
 
 /**
  * The program with a push-in on every excerpt, the joins between the excerpts (a hard cut, or an overlap of `overlapFrames`
@@ -58,16 +91,7 @@ export function programEffectsGraph(input: ProgramEffectsInput): { lines: string
       lines.push(`${pieceFrames.map((_, i) => `[ef_q${i}]`).join("")}concat=n=${n}:v=1:a=0,setpts=N/(${fps}*TB)[ef_join]`);
       label = "[ef_join]";
     } else {
-      const kind = XFADE[input.transition];
-      let running = pieceFrames[0] as number;
-      let previous = "[ef_q0]";
-      for (let i = 1; i < n; i++) {
-        const out = `[ef_x${i}]`;
-        lines.push(`${previous}[ef_q${i}]xfade=transition=${kind}:duration=${sec(input.overlapFrames, fps)}:offset=${sec(running - input.overlapFrames, fps)}${out}`);
-        running += (pieceFrames[i] as number) - input.overlapFrames;
-        previous = out;
-      }
-      lines.push(`${previous}setpts=N/(${fps}*TB),format=yuv420p[ef_join]`);
+      lines.push(...overlapJoins(pieceFrames, input.overlapFrames, XFADE[input.transition], fps));
       label = "[ef_join]";
     }
   }
@@ -75,7 +99,7 @@ export function programEffectsGraph(input: ProgramEffectsInput): { lines: string
     const total = programFrames(pieceFrames, input.overlapFrames);
     const bar = Math.max(2, Math.round((PROGRESS_BAR_PX * Math.min(canvas.width, canvas.height)) / 1080 / 2) * 2);
     const length = (total / fps).toFixed(6);
-    lines.push(`color=c=0xFFFFFF:s=${canvas.width}x${bar}:r=${fps}:d=${length},format=yuv420p[ef_bar]`);
+    lines.push(`color=c=${input.barColor ? `0x${input.barColor.slice(1).toUpperCase()}` : "0xFFFFFF"}:s=${canvas.width}x${bar}:r=${fps}:d=${length},format=yuv420p[ef_bar]`);
     lines.push(`${label}[ef_bar]overlay=x='-w+w*t/${length}':y=${canvas.height - bar}:eval=frame:eof_action=pass,format=yuv420p[ef_prog]`);
     label = "[ef_prog]";
   }

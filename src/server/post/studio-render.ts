@@ -22,6 +22,7 @@ import { readClips } from "./api-publish.js";
 import { readEdl } from "./edl-store.js";
 import { CanceledError, ffmpeg, runTool, ToolError, type ToolOptions } from "./exec.js";
 import { addExport } from "./exports.js";
+import { dropAfterExport } from "./retention.js";
 import { JobFailure, type JobContext } from "./jobs.js";
 import { cardsOf } from "./layout-plan.js";
 import { layoutVideoGraph } from "./render-layout.js";
@@ -189,7 +190,7 @@ export function studioRenderHandler(deps: RenderDeps) {
       const file = path.join("exports", job.id, `export-studio-short-${clip.id}.mp4`);
       await rename(produced, path.join(dir, file));
       await addExport(dir, { id: job.id, preset: "studio-short", file, bytes: info.size, durationMs: Math.round(durationSec * 1000), createdAtMs: Date.now(), loudnessLufs: measured ? target.lufs : null, edlRev: edl.rev, clip: clip.id });
-      if (deps.config.post.retention === "keep-exports") await deps.store.dropIntermediates(job.sid, "proxies").catch(() => undefined);
+      await dropAfterExport(deps.store, job.sid, deps.config.post.retention, clip.id);
       const keptMs = kept.reduce((sum, range) => sum + (range.e - range.s), 0);
       return { file, bytes: info.size, durationMs: Math.round(durationSec * 1000), keptMs, endCardMs: handoff.effects.endCard ? END_CARD_MS : 0, segments: kept.length, card3d: handoff.card3d, mediaMs, workerMs, wallMs: Date.now() - startedAt };
     } finally {

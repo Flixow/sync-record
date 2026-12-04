@@ -1,4 +1,8 @@
 import type { MessageKey } from "./en.js";
+import { shortsBoardPl } from "./shorts-board.js";
+import { shortsRangePl } from "./shorts-range.js";
+import { shortsStagePl } from "./shorts-stage.js";
+import { shortsTimePl } from "./shorts-time.js";
 
 export const pl: Record<MessageKey, string> = {
   "brand.name": "SyncRecord",
@@ -297,7 +301,7 @@ export const pl: Record<MessageKey, string> = {
   "flow.ep.noPicture": "Ten projekt nie ma obrazu, tylko dźwięk. Podgląd obrazu i eksport wideo są niedostępne; wyeksportuj go jako dźwięk (MP3 lub WAV).",
   "flow.ep.layout": "Zmień obraz (sceny i układ)",
   "flow.ep.settings": "Ustawienia eksportu",
-  "flow.sh.guide": "Gdy transkrypcja jest gotowa, reguły same proponują 2 do 3 shortów z całego odcinka, bez modelu językowego i bez kosztu. Obejrzyj wstępny montaż, zatwierdź te, które Ci się podobają, i wyrenderuj je z napisami. Model językowy układa shorty tylko wtedy, gdy sam o to poprosisz.",
+  "flow.sh.guide": "Gdy transkrypcja jest gotowa, reguły same proponują 2 do 3 shortów z całego odcinka, bez modelu językowego i bez kosztu. Zostaw te, które Ci się podobają, i wyrenderuj je z napisami. Model językowy układa shorty tylko wtedy, gdy sam o to poprosisz.",
   "flow.cv.guide": "Zrób okładkę oraz napisz tytuł, opis i rozdziały do publikacji.",
   "flow.det.lead": "Strona techniczna: gdzie zaczyna się każde nagranie, pliki robocze i kto może otworzyć ten projekt. Rzadko będzie Ci potrzebna.",
   "flow.det.tracks": "Nagrania",
@@ -341,7 +345,7 @@ export const pl: Record<MessageKey, string> = {
   "pj.disk": "Wolne miejsce na serwerze: {free} (zadania wymagają co najmniej {min}).",
   "pj.drop.proxiesConfirm": "Usunąć pliki podglądu? Można je przygotować ponownie. Oryginały i eksporty zostają.",
   "pj.drop.allConfirm": "Usunąć wszystkie pliki pośrednie (podglądy, wyrównane audio, wykresy fali)? Można je przygotować ponownie. Oryginały i eksporty zostają.",
-  "pj.retention": "Oryginały i eksporty nigdy nie są usuwane automatycznie. Pliki podglądu znikają po eksporcie, chyba że serwer zachowuje wszystko.",
+  "pj.retention": "Oryginały i eksporty nigdy nie są usuwane automatycznie. Pliki podglądu znikają po eksporcie odcinka, chyba że odcinek ma shorty w pracy albo serwer zachowuje wszystko. Render shorta ich nie usuwa.",
   "pj.err.session_not_ended": "Sesja jeszcze się nie skończyła. Najpierw ją zakończ.",
   "pj.err.tracks_pending": "Część ścieżek jest jeszcze wysyłana lub przetwarzana. Spróbuj za chwilę.",
   "pj.err.no_tracks": "Ta sesja nie ma użytecznych ścieżek.",
@@ -549,7 +553,7 @@ export const pl: Record<MessageKey, string> = {
   "pj.ex.canceled": "Ostatni eksport został anulowany.",
   "pj.ex.needMedia": "Najpierw przygotuj nagranie do montażu: eksport powstaje z wyrównanych ścieżek.",
   "pj.ex.invalid": "Głośność musi mieścić się między -40 a -5 LUFS, a limit szczytu między -9 a 0 dB.",
-  "pj.ex.keepNote": "Gdy eksport się skończy, kopie podglądu (proxy) są usuwane, żeby oszczędzać dysk. Transkrypcja, cięcia i układ zostają; żeby odtwarzać nagranie, przygotuj je do montażu jeszcze raz.",
+  "pj.ex.keepNote": "Gdy eksport odcinka się skończy, kopie podglądu (proxy) są usuwane, żeby oszczędzać dysk, chyba że odcinek ma shorty w pracy. Render shorta ich nie usuwa. Transkrypcja, cięcia i układ zostają; żeby odtwarzać nagranie, przygotuj je do montażu jeszcze raz.",
   "pj.ex.keepAll": "Kopie podglądu zostają po eksporcie.",
   "pj.ex.list": "Eksporty",
   "pj.ex.empty": "Nic jeszcze nie wyeksportowano.",
@@ -1066,4 +1070,8 @@ export const pl: Record<MessageKey, string> = {
   "studio.storageLow": "Nagranie studia zatrzymano, bo na dysku zostało mało miejsca. Zwykłe nagranie kamery trwa dalej.",
   "rec.track.studio": "Kamera studia",
   "prejoin.studio": "Usiądziesz w studiu „{studio}”, miejsce {n}.",
+  ...shortsTimePl,
+  ...shortsBoardPl,
+  ...shortsStagePl,
+  ...shortsRangePl,
 };

@@ -20,7 +20,9 @@ import type { Config } from "./config.js";
 import { HttpError } from "./errors.js";
 import { LivekitAdmin, type CallAdmin } from "./livekit-admin.js";
 import { callRoomName, issueCallToken, livekitOrigins } from "./livekit.js";
+import { loadavg } from "node:os";
 import { postRoutes } from "./post/api.js";
+import { doneJobEvent, failedJobEvent } from "./post/job-telemetry.js";
 import type { AsrEngine } from "./post/asr.js";
 import { PostProduction } from "./post/index.js";
 import { clientAddress, createRateLimits, enforce } from "./rate-limit.js";
@@ -89,9 +91,10 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
   post.jobs.holdHeavy = () => config.post.holdDuringTake && collector.liveTakeCount() > 0;
   collector.onLiveTakesChanged = () => post.jobs.pump();
   const telemetry = createTelemetry(config.telemetry);
-  post.jobs.onFailed = (job) => telemetry.capture("job_failed", { kind: job.kind });
+  post.jobs.onFailed = (job) => telemetry.capture("job_failed", failedJobEvent(job));
   post.jobs.onDone = (job) => {
     if (job.kind === "conform") telemetry.capture("project_ready", {});
+    telemetry.capture("job_done", doneJobEvent(job, post.jobs.threads, loadavg()[0] ?? 0));
   };
   collector.onRemuxFailed = () => telemetry.capture("remux_failed", {});
   const server = createServer((req, res) => {
@@ -143,7 +146,7 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
 
   /**
    * The token comes in the Authorization header. A `token` query parameter is accepted only where the browser cannot send a header:
-   * a participant token for the event stream (EventSource), and a short-lived media token for the project's media and transcript
+   * a participant token for the event stream (EventSource), and a short-lived media token for the project's media and transcript files and its job event stream
    * files (media elements, downloads). A media token is good for nothing else.
    */
   function claims(req: IncomingMessage, url: URL, role: TokenClaims["role"], sid: string): TokenClaims {
@@ -156,7 +159,7 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
     if (fromHeader === null) {
       const tail = url.pathname.split("/").filter(Boolean).slice(3); // after "api", "sessions", the id
       const events = role === "participant" && verified.role === "participant" && req.method === "GET" && tail.length === 1 && tail[0] === "events";
-      const media = role === "participant" && verified.role === "media" && req.method === "GET" && tail[0] === "project" && (tail[1] === "media" || tail[1] === "transcript");
+      const media = role === "participant" && verified.role === "media" && req.method === "GET" && tail[0] === "project" && (tail[1] === "media" || tail[1] === "transcript" || (tail[1] === "events" && tail.length === 2));
       if (!events && !media) throw new HttpError(401, "unauthorized");
       return media ? { ...verified, role: "participant" } : verified;
     }

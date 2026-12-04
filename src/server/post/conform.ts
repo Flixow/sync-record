@@ -60,16 +60,33 @@ export function audioConformFilter(source: Pick<ProjectSource, "rate" | "driftAp
 }
 
 /**
+ * An input opened with `-ss` before `-i` (see render-windows.ts): `sourceSec` is where it was opened in the source (the project
+ * time of the window start, through the drift and the offset of the source) and `offsetMs` the offset that is left on the window's own
+ * timeline, which starts at the window start (zero for a source that is already running there, the late start of the source otherwise).
+ */
+export interface SeekedInput {
+  sourceSec: number;
+  offsetMs: number;
+}
+
+/**
  * The video filter chain that puts a source on the project timeline at a constant frame rate: the start offset and
  * the drift correction, then `finish` (the scaling for the proxy or for an export).
+ *
+ * With `seek` the input was opened in the middle of the source with `-ss` and `-noaccurate_seek` (the frames from the key frame on
+ * come through with timestamps before zero), so the timestamps already count from the window start and the frame rate conversion
+ * is told that the window's first slot is at zero: the last frame before it holds the slot, exactly as in a full read.
  */
-export function videoTimelineFilter(source: Pick<ProjectSource, "rate" | "offsetMs">, fps: number, finish: string[], finishBeforeFps = false): string {
+export function videoTimelineFilter(source: Pick<ProjectSource, "rate" | "offsetMs">, fps: number, finish: string[], finishBeforeFps = false, seek?: SeekedInput): string {
+  const offsetMs = seek ? seek.offsetMs : source.offsetMs;
+  const seeked = seek !== undefined && seek.sourceSec > 0;
   // The start offset is split: whole frames become black frames in front, the remainder shifts the timestamps before
   // the frame rate conversion, which then rounds to the nearest frame. The start is therefore off by at most half a frame.
-  const padFrames = Math.floor(source.offsetMs / frameMs(fps) + 1e-6);
-  const remainderSec = Math.max(0, source.offsetMs - padFrames * frameMs(fps)) / 1000;
-  const retime = `setpts=(PTS-STARTPTS)/${source.rate.toFixed(9)}+${remainderSec.toFixed(6)}/TB`;
-  const chain = finishBeforeFps ? [retime, ...finish, `fps=${fps}`] : [retime, `fps=${fps}`, ...finish];
+  const padFrames = Math.floor(offsetMs / frameMs(fps) + 1e-6);
+  const remainderSec = Math.max(0, offsetMs - padFrames * frameMs(fps)) / 1000;
+  const retime = `setpts=${seeked ? "PTS" : "(PTS-STARTPTS)"}/${source.rate.toFixed(9)}+${remainderSec.toFixed(6)}/TB`;
+  const rate = seeked ? `fps=fps=${fps}:start_time=0` : `fps=${fps}`;
+  const chain = finishBeforeFps ? [retime, ...finish, rate] : [retime, rate, ...finish];
   if (padFrames > 0) chain.push(`tpad=start_duration=${(padFrames / fps).toFixed(6)}:color=black`);
   chain.push("setsar=1", "format=yuv420p");
   return chain.join(",");
