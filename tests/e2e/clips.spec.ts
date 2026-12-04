@@ -288,7 +288,7 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
   });
 
   await test.step("the open short is shown in the preview column, which is not the board's business", async () => {
-    await expect(page.getByTestId("pj-sp-frame")).toBeVisible();
+    await expect(page.getByTestId("pj-sp-transport")).toBeVisible();
   });
 
   await test.step("a compilation in the model's order: fragments, hook, a stale list, a discard with undo, approve with the fragments in order, hand-off to the render", async () => {
@@ -467,7 +467,7 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
       endCard: { title: "The cache story, backwards", line: "Full episode in the description" },
       hookMs: 2000,
       audioFade: false,
-      accent: false,
+      accent: null,
     });
     // the choices were saved with the short: after a reload, and in the stored file the render and other server code read
     await page.reload();
@@ -623,8 +623,13 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await openStep(page, "shorts");
     const id = (await savedCards.getAttribute("data-id")) ?? "";
     expect(id).toMatch(/^clip-\d+-\d+$/);
+    // the server keeps the preview copies while the episode has shorts in work, so they are removed by hand here (the Details step does the same);
+    // the board says so and offers the way back, and a render does not need them
+    const dropped = await page.request.delete(`/api/sessions/${SID}/project/cache`, { headers: { authorization: `Bearer ${token}` }, data: { scope: "proxies" } });
+    expect(dropped.ok()).toBe(true);
+    await page.reload();
+    await openStep(page, "shorts");
     await savedCards.getByTestId("pj-cl-card-name").click();
-    // the preview copies were removed after the first export (the default retention): the board says so and offers the way back, and a render does not need them
     await expect(page.getByTestId("pj-cl-recovery")).toBeVisible();
     await expect(page.getByTestId("pj-cl-prepare")).toBeEnabled();
     await expect(page.getByTestId("pj-cl-render")).toBeEnabled();
@@ -696,7 +701,7 @@ test("suggest, adjust, save and render a clip; captions and cleanup reach the re
     await page.reload();
     await openStep(page, "shorts");
     await savedCards.getByTestId("pj-cl-card-name").click();
-    await expect(page.getByTestId("pj-cl-render")).toBeVisible();
+    await expect(page.getByTestId("pj-cl-current")).toBeVisible();
     await expect(page.getByTestId("pj-cl-studio")).toHaveCount(0);
     await expect(page.getByTestId("pj-cl-studio-start")).toHaveCount(0);
     // and no sentence of the editor speaks of it

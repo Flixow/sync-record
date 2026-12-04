@@ -52,7 +52,7 @@ export function renderParamsOf(clip: ClipProject, ctx: RenderContext): Record<st
       endCard: effects.endCard ?? false,
       hookMs: effects.hookMs,
       audioFade: effects.audioFade,
-      accent: effects.accent ?? false,
+      accent: effects.accent,
     },
     ...range,
   };
