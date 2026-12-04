@@ -236,6 +236,10 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
   let lightTimer: number | undefined;
   let lightAt = 0;
   let prepareDrawnAt = 0;
+  let syncTimer: number | undefined;
+  let syncAt = 0;
+  /** A change of the jobs read again by the stream asks for the state at most this often, whatever the stream sends. */
+  const SYNC_MS = 1000;
 
   /** Opens the stream once the page has a state; a browser without EventSource, or a stream that broke, leaves the polling as it was. */
   function openStream(): void {
@@ -258,7 +262,19 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
       return;
     }
     chip.update(jobs);
-    void refresh();
+    refreshSoon();
+  }
+
+  function refreshSoon(): void {
+    if (syncTimer !== undefined) return;
+    syncTimer = window.setTimeout(
+      () => {
+        syncTimer = undefined;
+        syncAt = Date.now();
+        void refresh();
+      },
+      Math.max(0, SYNC_MS - (Date.now() - syncAt)),
+    );
   }
 
   function scheduleLight(): void {
@@ -1022,6 +1038,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
       window.clearTimeout(timer);
       stream?.close();
       window.clearTimeout(lightTimer);
+      window.clearTimeout(syncTimer);
       offOpen?.();
       chip.dispose();
       wide.removeEventListener("change", keepOpen);

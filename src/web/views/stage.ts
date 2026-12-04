@@ -104,6 +104,9 @@ export interface ClipPlayback {
 /** What makes a held short's picture different: a change of any of it re-poses the short (the words are compared by identity). */
 const poseOf = (request: ClipRequest): string => JSON.stringify([request.segments, request.hook, request.captionStyle, request.effects ?? null]);
 
+/** The project has a camera or a screen recording: the live preview of a short has a picture to draw. */
+const hasPicture = (project: ProjectFile): boolean => project.sources.some((source) => source.hasVideo && (source.kind === "camera" || source.kind === "screen"));
+
 /**
  * The player of the project page: one audio element on the mix, the skip logic over the cut list, the timeline strip,
  * the edit state with its undo/redo and the position readouts. The transcript and the layout preview follow it.
@@ -135,6 +138,7 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile, opt
   let heldRequest: ClipRequest | null = null;
   let poseSig = "";
   let poseEdl: Edl | null = null;
+  let pictures = hasPicture(project);
 
   const tl = timeline({ durationMs, highlights: project.highlights.map((highlight) => highlight.atMs), onSeek: (ms) => seek(ms) });
   const position = h("span", { class: "hint", "data-testid": "pj-ed-pos" });
@@ -464,6 +468,7 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile, opt
 
   const bridge: PreviewBridge = {
     media: () => media !== null,
+    picture: () => pictures,
     clip: () => clip,
     onClip(listener) {
       clipListeners.add(listener);
@@ -530,6 +535,11 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile, opt
     },
     playFromStart,
     setMedia(next) {
+      const seen = hasPicture(next);
+      if (seen !== pictures) {
+        pictures = seen;
+        sp.show(shortOpen, jobs);
+      }
       const url = mediaOf(next);
       if (url === media) return;
       media = url;

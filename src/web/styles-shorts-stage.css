@@ -83,6 +83,7 @@
 /* no preview files: in the Shorts step the recovery block fills the place of the picture, as a dark frame */
 .shell-editor[data-step="shorts"] .sp-nomedia { display: none; }
 .shell-editor[data-step="shorts"] [data-sp-view="nomedia"] .sp-box { display: none; }
+.shell-editor[data-step="shorts"] [data-sp-view="nomedia"] .sp-under { display: none; }
 .shell-editor[data-step="shorts"] [data-sp-view="nomedia"] .sp-nomedia:not([hidden]) { display: flex; flex: 1 1 auto; min-height: 12rem; align-items: center; justify-content: center; gap: 0.6rem; padding: 1.2rem; border-radius: 12px; text-align: center; background: linear-gradient(160deg, #1e293b, #0f172a); color: #e2e8f0; font-size: 0.86rem; overflow: auto; }
 .shell-editor[data-step="shorts"] .sp-nomedia :is(.sp-nm-ask, .sp-nm-busy) { align-items: center; }
 .shell-editor[data-step="shorts"] .sp-nomedia b { color: #fff; font-size: 1.02rem; }

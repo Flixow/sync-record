@@ -27,6 +27,8 @@ export type PreviewView = "none" | "file" | "message" | "audio" | "live";
 export interface PreviewBridge {
   /** The project has the prepared copies the live preview plays from. */
   media(): boolean;
+  /** The project has pictures (a camera or a screen recording), so the live preview has a picture to draw; otherwise it plays the sound only. */
+  picture(): boolean;
   /** The short on the picture now: playing, or standing at a moment (`held`); null when none. */
   clip(): ClipPlayback | null;
   onClip(listener: (clip: ClipPlayback | null) => void): () => void;
@@ -116,11 +118,15 @@ function transport(bridge: PreviewBridge): { el: HTMLElement; setShort(open: Ope
     const length = total();
     const whole = length + (endCard ? END_CARD_MS : 0);
     const shown = Math.min(atMs, whole);
-    playhead.style.left = whole > 0 ? `calc(${((shown / whole) * 100).toFixed(2)}% - 1px)` : "0";
-    time.textContent = `${formatClock(shown)} / ${formatClock(whole)}`;
+    const left = whole > 0 ? `calc(${((shown / whole) * 100).toFixed(2)}% - 1px)` : "0";
+    const label = `${formatClock(shown)} / ${formatClock(whole)}`;
+    // while playing this runs on every frame: only what changed is written
+    if (playhead.style.left !== left) playhead.style.left = left;
+    if (time.textContent === label) return;
+    time.textContent = label;
     strip.setAttribute("aria-valuemax", String(Math.round(whole)));
     strip.setAttribute("aria-valuenow", String(Math.round(shown)));
-    strip.setAttribute("aria-valuetext", time.textContent);
+    strip.setAttribute("aria-valuetext", label);
   }
 
   /** Where the playhead is on the short, from the project time `ms`. */
@@ -178,7 +184,7 @@ function transport(bridge: PreviewBridge): { el: HTMLElement; setShort(open: Ope
       // before the stage has a clip for the short the strip shows its excerpts as they are on the timeline
       if (bridge.clip() === null) {
         lengths = open.request.segments.map((segment) => segment.e - segment.s);
-        endCard = open.request.effects?.endCard != null;
+        endCard = (open.request.effects?.endCard ?? null) !== null;
         atMs = 0;
         layoutStrip();
       }
@@ -253,7 +259,7 @@ export function shortPreview(bridge: PreviewBridge, onView: (view: PreviewView) 
 
   function renderFrame(current: OpenShort | null, active: PreviewView, jobBusy: boolean): void {
     const file = current?.file ?? null;
-    const sig = `${active}|${file?.url ?? ""}|${file?.audio ?? ""}|${jobBusy}|${current?.estimateMs ?? ""}`;
+    const sig = `${active}|${file?.url ?? ""}|${file?.audio ?? ""}|${jobBusy}|${current?.estimateMs ?? ""}|${bridge.picture()}`;
     if (sig === frameSig) return;
     frameSig = sig;
     if (current && active === "file" && file) {
@@ -275,7 +281,16 @@ export function shortPreview(bridge: PreviewBridge, onView: (view: PreviewView) 
         ),
       );
     } else if (active === "audio") {
-      setChildren(frame, h("div", { class: "sp-msg sp-audio", "data-testid": "pj-sp-audio-only" }, h("b", {}, t("sp.audioOnly.title")), h("span", {}, t("sp.audioOnly.sub"))));
+      const audioShort = current?.audio === true || file?.audio === true;
+      setChildren(
+        frame,
+        h(
+          "div",
+          { class: "sp-msg sp-audio", "data-testid": "pj-sp-audio-only" },
+          audioShort ? h("b", {}, t("sp.audioOnly.title")) : null,
+          h("span", {}, t(audioShort ? "sp.audioOnly.sub" : "sp.live.noPicture")),
+        ),
+      );
     } else {
       setChildren(frame);
     }
@@ -283,7 +298,7 @@ export function shortPreview(bridge: PreviewBridge, onView: (view: PreviewView) 
 
   function renderUnder(current: OpenShort | null, active: PreviewView, jobBusy: boolean): void {
     const file = current?.file ?? null;
-    const sig = `${active}|${file?.url ?? ""}|${file?.srtUrl ?? ""}|${current?.changed ?? ""}|${jobBusy}|${current?.estimateMs ?? ""}|${file?.bytes ?? ""}|${current ? JSON.stringify(current.request.segments) : ""}|${current?.request.effects?.endCard != null}`;
+    const sig = `${active}|${file?.url ?? ""}|${file?.srtUrl ?? ""}|${current?.changed ?? ""}|${jobBusy}|${current?.estimateMs ?? ""}|${file?.bytes ?? ""}|${current ? JSON.stringify(current.request.segments) : ""}|${(current?.request.effects?.endCard ?? null) !== null}`;
     if (sig === underSig) return;
     underSig = sig;
     if (!current || active === "none") {
@@ -340,7 +355,7 @@ export function shortPreview(bridge: PreviewBridge, onView: (view: PreviewView) 
     let next: PreviewView;
     if (!current) next = "none";
     else if (mode === "file") next = current.file ? "file" : "message";
-    else next = current.audio === true || current.file?.audio === true ? "audio" : "live";
+    else next = current.audio === true || current.file?.audio === true || !bridge.picture() ? "audio" : "live";
     renderHead(current, mode);
     renderFrame(current, next, jobBusy);
     renderUnder(current, next, jobBusy);
