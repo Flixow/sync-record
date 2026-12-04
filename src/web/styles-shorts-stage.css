@@ -94,7 +94,7 @@
 .shell-editor[data-step="shorts"] .sp-nomedia .btn-small { background: rgb(255 255 255 / 12%); color: #fff; border-color: rgb(255 255 255 / 40%); }
 
 @media (min-width: 1000px) and (min-height: 660px) {
-  .shell-editor .card.ws-steps { position: relative; z-index: 20; }
+  .shell-editor .card.ws-steps { position: relative; top: auto; z-index: 20; }
   /* the preview is a tall picture: the third column is as wide as it needs, the board gets the rest */
   .shell-editor[data-step="shorts"] .ws { grid-template-columns: minmax(15rem, 0.9fr) minmax(0, 2.3fr) clamp(20rem, 24vw, 26rem); }
   .shell-editor[data-step="shorts"] .sp-frame { width: auto; height: min(100cqh, calc(100cqw * 16 / 9)); container-type: size; }
