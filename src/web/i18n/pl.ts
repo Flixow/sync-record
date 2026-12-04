@@ -301,7 +301,7 @@ export const pl: Record<MessageKey, string> = {
   "flow.ep.noPicture": "Ten projekt nie ma obrazu, tylko dźwięk. Podgląd obrazu i eksport wideo są niedostępne; wyeksportuj go jako dźwięk (MP3 lub WAV).",
   "flow.ep.layout": "Zmień obraz (sceny i układ)",
   "flow.ep.settings": "Ustawienia eksportu",
-  "flow.sh.guide": "Gdy transkrypcja jest gotowa, reguły same proponują 2 do 3 shortów z całego odcinka, bez modelu językowego i bez kosztu. Obejrzyj wstępny montaż, zatwierdź te, które Ci się podobają, i wyrenderuj je z napisami. Model językowy układa shorty tylko wtedy, gdy sam o to poprosisz.",
+  "flow.sh.guide": "Gdy transkrypcja jest gotowa, reguły same proponują 2 do 3 shortów z całego odcinka, bez modelu językowego i bez kosztu. Zostaw te, które Ci się podobają, i wyrenderuj je z napisami. Model językowy układa shorty tylko wtedy, gdy sam o to poprosisz.",
   "flow.cv.guide": "Zrób okładkę oraz napisz tytuł, opis i rozdziały do publikacji.",
   "flow.det.lead": "Strona techniczna: gdzie zaczyna się każde nagranie, pliki robocze i kto może otworzyć ten projekt. Rzadko będzie Ci potrzebna.",
   "flow.det.tracks": "Nagrania",
