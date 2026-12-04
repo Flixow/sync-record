@@ -65,14 +65,14 @@ export function jobLine(job: JobRecord, live: readonly JobRecord[]): string {
   return [jobWords(job), etaWords(job)].filter(Boolean).join(" · ");
 }
 
-export interface JobsChip {
+export interface ChipText {
   /** Nothing runs or waits. */
   idle: boolean;
   text: string;
 }
 
 /** The text of the global chip: the job that runs (else the first in the queue) with its time, and how many more wait. */
-export function jobsChip(jobs: readonly JobRecord[]): JobsChip {
+export function chipOf(jobs: readonly JobRecord[]): ChipText {
   const live = liveJobs(jobs);
   const head = live[0];
   if (!head) return { idle: true, text: t("jobs.idle") };

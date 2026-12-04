@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JobRecord } from "../../src/shared/project.js";
-import { jobLine, jobPercent, jobsChip, jobTitle, jobWords, liveJobs } from "../../src/web/lib/jobs-view.js";
+import { chipOf, jobLine, jobPercent, jobTitle, jobWords, liveJobs } from "../../src/web/lib/jobs-view.js";
 
 const job = (patch: Partial<JobRecord> & { id: string }): JobRecord => ({
   sid: "s",
@@ -31,17 +31,17 @@ describe("the jobs of the server, in words", () => {
   });
 
   it("is idle when nothing runs or waits", () => {
-    expect(jobsChip([])).toEqual({ idle: true, text: "Server: idle" });
-    expect(jobsChip([job({ id: "x", status: "done" }), job({ id: "y", status: "failed" })]).idle).toBe(true);
+    expect(chipOf([])).toEqual({ idle: true, text: "Server: idle" });
+    expect(chipOf([job({ id: "x", status: "done" }), job({ id: "y", status: "failed" })]).idle).toBe(true);
   });
 
   it("says the stage, the time left and how many wait, for the render that runs", () => {
-    expect(jobsChip([waiting, encoding])).toEqual({ idle: false, text: "Render: Building the video 45% · about 0:15 left · 1 queued" });
-    expect(jobsChip([encoding]).text).toBe("Render: Building the video 45% · about 0:15 left");
+    expect(chipOf([waiting, encoding])).toEqual({ idle: false, text: "Render: Building the video 45% · about 0:15 left · 1 queued" });
+    expect(chipOf([encoding]).text).toBe("Render: Building the video 45% · about 0:15 left");
   });
 
   it("says when a queued job starts when nothing of this page runs", () => {
-    expect(jobsChip([waiting]).text).toBe("Render: Queued · starts in about 0:15");
+    expect(chipOf([waiting]).text).toBe("Render: Queued · starts in about 0:15");
   });
 
   it("names a short's render by the short, and the other jobs by their kind", () => {
