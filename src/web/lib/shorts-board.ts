@@ -29,11 +29,16 @@ export function styleIdOf(style: ShortStyle, several: boolean): StyleId | null {
   return found?.id ?? null;
 }
 
+/** The value without one optional field (a copy; the field is absent, not undefined, so it is not sent). */
+export function without<T extends object, K extends keyof T>(value: T, key: K): Omit<T, K> {
+  const copy: Partial<T> = { ...value };
+  delete copy[key];
+  return copy as Omit<T, K>;
+}
+
 /** A style with an option dropped that no longer applies: the end card's line goes with the end card. */
 export function normalizeStyle(style: ShortStyle): ShortStyle {
-  if (style.endCard || style.endLine === undefined) return style;
-  const { endLine: _gone, ...rest } = style;
-  return rest;
+  return style.endCard || style.endLine === undefined ? style : without(style, "endLine");
 }
 
 /** The style with the flags of a named style; the caption preset and the new options stay. */
@@ -131,7 +136,7 @@ export function withFragments(clip: ClipProject, fragments: readonly Range[]): C
   const first = fragments[0] as Range;
   const s = Math.min(...fragments.map((part) => part.s));
   const e = Math.max(...fragments.map((part) => part.e));
-  const { segments: _old, ...rest } = clip;
+  const rest = without(clip, "segments");
   return fragments.length > 1 ? { ...rest, s, e, segments: fragments.map((part) => ({ s: part.s, e: part.e })) } : { ...rest, s: first.s, e: first.e };
 }
 
