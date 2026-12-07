@@ -52,7 +52,7 @@ describe("level monitor", () => {
     const { monitor, states, run } = setup();
     const source = fakeSource();
     monitor.attach(source);
-    run(source, 20, -50); // 200 readings
+    run(source, 20, -48); // 200 readings
     expect(states).toEqual(["quiet"]);
   });
 
@@ -69,14 +69,14 @@ describe("level monitor", () => {
     const preview = fakeSource();
     const recorder = fakeSource();
     monitor.attach(preview);
-    run(preview, 9, -50);
+    run(preview, 9, -48);
     expect(states).toEqual(["quiet"]);
 
     monitor.attach(recorder);
     expect(preview.stops).toBe(1);
     expect(recorder.starts).toBe(1);
 
-    run(recorder, 5, -50); // same quiet speech on the new stream
+    run(recorder, 5, -48); // same quiet speech on the new stream
     expect(states).toEqual(["quiet"]); // not reported again, not reset to ok and back
 
     run(recorder, 6, -20); // the user fixed the gain
@@ -88,9 +88,9 @@ describe("level monitor", () => {
     const preview = fakeSource();
     const recorder = fakeSource();
     monitor.attach(preview);
-    run(preview, 9, -50);
+    run(preview, 9, -48);
     monitor.attach(recorder);
-    run(recorder, 1, -50);
+    run(recorder, 1, -48);
     run(preview, 20, -20); // late callbacks of the old graph
     expect(states).toEqual(["quiet"]);
   });
@@ -99,10 +99,10 @@ describe("level monitor", () => {
     const { monitor, states, run } = setup();
     const source = fakeSource();
     monitor.attach(source);
-    run(source, 5, -50);
+    run(source, 5, -48);
     monitor.attach(null);
     expect(source.stops).toBe(1);
-    run(source, 10, -50); // late callbacks
+    run(source, 10, -48); // late callbacks
     expect(states).toEqual([]);
 
     const again = fakeSource();
@@ -163,7 +163,7 @@ describe("level monitor", () => {
     const source = fakeSource();
     monitor.attach(source);
     run(source, 20, -50, { speechDb: -60, covered: true }); // the other side from the speakers, the person is silent
-    run(source, 20, -50, { covered: false }); // a throttled reader
+    run(source, 20, -48, { covered: false }); // a throttled reader
     expect(states).toEqual([]);
     run(source, 9, -50, { speechDb: -20, covered: true }); // the person speaks, quietly
     expect(states).toEqual(["quiet"]);
@@ -179,7 +179,7 @@ describe("level monitor", () => {
       const { monitor, states, run } = setup();
       const source = fakeSource();
       monitor.attach(source);
-      run(source, 9, -50);
+      run(source, 9, -48);
       expect(states).toEqual(["quiet"]);
       monitor.attach(null); // the recorder stopped (a storage error, the device ended) and no microphone is open
       vi.advanceTimersByTime(2999);
@@ -193,13 +193,13 @@ describe("level monitor", () => {
       const { monitor, states, run } = setup();
       const first = fakeSource();
       monitor.attach(first);
-      run(first, 9, -50);
+      run(first, 9, -48);
       monitor.attach(null);
       vi.advanceTimersByTime(1000);
       const second = fakeSource();
       monitor.attach(second);
       vi.advanceTimersByTime(10_000);
-      run(second, 2, -50);
+      run(second, 2, -48);
       expect(states).toEqual(["quiet"]);
     });
 
@@ -208,7 +208,7 @@ describe("level monitor", () => {
       const { monitor, states, run } = setup();
       const source = fakeSource();
       monitor.attach(source);
-      run(source, 9, -50);
+      run(source, 9, -48);
       monitor.attach(null);
       monitor.stop();
       vi.advanceTimersByTime(10_000);

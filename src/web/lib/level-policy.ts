@@ -48,20 +48,29 @@ export const LEVEL_THRESHOLDS = {
    * and steady noise are removed) ...
    */
   speechGateAboveDb: -40,
-  /** ... without it (headphones, no call), when the raw peak is above this (below it is only noise floor). */
-  speechAboveDb: -54,
+  /**
+   * ... without it (headphones, no call), when the raw peak is above this (below it is only noise floor). Kept from the first rule:
+   * a lower one would let steady room noise count as a voice.
+   */
+  speechAboveDb: -50,
   /** quiet: at least this many speech seconds in the window ... */
   quietSpeechSeconds: 3,
   /**
-   * ... and every raw peak of those seconds stays below this, over `quietSeconds` fully observed seconds. The raw mic has no auto
-   * gain: a built-in laptop mic at a normal distance peaks around -40 to -30 dBFS while the call (with auto gain) sounds normal,
-   * and post-production lifts a quiet track by up to 48 dB. What stays under this is so far under the others that the lift brings
-   * up the room with the voice.
+   * ... and every raw peak of those seconds stays below this. The raw mic has no auto gain: a built-in laptop mic at a normal
+   * distance peaks around -40 to -30 dBFS while the call (with auto gain) sounds normal, and post-production lifts a quiet track
+   * by up to 48 dB. What stays under this is so far under the others that the lift brings up the room with the voice.
    */
   quietBelowDb: -46,
+  /** The window is the last `quietSeconds`; at least `quietObservedSeconds` of them fully observed, and only those are judged. */
   quietSeconds: 8,
-  /** quiet ends when a speech second of the window reaches this, or when the window has no speech second (nobody talks). */
+  quietObservedSeconds: 6,
+  /**
+   * quiet ends when a speech second of the window reaches this. A pause does not end it (listening to the others is no reason to
+   * think the mic got louder, and the warning would come back at every turn) ...
+   */
   quietExitAtDb: -42,
+  /** ... unless nobody has spoken for this long. */
+  quietIdleExitSeconds: 60,
 
   /** clipping: a second counts when its peak is above this ... */
   clipAboveDb: -1,
@@ -102,6 +111,8 @@ export class LevelPolicy {
   private open: Bucket | null = null;
   /** Completed buckets by absolute second. */
   private readonly buckets = new Map<number, Bucket>();
+  /** The last completed second in which the person spoke. */
+  private lastSpeechSecond = Number.NEGATIVE_INFINITY;
 
   /** The currently reported state. */
   get state(): LevelState {
@@ -115,6 +126,7 @@ export class LevelPolicy {
     this.lastAtMs = null;
     this.open = null;
     this.buckets.clear();
+    this.lastSpeechSecond = Number.NEGATIVE_INFINITY;
   }
 
   /** Adds a sample and returns the (possibly unchanged) reported state. */
@@ -129,6 +141,7 @@ export class LevelPolicy {
     const covered = sample.covered !== false;
     if (this.open !== null && second !== this.openSecond) {
       this.buckets.set(this.openSecond, this.open);
+      if (speaking(this.open)) this.lastSpeechSecond = this.openSecond;
       this.open = null;
     }
     if (this.open === null) {
@@ -175,14 +188,14 @@ export class LevelPolicy {
     }
     if (silent) return "silent";
 
-    // Only fully observed seconds: a reading that missed audio can only make the voice look quieter than it is.
-    const quietWindow = present(last(T.quietSeconds)).filter((bucket) => bucket.covered);
-    const speech = quietWindow.filter(speaking);
+    // Only fully observed seconds are judged: a reading that missed audio can only make the voice look quieter than it is.
+    const quietWindow = present(last(T.quietSeconds));
+    const observed = quietWindow.filter((bucket) => bucket.covered);
+    const speech = observed.filter(speaking);
     const speechPeak = speech.reduce((peak, bucket) => Math.max(peak, bucket.peakDb), Number.NEGATIVE_INFINITY);
-    const quiet =
-      this.reported === "quiet"
-        ? speech.length > 0 && speechPeak < T.quietExitAtDb
-        : quietWindow.length === T.quietSeconds && speech.length >= T.quietSpeechSeconds && speechPeak < T.quietBelowDb;
+    let quiet: boolean;
+    if (this.reported === "quiet") quiet = speech.length > 0 ? speechPeak < T.quietExitAtDb : second - this.lastSpeechSecond <= T.quietIdleExitSeconds;
+    else quiet = quietWindow.length === T.quietSeconds && observed.length >= T.quietObservedSeconds && speech.length >= T.quietSpeechSeconds && speechPeak < T.quietBelowDb;
     return quiet ? "quiet" : "ok";
   }
 }

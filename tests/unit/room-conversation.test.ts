@@ -325,7 +325,7 @@ describe("the microphone warning", () => {
     expect(harness.peaks.at(-1)?.speechTrack).toBeNull();
     await feed(harness, -36, 20); // a built-in laptop mic at a normal distance
     expect(harness.room.micWarning).toBeNull();
-    await feed(harness, -50, 10);
+    await feed(harness, -48, 10);
     expect(harness.room.micWarning).toBe("quiet");
   });
 });

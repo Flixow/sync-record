@@ -183,7 +183,7 @@ export const en = {
 
   "mic.warn.silent": "We hear nothing from your microphone.",
   "mic.warn.silent.action": "Check that the right microphone is selected and that it is not muted on the device.",
-  "mic.warn.quiet": "Your voice is very quiet.",
+  "mic.warn.quiet": "Your voice is very quiet in the recording.",
   "mic.warn.quiet.action": "Move closer to the microphone or raise its input level.",
   "mic.warn.clipping": "Your voice is too loud and distorts.",
   "mic.warn.clipping.action": "Move back from the microphone or lower its input level.",

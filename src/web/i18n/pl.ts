@@ -917,7 +917,7 @@ export const pl: Record<MessageKey, string> = {
   "callOnly.body": "Bierzesz udział w rozmowie, ale ta przeglądarka nie nagrywa. Twój głos i obraz nie trafią do nagrania. Żeby nagrywać, otwórz link z zaproszeniem w Chrome lub Edge na komputerze.",
   "mic.warn.silent": "Z Twojego mikrofonu nic nie słychać.",
   "mic.warn.silent.action": "Sprawdź, czy wybrany jest właściwy mikrofon i czy nie jest wyciszony w urządzeniu.",
-  "mic.warn.quiet": "Mówisz bardzo cicho.",
+  "mic.warn.quiet": "W nagraniu mówisz bardzo cicho.",
   "mic.warn.quiet.action": "Podejdź bliżej mikrofonu albo zwiększ jego głośność wejścia.",
   "mic.warn.clipping": "Mówisz zbyt głośno i dźwięk się zniekształca.",
   "mic.warn.clipping.action": "Odsuń się od mikrofonu albo zmniejsz jego głośność wejścia.",
