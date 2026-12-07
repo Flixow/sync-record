@@ -65,8 +65,8 @@ export interface RoomEnv {
   listRecordings: (sessionId: string) => Promise<LocalRecording[]>;
   /** Live input level 0..1 for the setup meter; returns a stop function. */
   watchLevel: (stream: MediaStream, onLevel: (level: number) => void) => () => void;
-  /** Peak level source for the mic warning. */
-  peakSource: (stream: MediaStream) => PeakSource;
+  /** Peak level source for the mic warning: the recorded mic, plus the call's echo-cancelled capture of it when the call has one. */
+  peakSource: (stream: MediaStream, speechTrack: MediaStreamTrack | null) => PeakSource;
   unlockAudio: () => Promise<void>;
   playBeep: typeof playBeep;
   /** Loads the LiveKit client; absent = the real `livekit-client`. */
@@ -96,7 +96,7 @@ export function browserEnv(): RoomEnv {
     startRecorder: (init) => TrackRecorder.start(init),
     listRecordings: (sessionId) => LocalRecording.list(sessionId),
     watchLevel,
-    peakSource: (stream) => webAudioPeakSource(stream),
+    peakSource: (stream, speechTrack) => webAudioPeakSource(stream, speechTrack),
     unlockAudio,
     playBeep,
     createStudio: (events) => StudioPipeline.create(events),

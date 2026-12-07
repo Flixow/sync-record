@@ -59,11 +59,50 @@ async function launchToneBrowser(dir: string, peakDb: number, cdpUrl: string | u
   return chromium.launch(launchOptions([...FAKE_MEDIA_ARGS, `--use-file-for-fake-audio-capture=${wav}`]));
 }
 
-/** A browser whose microphone is far too quiet (`E2E_QUIET_CDP_URL`: a Chrome with `--use-file-for-fake-audio-capture=<wav>`, see the README). */
+/** A browser whose microphone the others hear quietly, a -40 dBFS tone (`E2E_QUIET_CDP_URL`: a Chrome with `--use-file-for-fake-audio-capture=<wav>`, see the README). The mic warning is about a voice: `launchQuietVoiceBrowser`. */
 export const launchQuietBrowser = (dir: string): Promise<Browser> => launchToneBrowser(dir, QUIET_MIC_PEAK_DB, process.env.E2E_QUIET_CDP_URL);
 
 /** A browser whose microphone has the level of speech (`E2E_NORMAL_CDP_URL`). */
 export const launchNormalLevelBrowser = (dir: string): Promise<Browser> => launchToneBrowser(dir, NORMAL_MIC_PEAK_DB, process.env.E2E_NORMAL_CDP_URL);
+
+/**
+ * Voices for the mic warning (`quiet-mic.spec.ts`, `call-audio.spec.ts`): the synthesized sentence of `tests/smoke/polish.flac` as the
+ * microphone, scaled to a peak. A tone is no voice: the call's noise suppression removes a steady sine, so only speech tells how the
+ * warning treats a person talking. Peaks are of the raw microphone (no auto gain, as the recording is).
+ */
+export const LAPTOP_VOICE_PEAK_DB = -36; // a built-in laptop microphone at a normal distance: the call lifts it by about 30 dB
+export const QUIET_VOICE_PEAK_DB = -52; // a voice far from the microphone or a microphone turned almost all the way down
+
+/** The loudest sample of a file in dBFS (ffmpeg `volumedetect`). */
+function filePeakDb(file: string): number {
+  const report = spawnSync("ffmpeg", ["-v", "info", "-i", file, "-af", "volumedetect", "-f", "null", "-"], { encoding: "utf8" }).stderr;
+  const match = /max_volume: (-?[\d.]+) dB/.exec(report);
+  if (!match) throw new Error(`no max_volume for ${file}: ${report.slice(-400)}`);
+  return Number(match[1]);
+}
+
+/** A browser whose microphone plays the speech sample at `peakDb` (Chrome loops the file); attached over CDP when `cdpUrl` is set. */
+async function launchVoiceBrowser(dir: string, peakDb: number, cdpUrl: string | undefined): Promise<Browser> {
+  if (cdpUrl) return chromium.connectOverCDP(cdpUrl);
+  const source = path.resolve("tests/smoke/polish.flac");
+  const wav = path.join(dir, `voice-${Math.abs(peakDb)}db.wav`);
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-i", source, "-af", `aresample=48000,volume=${peakDb - filePeakDb(source)}dB`, "-ac", "1", "-c:a", "pcm_s16le", wav]);
+  return chromium.launch(launchOptions([...FAKE_MEDIA_ARGS, `--use-file-for-fake-audio-capture=${wav}`]));
+}
+
+/** Speech at the level of a built-in laptop microphone (`E2E_LAPTOP_VOICE_CDP_URL`). */
+export const launchLaptopVoiceBrowser = (dir: string): Promise<Browser> => launchVoiceBrowser(dir, LAPTOP_VOICE_PEAK_DB, process.env.E2E_LAPTOP_VOICE_CDP_URL);
+
+/** Speech far too quiet for the recording (`E2E_QUIET_VOICE_CDP_URL`). */
+export const launchQuietVoiceBrowser = (dir: string): Promise<Browser> => launchVoiceBrowser(dir, QUIET_VOICE_PEAK_DB, process.env.E2E_QUIET_VOICE_CDP_URL);
+
+/** A microphone that delivers digital silence, like one muted in the system (`E2E_SILENT_CDP_URL`). */
+export async function launchSilentMicBrowser(dir: string): Promise<Browser> {
+  if (process.env.E2E_SILENT_CDP_URL) return chromium.connectOverCDP(process.env.E2E_SILENT_CDP_URL);
+  const wav = path.join(dir, "silence.wav");
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", "10", "-c:a", "pcm_s16le", wav]);
+  return chromium.launch(launchOptions([...FAKE_MEDIA_ARGS, `--use-file-for-fake-audio-capture=${wav}`]));
+}
 
 /**
  * A third browser whose fake camera is video noise (`--use-file-for-fake-video-capture`). Chrome's own test pattern is nearly static and

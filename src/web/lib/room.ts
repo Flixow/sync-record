@@ -210,6 +210,8 @@ export class Room implements DeviceSource {
   /** When the host first had everything ready in this page's stay; null before. A host who never was ready is not warned when he leaves. */
   private firstReadyAtMs: number | null = null;
   private monitored: MediaStream | null = null;
+  /** The call's echo-cancelled capture the level monitor reads beside the recorded mic, or null. */
+  private monitoredSpeech: MediaStreamTrack | null = null;
   private levelState: LevelState = "ok";
   private dismissedWarning: LevelState | null = null;
   /** The recorded microphone turned out processed while the call capture was open: the call stays muted until headphones. */
@@ -706,16 +708,23 @@ export class Room implements DeviceSource {
     this.notify();
   }
 
-  /** Watches the recorded microphone while the conversation or a take runs; the recording itself is never touched. */
+  /**
+   * Watches the recorded microphone while the conversation or a take runs; the recording itself is never touched. Without headphones
+   * the call has its own echo-cancelled capture of the same microphone: the monitor reads it too, to tell the person's own speech
+   * from the others' voices that the speakers play into the raw microphone (ADR 0001, D9).
+   */
   private syncLevelMonitor(): void {
     // A ready host is watched without a conversation and without a take too: the banner "you are speaking and nothing is recorded" reads these levels.
     const watching = this.mode === "recorded" && this.isActive && !this.ended && (this.call?.connected === true || this.recordingKinds.length > 0 || (this.isHost && this.missingToStartKeys.length === 0));
     const track = watching ? this.liveTrack("audio") : null;
     const stream = track ? (this.recorders.filter((item) => item.active && item.kind === "audio").at(-1)?.stream ?? this.micStream) : null;
-    if (stream === this.monitored) return;
+    const callTrack = this.callCapture.track;
+    const speech = stream && callTrack?.readyState === "live" ? callTrack : null;
+    if (stream === this.monitored && speech === this.monitoredSpeech) return;
     this.monitored = stream;
+    this.monitoredSpeech = speech;
     // Between two takes the devices are re-opened: the policy keeps its state over that short gap (a long gap resets it).
-    this.levelMonitor.attach(stream ? this.env.peakSource(stream) : null);
+    this.levelMonitor.attach(stream ? this.env.peakSource(stream, speech) : null);
     if (!watching) {
       this.levelState = "ok";
       this.dismissedWarning = null;
@@ -840,6 +849,7 @@ export class Room implements DeviceSource {
     this.callCapture.drop();
     this.levelMonitor.stop();
     this.monitored = null;
+    this.monitoredSpeech = null;
     this.releasePreview();
     this.rearmDevices();
     this.clock.stopPeriodic();

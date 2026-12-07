@@ -785,11 +785,16 @@ Some specs need a participant whose Chrome flags differ (flags belong to the bro
 that browser themselves with a file that ffmpeg makes, so `ffmpeg` must be installed; to attach to your own, start it like the one
 above with one more flag and set the variable:
 
-- `E2E_QUIET_CDP_URL` and `E2E_NORMAL_CDP_URL` (`call-audio.spec.ts`): a microphone that is too quiet and one of speech level,
-  `--use-file-for-fake-audio-capture=<wav>` with a sine tone at about -40 and -12 dBFS. (Chrome's default fake microphone is full
-  scale, which the level policy flags as clipping.)
-- `call-sound.spec.ts` uses the same two variables: the quiet microphone is lifted by its owner and a voice is made louder by the
-  listener, measured at the speakers (Web Audio destination), and the recorded file stays quiet.
+- `E2E_NORMAL_CDP_URL` (`call-audio.spec.ts`, `call-sound.spec.ts`, `not-recording.spec.ts`): a microphone of speech level,
+  `--use-file-for-fake-audio-capture=<wav>` with a sine tone at about -12 dBFS. (Chrome's default fake microphone is full scale,
+  which the level policy flags as clipping.)
+- `E2E_QUIET_CDP_URL` (`call-sound.spec.ts`): a sine tone at about -40 dBFS, heard quietly by the others: the quiet microphone is
+  lifted by its owner and a voice is made louder by the listener, measured at the speakers (Web Audio destination), and the
+  recorded file stays quiet.
+- `E2E_QUIET_VOICE_CDP_URL`, `E2E_LAPTOP_VOICE_CDP_URL` and `E2E_SILENT_CDP_URL` (`call-audio.spec.ts`, `quiet-mic.spec.ts`): speech
+  (the sentence of `tests/smoke/polish.flac`) peaking at -52 dBFS (too quiet for the recording) and at -36 dBFS (a built-in laptop
+  microphone at a normal distance, which must not be flagged), and digital silence. The mic warning is about a person speaking,
+  so these are voices: the call's noise suppression removes a steady tone.
 - `E2E_BUSY_CDP_URL` (`call-upload-policy.spec.ts`): a camera that records faster than the trickle rate (about 170 KiB/s against 96 KiB/s),
   `--use-file-for-fake-video-capture=<y4m>` with video noise. Chrome's own test pattern uploads at about 55 KiB/s and would prove nothing.
 
@@ -822,6 +827,8 @@ What runs (`tests/e2e/`):
 - `call-only.spec.ts`: a browser without the origin private file system joins the conversation only, as "call only", outside takes and the manifest.
 - `call-screen.spec.ts`: a screen shared before a take is recorded from the same capture (one picker), outlives the take and ends on stop.
 - `call-audio.spec.ts`: the call's processed microphone next to the raw recorded one; the quiet-microphone warning and its dismissal.
+- `quiet-mic.spec.ts`: without headphones, a voice at the raw level of a built-in laptop microphone is not called quiet while the
+  call carries it at a normal level; a voice far too quiet for the recording is, and a microphone of digital silence gets "we hear nothing".
 - `call-upload-policy.spec.ts`: during a take with the call connected the upload trickles (bounded by the policy's rate plus one batch);
   after the stop everything uploads.
 - the post-production specs (`editor`, `export`, `layout`, `clips`, `timeline`, ...) below, which start from a synthetic session.

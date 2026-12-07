@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PeakDetail } from "../../src/web/lib/level-monitor.js";
 import type { Harness } from "./room-harness.js";
 import { createHarness, idleTake, recordingTake, settle, until } from "./room-harness.js";
 
@@ -265,10 +266,10 @@ describe("screen share across take boundaries", () => {
 });
 
 describe("the microphone warning", () => {
-  async function feed(harness: Harness, peakDb: number, seconds: number): Promise<void> {
+  async function feed(harness: Harness, peakDb: number, seconds: number, detail?: PeakDetail): Promise<void> {
     for (let step = 0; step < seconds * 10; step += 1) {
       harness.clock.nowMs += 100;
-      harness.peaks.at(-1)?.listener?.(peakDb);
+      harness.peaks.at(-1)?.listener?.(peakDb, detail);
     }
     await settle(2);
   }
@@ -306,6 +307,26 @@ describe("the microphone warning", () => {
     harness.events.emit({ type: "take", take: idleTake(1) });
     await until(() => harness.room.phase === "setup" && harness.room.missingToStart.length === 0);
     expect(harness.room.micWarning).toBe("silent");
+  });
+
+  it("without headphones it reads the call's echo-cancelled capture too: the other side from the speakers is not a quiet voice", async () => {
+    const harness = await joinedRoom({}, "no");
+    const processed = harness.processedMics[0]?.getAudioTracks()[0];
+    expect(processed).toBeDefined();
+    expect(harness.peaks.at(-1)?.speechTrack).toBe(processed);
+    await feed(harness, -50, 20, { speechDb: -60, covered: true }); // the person listens; the raw mic hears the other side
+    expect(harness.room.micWarning).toBeNull();
+    await feed(harness, -50, 10, { speechDb: -20, covered: true }); // the person speaks, and the raw mic barely hears it
+    expect(harness.room.micWarning).toBe("quiet");
+  });
+
+  it("with headphones there is no extra capture: the recorded mic alone decides", async () => {
+    const harness = await joinedRoom();
+    expect(harness.peaks.at(-1)?.speechTrack).toBeNull();
+    await feed(harness, -36, 20); // a built-in laptop mic at a normal distance
+    expect(harness.room.micWarning).toBeNull();
+    await feed(harness, -50, 10);
+    expect(harness.room.micWarning).toBe("quiet");
   });
 });
 

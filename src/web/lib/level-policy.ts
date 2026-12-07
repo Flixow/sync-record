@@ -10,10 +10,18 @@ export type LevelState = "ok" | "silent" | "quiet" | "clipping";
 export interface LevelSample {
   /** Monotonic time of the reading in milliseconds. */
   atMs: number;
-  /** Peak over the sampling interval in dBFS (<= 0; -Infinity is allowed). */
+  /** Peak of the recorded (raw) mic over the sampling interval in dBFS (<= 0; -Infinity is allowed). */
   peakDb: number;
   /** True while the call mic is unmuted (a host mute or a self mute makes it false). */
   micActive: boolean;
+  /**
+   * Peak of the call's own echo-cancelled capture of the same mic over the same interval, when the call sends one (no headphones).
+   * The raw mic also hears the others coming out of the speakers; this capture has them removed, so it tells whether the person
+   * speaks. Absent: the raw peak alone decides whether somebody speaks.
+   */
+  speechDb?: number;
+  /** False when the reading did not see all the audio since the previous one (timers throttled, a busy page): its peak may be too low. */
+  covered?: boolean;
 }
 
 /** Every number of the policy, in one place. Decibels are dBFS, windows are whole seconds. */
@@ -34,16 +42,26 @@ export const LEVEL_THRESHOLDS = {
   silentExitWindowSeconds: 3,
   silentExitSeconds: 2,
 
-  /** quiet: speech is present when the window peak is above this (below it is only noise floor) ... */
-  speechAboveDb: -50,
-  /** ... and every peak of the window stays below this ... */
-  quietBelowDb: -32,
-  /** ... over this many seconds. */
+  /**
+   * quiet looks at the seconds in which the person speaks. With the call's echo-cancelled capture, a second is speech when that
+   * capture peaks above this (it has auto gain: speech of any usable level peaks far above it, the others' voices from the speakers
+   * and steady noise are removed) ...
+   */
+  speechGateAboveDb: -40,
+  /** ... without it (headphones, no call), when the raw peak is above this (below it is only noise floor). */
+  speechAboveDb: -54,
+  /** quiet: at least this many speech seconds in the window ... */
+  quietSpeechSeconds: 3,
+  /**
+   * ... and every raw peak of those seconds stays below this, over `quietSeconds` fully observed seconds. The raw mic has no auto
+   * gain: a built-in laptop mic at a normal distance peaks around -40 to -30 dBFS while the call (with auto gain) sounds normal,
+   * and post-production lifts a quiet track by up to 48 dB. What stays under this is so far under the others that the lift brings
+   * up the room with the voice.
+   */
+  quietBelowDb: -46,
   quietSeconds: 8,
-  /** quiet ends when the window peak reaches this ... */
-  quietExitAtDb: -28,
-  /** ... or when the window peak falls back to this or below (nobody is talking any more). */
-  quietNoSpeechAtOrBelowDb: -53,
+  /** quiet ends when a speech second of the window reaches this, or when the window has no speech second (nobody talks). */
+  quietExitAtDb: -42,
 
   /** clipping: a second counts when its peak is above this ... */
   clipAboveDb: -1,
@@ -57,9 +75,16 @@ export const LEVEL_THRESHOLDS = {
 interface Bucket {
   peakDb: number;
   micActive: boolean;
+  /** Highest `speechDb` of the second; null when any reading of the second came without one. */
+  speechDb: number | null;
+  /** Every reading of the second saw all of its audio. */
+  covered: boolean;
 }
 
 const T = LEVEL_THRESHOLDS;
+
+/** The person speaks in this second: the echo-cancelled call capture says so when there is one, else the raw level. */
+const speaking = (bucket: Bucket): boolean => (bucket.speechDb === null ? bucket.peakDb > T.speechAboveDb : bucket.speechDb > T.speechGateAboveDb);
 
 /**
  * Turns a stream of level samples into one reported state.
@@ -100,16 +125,20 @@ export class LevelPolicy {
 
     const second = Math.floor(atMs / T.bucketMs);
     const peakDb = Number.isNaN(sample.peakDb) ? Number.NEGATIVE_INFINITY : sample.peakDb;
+    const speechDb = sample.speechDb === undefined ? null : Number.isNaN(sample.speechDb) ? Number.NEGATIVE_INFINITY : sample.speechDb;
+    const covered = sample.covered !== false;
     if (this.open !== null && second !== this.openSecond) {
       this.buckets.set(this.openSecond, this.open);
       this.open = null;
     }
     if (this.open === null) {
       this.openSecond = second;
-      this.open = { peakDb, micActive: sample.micActive };
+      this.open = { peakDb, micActive: sample.micActive, speechDb, covered };
     } else {
       this.open.peakDb = Math.max(this.open.peakDb, peakDb);
       this.open.micActive = this.open.micActive && sample.micActive;
+      this.open.speechDb = this.open.speechDb === null || speechDb === null ? null : Math.max(this.open.speechDb, speechDb);
+      this.open.covered = this.open.covered && covered;
     }
     for (const key of this.buckets.keys()) if (key < second - T.clipWindowSeconds) this.buckets.delete(key);
 
@@ -146,12 +175,14 @@ export class LevelPolicy {
     }
     if (silent) return "silent";
 
-    const quietWindow = present(last(T.quietSeconds));
-    const windowPeak = quietWindow.reduce((peak, bucket) => Math.max(peak, bucket.peakDb), Number.NEGATIVE_INFINITY);
+    // Only fully observed seconds: a reading that missed audio can only make the voice look quieter than it is.
+    const quietWindow = present(last(T.quietSeconds)).filter((bucket) => bucket.covered);
+    const speech = quietWindow.filter(speaking);
+    const speechPeak = speech.reduce((peak, bucket) => Math.max(peak, bucket.peakDb), Number.NEGATIVE_INFINITY);
     const quiet =
       this.reported === "quiet"
-        ? quietWindow.length > 0 && windowPeak > T.quietNoSpeechAtOrBelowDb && windowPeak < T.quietExitAtDb
-        : quietWindow.length === T.quietSeconds && windowPeak > T.speechAboveDb && windowPeak < T.quietBelowDb;
+        ? speech.length > 0 && speechPeak < T.quietExitAtDb
+        : quietWindow.length === T.quietSeconds && speech.length >= T.quietSpeechSeconds && speechPeak < T.quietBelowDb;
     return quiet ? "quiet" : "ok";
   }
 }
