@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Browser, expect, test } from "@playwright/test";
 import {
-  QUIET_MIC_PEAK_DB,
+  QUIET_VOICE_PEAK_DB,
   RoomHarness,
   endSession,
   expectCallTiles,
@@ -13,7 +13,7 @@ import {
   keepMicCaptures,
   launchE2EBrowser,
   launchNormalLevelBrowser,
-  launchQuietBrowser,
+  launchQuietVoiceBrowser,
   liveMicCaptures,
   maxVolumeDb,
   openPanel,
@@ -41,7 +41,7 @@ test.setTimeout(360_000);
 test.beforeAll(async () => {
   browser = await launchE2EBrowser();
   mediaDir = await mkdtemp(path.join(tmpdir(), "e2e-quiet-"));
-  quietBrowser = await launchQuietBrowser(mediaDir);
+  quietBrowser = await launchQuietVoiceBrowser(mediaDir); // a voice: the warning is about a person speaking, which a tone is not
   normalBrowser = await launchNormalLevelBrowser(mediaDir);
 });
 
@@ -134,6 +134,8 @@ test("a microphone that is too quiet is flagged during the take and can be dismi
   const manifest = await expectRecordedTracks(sessionId, {
     tracks: { Hanna: ["audio", "camera"], Bartek: ["audio", "camera"], Cichy: ["audio", "camera"] },
     minDurationSec: 6,
+    // Cichy's voice peaks at QUIET_VOICE_PEAK_DB on purpose; the speech has no pause long enough to leave the last 4 s silent
+    audibleAboveDb: { Cichy: QUIET_VOICE_PEAK_DB - 12 },
   });
   // the file really is quiet (the flag was right), and the normal participants' are not
   const loudest = (name: string): number => {
@@ -142,8 +144,8 @@ test("a microphone that is too quiet is flagged during the take and can be dismi
     if (!audio) throw new Error(`${name} has no audio`);
     return maxVolumeDb(trackFile(sessionId, participant, audio));
   };
-  expect(loudest("Cichy")).toBeLessThan(-32);
-  expect(loudest("Cichy")).toBeGreaterThan(QUIET_MIC_PEAK_DB - 6);
+  expect(loudest("Cichy")).toBeLessThan(-46);
+  expect(loudest("Cichy")).toBeGreaterThan(QUIET_VOICE_PEAK_DB - 6);
   expect(loudest("Bartek")).toBeGreaterThan(-32);
   expect(rooms.uncaughtErrors).toEqual([]);
 });
@@ -162,13 +164,14 @@ test("the host sees a live meter on every tile and the level at each guest's mic
   for (const page of [host, bartek, quiet]) await joinCall(page);
   await expectCallTiles([host, bartek, quiet], 3);
 
-  // what I hear: a bar on the tile of each guest that follows the level of their sound (speech level against a very quiet microphone)
+  // what I hear: a bar on the tile of each guest that follows the level of their sound as it arrives, after the sender's processing
   const fill = (id: string) => host.getByTestId(`call-meter-${id}`).locator(".call-meter-fill");
   const scale = async (id: string): Promise<number> => Number(/scaleY\(([\d.]+)\)/.exec((await fill(id).getAttribute("style")) ?? "")?.[1] ?? 0);
   await expect(host.getByTestId(`call-meter-${bartekId}`)).toBeVisible();
   await expect.poll(() => scale(bartekId), { timeout: 30_000 }).toBeGreaterThan(0.3); // a -12 dBFS microphone, after the call's processing
   await expect.poll(() => scale(quietId), { timeout: 30_000 }).toBeGreaterThan(0);
-  expect(await scale(quietId), "the quiet microphone reads lower").toBeLessThan(await scale(bartekId));
+  // the call's auto gain lifts the quiet voice far above its -52 dBFS source (a bar of 0.13): the bar is not where "too quiet" comes from
+  await expect.poll(() => scale(quietId), { timeout: 30_000, message: "the quiet voice arrives lifted" }).toBeGreaterThan(0.4);
   await expect(host.getByTestId(`call-meter-${bartekId}`)).toHaveAttribute("aria-label", /audio level/i);
 
   // what the guest's microphone gives: the state in the people drawer and on the tile, with no take running

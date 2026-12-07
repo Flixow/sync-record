@@ -30,6 +30,32 @@ const close = (policy: LevelPolicy, second: number, mic = true): LevelState =>
 
 const repeat = (peak: number, seconds: number): number[] => Array.from({ length: seconds }, () => peak);
 
+interface Reading {
+  /** Raw peak of the second. */
+  peak: number;
+  /** Peak of the call's echo-cancelled capture of the second; absent = no such capture. */
+  speech?: number;
+  /** The reader saw all the audio of the second (default true). */
+  covered?: boolean;
+}
+
+/** Like `feed`, with the echo-cancelled capture and the coverage of each second. */
+function feedReadings(policy: LevelPolicy, from: number, seconds: Reading[]): Change[] {
+  const changes: Change[] = [];
+  let state = policy.state;
+  seconds.forEach(({ peak, speech, covered }, index) => {
+    for (let i = 0; i < 10; i += 1) {
+      const atMs = (from + index) * 1000 + i * 100;
+      const next = policy.push({ atMs, peakDb: peak, micActive: true, ...(speech === undefined ? {} : { speechDb: speech }), ...(covered === undefined ? {} : { covered }) });
+      if (next !== state) {
+        changes.push({ atMs, state: next });
+        state = next;
+      }
+    }
+  });
+  return changes;
+}
+
 describe("level policy: silent", () => {
   it("needs 6 full seconds below -60 dBFS with the mic active", () => {
     const five = new LevelPolicy();
@@ -85,34 +111,26 @@ describe("level policy: silent", () => {
 });
 
 describe("level policy: quiet", () => {
-  it("speech peaking between -50 and -32 dBFS for 8 s is quiet; 7 s is not enough", () => {
+  it("speech whose raw peaks stay under -46 dBFS for 8 s is quiet; 7 s is not enough", () => {
     const seven = new LevelPolicy();
-    feed(seven, 0, repeat(-35, 7));
+    feed(seven, 0, repeat(-48, 7));
     expect(close(seven, 7)).toBe("ok");
 
     const eight = new LevelPolicy();
-    feed(eight, 0, repeat(-35, 8));
+    feed(eight, 0, repeat(-48, 8));
     expect(close(eight, 8)).toBe("quiet");
   });
 
-  it("the noise floor is ok: the window peak must be above -50 dBFS", () => {
-    for (const floor of [-55, -50]) {
-      const policy = new LevelPolicy();
-      feed(policy, 0, repeat(floor, 20));
-      expect(policy.state).toBe("ok");
-    }
-    const speech = new LevelPolicy();
-    feed(speech, 0, repeat(-49, 8));
-    expect(close(speech, 8)).toBe("quiet");
-  });
-
-  it("-40 dBFS peaks are below -32 and therefore quiet (ADR numbers), -32 and louder are ok", () => {
+  it("a built-in laptop mic at a normal distance is not quiet: raw peaks of -46 dBFS and louder are ok", () => {
+    // -40 and -36 were "quiet" before (the ADR had -32); the raw mic has no auto gain, the call lifts such a voice by about 30 dB
     const table: [number, LevelState][] = [
-      [-40, "quiet"],
-      [-35, "quiet"],
-      [-33, "quiet"],
-      [-32, "ok"],
-      [-31, "ok"],
+      [-58, "ok"], // noise floor, not speech
+      [-50, "ok"], // still the noise floor without the call's capture
+      [-49, "quiet"],
+      [-47, "quiet"],
+      [-46, "ok"],
+      [-40, "ok"],
+      [-36, "ok"],
       [-20, "ok"],
     ];
     for (const [peak, expected] of table) {
@@ -122,16 +140,104 @@ describe("level policy: quiet", () => {
     }
   });
 
+  it("the noise floor is ok: without the call's capture a second is speech only above -50 dBFS", () => {
+    for (const floor of [-58, -50]) {
+      const policy = new LevelPolicy();
+      feed(policy, 0, repeat(floor, 20));
+      expect(policy.state).toBe("ok");
+    }
+  });
+
+  it("needs at least 3 speech seconds in the 8 s window", () => {
+    const two = new LevelPolicy();
+    feed(two, 0, [-58, -48, -58, -58, -48, -58, -58, -58]);
+    expect(close(two, 8)).toBe("ok");
+
+    const three = new LevelPolicy();
+    feed(three, 0, [-58, -48, -58, -58, -48, -58, -48, -58]);
+    expect(close(three, 8)).toBe("quiet");
+  });
+
   it("one normal-volume second in the 8 s window prevents it", () => {
     const policy = new LevelPolicy();
-    feed(policy, 0, [-40, -40, -40, -20, -40, -40, -40, -40]);
+    feed(policy, 0, [-48, -48, -48, -40, -48, -48, -48, -48]);
     expect(close(policy, 8)).toBe("ok");
   });
 
   it("works while the call mic is muted (the recorded mic is what matters)", () => {
     const policy = new LevelPolicy();
-    feed(policy, 0, repeat(-40, 8), false);
+    feed(policy, 0, repeat(-48, 8), false);
     expect(close(policy, 8, false)).toBe("quiet");
+  });
+});
+
+describe("level policy: quiet with the call's echo-cancelled capture (no headphones)", () => {
+  it("the others' voices coming out of the speakers are not the person speaking quietly", () => {
+    // The person listens: the raw mic hears the other side at -48 dBFS, the echo-cancelled capture has removed it.
+    const listening = new LevelPolicy();
+    feedReadings(listening, 0, Array.from({ length: 30 }, () => ({ peak: -48, speech: -60 })));
+    expect(listening.state).toBe("ok");
+
+    // The same raw level without that capture counts as speech, which is why the capture is read when it exists.
+    const rawOnly = new LevelPolicy();
+    feed(rawOnly, 0, repeat(-48, 8));
+    expect(close(rawOnly, 8)).toBe("quiet");
+  });
+
+  it("a quiet own voice is quiet, also under the raw noise floor rule", () => {
+    for (const peak of [-58, -50]) {
+      const policy = new LevelPolicy();
+      feedReadings(policy, 0, Array.from({ length: 8 }, () => ({ peak, speech: -25 })));
+      expect([peak, close(policy, 8)]).toEqual([peak, "quiet"]);
+    }
+  });
+
+  it("only the seconds the person speaks are judged: a louder other side in the pauses does not hide a quiet voice", () => {
+    const policy = new LevelPolicy();
+    const seconds: Reading[] = [-50, -30, -50, -30, -50, -30, -50, -50].map((peak) => (peak === -30 ? { peak, speech: -55 } : { peak, speech: -20 }));
+    feedReadings(policy, 0, seconds);
+    expect(close(policy, 8)).toBe("quiet");
+  });
+
+  it("a voice of normal raw level is ok whatever the capture reads", () => {
+    const policy = new LevelPolicy();
+    feedReadings(policy, 0, Array.from({ length: 20 }, () => ({ peak: -36, speech: -5 })));
+    expect(policy.state).toBe("ok");
+  });
+});
+
+describe("level policy: readings that missed audio", () => {
+  it("seconds a throttled reader saw only in part never make it quiet", () => {
+    const policy = new LevelPolicy();
+    feedReadings(policy, 0, Array.from({ length: 30 }, () => ({ peak: -48, covered: false })));
+    expect(policy.state).toBe("ok");
+    feedReadings(policy, 30, Array.from({ length: 8 }, () => ({ peak: -48 })));
+    expect(close(policy, 38)).toBe("quiet");
+  });
+
+  it("a few late readings do not hold a real warning back; a mostly unobserved window does", () => {
+    const twoLate = new LevelPolicy();
+    feedReadings(twoLate, 0, Array.from({ length: 8 }, (_, index) => ({ peak: -48, covered: index !== 3 && index !== 5 })));
+    expect(close(twoLate, 8)).toBe("quiet");
+
+    const threeLate = new LevelPolicy();
+    feedReadings(threeLate, 0, Array.from({ length: 8 }, (_, index) => ({ peak: -48, covered: index % 2 === 0 || index === 7 })));
+    expect(close(threeLate, 8)).toBe("ok");
+  });
+
+  it("a warning that only partly seen seconds follow lapses after a minute instead of staying stale", () => {
+    const policy = new LevelPolicy();
+    feed(policy, 0, repeat(-48, 8));
+    expect(close(policy, 8)).toBe("quiet");
+    // The tab gets throttled while the person keeps talking (maybe louder): nothing is known about the level any more.
+    const changes = feedReadings(policy, 8, Array.from({ length: 62 }, () => ({ peak: -48, covered: false })));
+    expect(changes).toEqual([{ atMs: 68000, state: "ok" }]);
+  });
+
+  it("silent does not depend on coverage: digital silence is silence however much of it was read", () => {
+    const policy = new LevelPolicy();
+    feedReadings(policy, 0, Array.from({ length: 7 }, () => ({ peak: Number.NEGATIVE_INFINITY, covered: false })));
+    expect(policy.state).toBe("silent");
   });
 });
 
@@ -206,22 +312,34 @@ describe("level policy: priority and recovery", () => {
     expect(changes).toEqual([{ atMs: 10000, state: "ok" }]);
   });
 
-  it("quiet recovers when the level reaches -28 dBFS, not before", () => {
+  it("quiet recovers when a speech second reaches -42 dBFS, not before", () => {
     const policy = new LevelPolicy();
-    feed(policy, 0, repeat(-40, 8));
+    feed(policy, 0, repeat(-48, 8));
     expect(close(policy, 8)).toBe("quiet");
-    feed(policy, 8, repeat(-29, 4)); // louder, but below -28: still quiet
+    feed(policy, 8, repeat(-43, 4)); // louder, but below -42: still quiet
     expect(policy.state).toBe("quiet");
-    const changes = feed(policy, 12, repeat(-27, 2));
+    const changes = feed(policy, 12, repeat(-41, 2));
     expect(changes).toEqual([{ atMs: 13000, state: "ok" }]);
   });
 
-  it("quiet does not stick when nobody talks any more", () => {
+  it("a pause does not end quiet (no new warning at every turn); a minute without speech does", () => {
     const policy = new LevelPolicy();
-    feed(policy, 0, repeat(-40, 8));
+    feed(policy, 0, repeat(-48, 8));
     expect(close(policy, 8)).toBe("quiet");
-    feed(policy, 8, repeat(-55, 12)); // noise floor, above -60 so not silent either
-    expect(policy.state).toBe("ok");
+    feed(policy, 8, repeat(-58, 59)); // noise floor, above -60 so not silent either; the last speech second was 7
+    expect(policy.state).toBe("quiet");
+    const changes = feed(policy, 67, repeat(-58, 3));
+    expect(changes).toEqual([{ atMs: 68000, state: "ok" }]);
+  });
+
+  it("with the call's capture, quiet holds while the person listens to the other side and ends at a normal voice", () => {
+    const policy = new LevelPolicy();
+    feedReadings(policy, 0, Array.from({ length: 8 }, () => ({ peak: -50, speech: -20 })));
+    expect(close(policy, 8)).toBe("quiet");
+    feedReadings(policy, 8, Array.from({ length: 30 }, () => ({ peak: -50, speech: -60 })));
+    expect(policy.state).toBe("quiet");
+    const changes = feedReadings(policy, 38, Array.from({ length: 2 }, () => ({ peak: -36, speech: -5 })));
+    expect(changes).toEqual([{ atMs: 39000, state: "ok" }]);
   });
 
   it("clipping recovers only when at most 1 of the last 10 seconds is above -1 dBFS", () => {
@@ -251,9 +369,9 @@ describe("level policy: hysteresis keeps a warning from flapping", () => {
     expect(changes).toEqual([{ atMs: 6000, state: "silent" }]);
   });
 
-  it("quiet hovering between -32 and -28 dBFS stays quiet (one transition)", () => {
+  it("quiet hovering between -46 and -42 dBFS stays quiet (one transition)", () => {
     const policy = new LevelPolicy();
-    const peaks = [...repeat(-40, 8), ...Array.from({ length: 60 }, (_, index) => (index % 2 === 0 ? -31 : -40))];
+    const peaks = [...repeat(-48, 8), ...Array.from({ length: 60 }, (_, index) => (index % 2 === 0 ? -45 : -48))];
     const changes = feed(policy, 0, peaks);
     expect(changes).toEqual([{ atMs: 8000, state: "quiet" }]);
   });

@@ -7,7 +7,7 @@ import type { CaptureEvent, EndReason, Manifest, ParticipantStatus, RosterEntry,
 import type { LocalRecording } from "../../src/web/lib/opfs.js";
 import type { PrejoinChoice } from "../../src/web/lib/prejoin.js";
 import type { RecorderInit } from "../../src/web/lib/recorder.js";
-import type { PeakSource } from "../../src/web/lib/level-monitor.js";
+import type { PeakDetail, PeakSource } from "../../src/web/lib/level-monitor.js";
 import { Room } from "../../src/web/lib/room.js";
 import type { EventStreamLike, RecorderLike, RoomEnv } from "../../src/web/lib/room-env.js";
 import type * as LiveKit from "livekit-client";
@@ -401,9 +401,11 @@ export class FakeEvents implements EventStreamLike {
 }
 
 export class FakePeaks implements PeakSource {
-  listener: ((peakDb: number) => void) | null = null;
+  listener: ((peakDb: number, detail?: PeakDetail) => void) | null = null;
   stops = 0;
-  start(onPeakDb: (peakDb: number) => void): () => void {
+  /** The call's echo-cancelled capture the room handed over beside the recorded mic, or null. */
+  constructor(readonly speechTrack: MediaStreamTrack | null = null) {}
+  start(onPeakDb: (peakDb: number, detail?: PeakDetail) => void): () => void {
     this.listener = onPeakDb;
     return () => {
       this.listener = null;
@@ -561,8 +563,8 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     },
     listRecordings: async () => [],
     watchLevel: () => () => undefined,
-    peakSource: () => {
-      const source = new FakePeaks();
+    peakSource: (_stream, speechTrack) => {
+      const source = new FakePeaks(speechTrack);
       peaks.push(source);
       return source;
     },

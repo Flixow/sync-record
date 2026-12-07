@@ -25,7 +25,7 @@ Consequences:
 
 ### AU4-3. Thresholds are the existing `LevelPolicy`
 
-No second set of thresholds. "Too quiet" is the policy's `quiet` (speech present, every peak under -32 dBFS for 8 s), "no sound" is `silent`, "clipping" is `clipping`, with the policy's hysteresis and hold times. The meter bar itself is linear in decibels from -60 dBFS (empty) to 0 dBFS (full). The report is sent only while the guest is in the conversation with a recorded microphone; a device that is call-only has no recorded microphone and shows "not reported".
+No second set of thresholds. "Too quiet" is the policy's `quiet` (the person speaks and the raw peaks of those seconds stay under -46 dBFS over 8 s; ADR 0001, D9, amended in S-1138), "no sound" is `silent`, "clipping" is `clipping`, with the policy's hysteresis and hold times. The meter bar itself is linear in decibels from -60 dBFS (empty) to 0 dBFS (full). The report is sent only while the guest is in the conversation with a recorded microphone; a device that is call-only has no recorded microphone and shows "not reported".
 
 ### AU4-4. Meters are for the host only
 

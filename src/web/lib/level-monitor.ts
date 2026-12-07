@@ -1,38 +1,62 @@
-import { LevelPolicy, type LevelState } from "./level-policy.js";
+import { LEVEL_THRESHOLDS, LevelPolicy, type LevelState } from "./level-policy.js";
+
+/** What a reading carries besides the raw peak (see `LevelSample`). */
+export interface PeakDetail {
+  /** Peak of the call's echo-cancelled capture of the same mic over the same interval; absent when there is none. */
+  speechDb?: number;
+  /** False when the reading did not see all the audio since the previous one. */
+  covered: boolean;
+}
 
 /** Something that reports the peak level of one audio source until stopped. */
 export interface PeakSource {
   /** Starts reporting dBFS peaks (one value per interval); returns the stop function. */
-  start(onPeakDb: (peakDb: number) => void): () => void;
+  start(onPeakDb: (peakDb: number, detail?: PeakDetail) => void): () => void;
 }
 
 /**
  * Peak source over a MediaStream: an AnalyserNode (never connected to the
- * output) read on a timer. Browser only; the policy and the monitor are tested
- * with fake sources.
+ * output) read on a timer. With `speechTrack` (the call's echo-cancelled
+ * capture of the same mic) a second analyser on it is read at the same tick.
+ * Browser only; the policy and the monitor are tested with fake sources.
  */
-export function webAudioPeakSource(stream: MediaStream, intervalMs = 100): PeakSource {
+export function webAudioPeakSource(stream: MediaStream, speechTrack: MediaStreamTrack | null = null, intervalMs = 100): PeakSource {
   return {
     start(onPeakDb) {
       const context = new AudioContext();
-      const input = context.createMediaStreamSource(stream);
-      const analyser = context.createAnalyser();
       // Wide enough to cover a whole interval, so a short click between two reads is not missed.
       let size = 256;
       while (size < (context.sampleRate * intervalMs) / 1000 && size < 32768) size *= 2;
-      analyser.fftSize = size;
-      input.connect(analyser);
+      const windowMs = (size / context.sampleRate) * 1000;
+      const tap = (from: MediaStream) => {
+        const input = context.createMediaStreamSource(from);
+        const analyser = context.createAnalyser();
+        analyser.fftSize = size;
+        input.connect(analyser);
+        const data = new Float32Array(size);
+        const peakDb = (): number => {
+          analyser.getFloatTimeDomainData(data);
+          let peak = 0;
+          for (const value of data) peak = Math.max(peak, Math.abs(value));
+          return peak > 0 ? 20 * Math.log10(peak) : Number.NEGATIVE_INFINITY;
+        };
+        return { input, peakDb };
+      };
+      const raw = tap(stream);
+      const speech = speechTrack ? tap(new MediaStream([speechTrack])) : null;
       void context.resume().catch(() => undefined);
-      const data = new Float32Array(analyser.fftSize);
+      let lastReadMs: number | null = null;
       const timer = setInterval(() => {
-        analyser.getFloatTimeDomainData(data);
-        let peak = 0;
-        for (const value of data) peak = Math.max(peak, Math.abs(value));
-        onPeakDb(peak > 0 ? 20 * Math.log10(peak) : Number.NEGATIVE_INFINITY);
+        const nowMs = performance.now();
+        // A throttled timer (hidden or covered window, a busy page) reads one analyser window out of a longer stretch of audio.
+        const covered = lastReadMs === null || nowMs - lastReadMs <= windowMs;
+        lastReadMs = nowMs;
+        onPeakDb(raw.peakDb(), speech ? { speechDb: speech.peakDb(), covered } : { covered });
       }, intervalMs);
       return () => {
         clearInterval(timer);
-        input.disconnect();
+        raw.input.disconnect();
+        speech?.input.disconnect();
         void context.close().catch(() => undefined);
       };
     },
@@ -55,13 +79,16 @@ export interface LevelMonitorOptions {
 /**
  * Feeds a LevelPolicy from a peak source and reports state changes. The source
  * can be switched (setup preview -> recorder stream) without losing the policy
- * state.
+ * state. Detached for longer than the policy's gap (the recorder stopped and no
+ * microphone came back), the state goes back to `ok`: without readings there is
+ * nothing to warn about, and a warning from before must not stay up.
  */
 export class LevelMonitor {
   private readonly policy: LevelPolicy;
   private stopSource: (() => void) | null = null;
   private stopped = false;
   private reported: LevelState;
+  private forgetTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly opts: LevelMonitorOptions) {
     this.policy = opts.policy ?? new LevelPolicy();
@@ -71,15 +98,16 @@ export class LevelMonitor {
   /** Switches to `source` (stopping the previous one) keeping the policy state; `null` only detaches. */
   attach(source: PeakSource | null): void {
     this.detach();
-    if (source === null || this.stopped) return;
+    if (this.stopped) return;
+    if (source === null) {
+      this.forgetTimer = setTimeout(() => this.forget(), LEVEL_THRESHOLDS.maxGapMs);
+      return;
+    }
     let live = true;
-    const stop = source.start((peakDb) => {
+    const stop = source.start((peakDb, detail) => {
       if (!live) return;
-      const state = this.policy.push({ atMs: this.opts.now(), peakDb, micActive: this.opts.micActive() });
-      if (state !== this.reported) {
-        this.reported = state;
-        this.opts.onState(state);
-      }
+      const state = this.policy.push({ atMs: this.opts.now(), peakDb, micActive: this.opts.micActive(), ...detail });
+      this.report(state);
       this.opts.onPeak?.(peakDb, state);
     });
     this.stopSource = () => {
@@ -94,7 +122,21 @@ export class LevelMonitor {
     this.detach();
   }
 
+  private report(state: LevelState): void {
+    if (state === this.reported) return;
+    this.reported = state;
+    this.opts.onState(state);
+  }
+
+  private forget(): void {
+    this.forgetTimer = undefined;
+    this.policy.reset();
+    this.report(this.policy.state);
+  }
+
   private detach(): void {
+    clearTimeout(this.forgetTimer);
+    this.forgetTimer = undefined;
     const stop = this.stopSource;
     this.stopSource = null;
     stop?.();
