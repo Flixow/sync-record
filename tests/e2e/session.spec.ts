@@ -177,7 +177,10 @@ test("two participants record, one tab is killed and resumes, the collector outp
   await openPanel(host, "recording");
   await expect(host.getByTestId("local-audio").first()).toHaveAttribute("data-complete", "true", { timeout: 60_000 });
   await expect(host.getByTestId("local-camera").first()).toHaveAttribute("data-complete", "true", { timeout: 60_000 });
-  // the local copy is still there after the upload
+  // once uploaded, the recording leaves the browser storage (S-1139): its row stays, nothing of it is stored here and there is nothing to download
+  await expect(host.getByTestId("local-audio").first()).toHaveAttribute("data-local-bytes", "0");
+  await expect(host.getByTestId("local-camera").first()).toHaveAttribute("data-local-bytes", "0");
+  await expect(host.getByTestId("download-audio").first()).toBeHidden();
   await expect(host.getByTestId("delete-audio").first()).toBeVisible();
   await host.waitForTimeout(3000);
 

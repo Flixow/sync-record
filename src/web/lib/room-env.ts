@@ -63,6 +63,8 @@ export interface RoomEnv {
   pickMime: (kind: TrackKind) => string | null;
   startRecorder: (init: RecorderInit) => Promise<RecorderLike>;
   listRecordings: (sessionId: string) => Promise<LocalRecording[]>;
+  /** Frees the browser storage of what the collector holds whole, in every session on this device (`LocalRecording.releaseUploaded`); absent = nothing to free (tests). */
+  releaseUploaded?: () => Promise<number>;
   /** Live input level 0..1 for the setup meter; returns a stop function. */
   watchLevel: (stream: MediaStream, onLevel: (level: number) => void) => () => void;
   /** Peak level source for the mic warning. */
@@ -95,6 +97,7 @@ export function browserEnv(): RoomEnv {
     pickMime,
     startRecorder: (init) => TrackRecorder.start(init),
     listRecordings: (sessionId) => LocalRecording.list(sessionId),
+    releaseUploaded: () => LocalRecording.releaseUploaded(),
     watchLevel,
     peakSource: (stream) => webAudioPeakSource(stream),
     unlockAudio,

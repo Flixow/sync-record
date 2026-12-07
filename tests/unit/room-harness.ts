@@ -84,11 +84,21 @@ export class FakeRecording {
   get chunkCount(): number {
     return 1;
   }
+  /** Nothing is released or held here: the fake keeps every byte. */
+  readonly releasedBytes = 0;
+  readonly heldBytes = 0;
+  readonly writeError = null;
+  get localBytes(): number {
+    return this.bytes.byteLength;
+  }
   async read(offset: number, max: number): Promise<Blob> {
     return new Blob([this.bytes.slice(offset, offset + max)]);
   }
   async flush(): Promise<void> {}
-  async saveMeta(): Promise<void> {}
+  async saveMeta(): Promise<boolean> {
+    return true;
+  }
+  async release(): Promise<void> {}
   onChange(listener: () => void): () => void {
     this.changes.add(listener);
     return () => this.changes.delete(listener);

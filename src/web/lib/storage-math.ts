@@ -1,4 +1,8 @@
-// Pure helpers for the storage warning. Bitrates mirror the recorder settings.
+// Pure helpers for the storage check. The bitrates are what the recorder asks the encoder for; the live check measures what it gets.
+//
+// The free space here is never the disk: it is what `navigator.storage.estimate()` reports for this app's origin (quota minus usage),
+// the share of storage the browser lets SyncRecord use. Chrome derives it from the disk size in a normal window and from memory in a
+// private one, and newer Chrome reports a fixed figure above the usage instead of the real limit.
 
 import type { TrackKind } from "../../shared/protocol.js";
 import { formatNumber } from "./number.js";
@@ -13,6 +17,13 @@ export const BITRATE_BPS: Record<TrackKind, number> = {
 /** The episode length the setup check plans for. Recording itself has no limit. */
 export const PLANNED_HOURS = 2;
 
+/** While recording: fewer minutes than this at the measured rate is a warning, fewer than the critical ones an alarm. */
+export const LIVE_LOW_MINUTES = 30;
+export const LIVE_CRITICAL_MINUTES = 10;
+
+/** A recorder's own measurement counts once it ran this long (s); before, its requested bitrate stands in. */
+export const MEASURE_AFTER_SECONDS = 20;
+
 export type StorageLevel = "ok" | "low" | "critical";
 
 export function bytesPerSecond(kinds: readonly TrackKind[]): number {
@@ -23,19 +34,48 @@ export function plannedBytes(kinds: readonly TrackKind[], hours = PLANNED_HOURS)
   return bytesPerSecond(kinds) * hours * 3600;
 }
 
-export function minutesLeft(freeBytes: number, kinds: readonly TrackKind[]): number {
-  const rate = bytesPerSecond(kinds);
+/** Whole minutes of recording that `freeBytes` holds at `rate` bytes per second; Infinity when nothing is written. */
+export function minutesAt(freeBytes: number, rate: number): number {
   return rate > 0 ? Math.floor(freeBytes / rate / 60) : Infinity;
 }
 
-const CRITICAL_BYTES = 500 * 1024 * 1024;
+export function minutesLeft(freeBytes: number, kinds: readonly TrackKind[]): number {
+  return minutesAt(freeBytes, bytesPerSecond(kinds));
+}
+
+/** What one running recorder wrote so far: all its bytes (also those already uploaded and removed) over the seconds since it started. */
+export interface RecorderSample {
+  kind: TrackKind;
+  bytes: number;
+  seconds: number;
+}
 
 /**
- * "critical": less than 500 MB or 10 minutes left; "low": less than the planned
- * episode (plus 10 % headroom); otherwise "ok". Never a reason to block recording.
+ * Bytes per second the running recorders write. A recorder that ran `MEASURE_AFTER_SECONDS` counts with what it actually wrote: the
+ * encoder seldom reaches the requested bitrate (a still camera or a quiet screen writes a fraction of it). A younger one counts with
+ * its requested bitrate.
+ */
+export function recordingRate(samples: readonly RecorderSample[]): number {
+  return samples.reduce((sum, sample) => sum + (sample.seconds >= MEASURE_AFTER_SECONDS ? sample.bytes / sample.seconds : BITRATE_BPS[sample.kind] / 8), 0);
+}
+
+/**
+ * The live check: minutes of recording the browser storage still holds at the measured rate if the upload stopped now (uploaded
+ * parts are removed from the browser, so while the upload keeps up the free space does not shrink). Never a reason to stop recording.
+ */
+export function liveStorageLevel(freeBytes: number, rate: number): StorageLevel {
+  const minutes = minutesAt(freeBytes, rate);
+  if (minutes < LIVE_CRITICAL_MINUTES) return "critical";
+  if (minutes < LIVE_LOW_MINUTES) return "low";
+  return "ok";
+}
+
+/**
+ * The setup check, before recording: "critical" under `LIVE_CRITICAL_MINUTES` at the requested bitrates; "low" when the planned
+ * episode (plus 10 % headroom) would not fit if nothing uploaded during it; otherwise "ok". Never a reason to block recording.
  */
 export function storageLevel(freeBytes: number, kinds: readonly TrackKind[]): StorageLevel {
-  if (freeBytes < CRITICAL_BYTES || minutesLeft(freeBytes, kinds) < 10) return "critical";
+  if (minutesLeft(freeBytes, kinds) < LIVE_CRITICAL_MINUTES) return "critical";
   if (freeBytes < plannedBytes(kinds) * 1.1) return "low";
   return "ok";
 }

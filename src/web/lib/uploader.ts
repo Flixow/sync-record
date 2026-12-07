@@ -75,11 +75,12 @@ export class Uploader {
     return this.status.get(recording.meta.recordingId) ?? { phase: recording.meta.complete ? "done" : "waiting", uploaded: 0, error: null };
   }
 
-  /** Starts (or keeps) the upload loop of a recording. */
+  /** Starts (or keeps) the upload loop of a recording. A recording the collector already holds whole only leaves the device. */
   add(recording: LocalRecording): void {
     const id = recording.meta.recordingId;
     if (recording.meta.complete) {
       this.set(id, { phase: "done", uploaded: recording.totalBytes, error: null });
+      void recording.release(recording.totalBytes);
       return;
     }
     if (this.running.has(id)) return;
@@ -176,8 +177,9 @@ export class Uploader {
           meta.declared = true;
           await recording.saveMeta();
         }
-        // The collector is the source of truth for how much it already holds.
+        // The collector is the source of truth for how much it already holds; what it holds leaves the device.
         uploaded = (await this.api.trackState(meta.trackId)).received;
+        await recording.release(uploaded);
         for (;;) {
           if (this.cancelled.has(id)) return;
           if (uploaded < recording.totalBytes) {
@@ -199,6 +201,8 @@ export class Uploader {
               throw error;
             }
             backoff = 1000;
+            // Confirmed by the collector (stored, checksum verified): those chunks leave the browser storage now.
+            await recording.release(uploaded);
             // A finished recording has nothing left to protect the call from: finalize straight away.
             const closing = meta.state === "stopped" && uploaded >= recording.totalBytes;
             if (!closing) {
@@ -210,8 +214,10 @@ export class Uploader {
           if (meta.state === "stopped") {
             await recording.flush();
             if (uploaded < recording.totalBytes) continue;
+            // More on the collector than this device counts: the device removed confirmed chunks and lost their count with a killed tab.
+            const totalBytes = Math.max(uploaded, recording.totalBytes);
             await this.api.finalize(meta.trackId, {
-              totalBytes: recording.totalBytes,
+              totalBytes,
               chunkCount: recording.chunkCount,
               endClientMs: meta.endClientMs,
               ...(meta.lastSampleClientMs === undefined ? {} : { lastSampleClientMs: meta.lastSampleClientMs }),
@@ -221,6 +227,7 @@ export class Uploader {
             });
             meta.complete = true;
             await recording.saveMeta();
+            await recording.release(totalBytes);
             this.set(id, { phase: "done", uploaded, error: null });
             return;
           }

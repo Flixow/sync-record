@@ -101,7 +101,8 @@ async function leftoverSessions(): Promise<[string, number][]> {
   try {
     const all = await LocalRecording.list();
     const counts = new Map<string, number>();
-    for (const recording of all) counts.set(recording.meta.sessionId, (counts.get(recording.meta.sessionId) ?? 0) + 1);
+    // An uploaded recording keeps only its metadata here for a while: there is nothing left to finish or delete in it.
+    for (const recording of all) if (!recording.meta.complete) counts.set(recording.meta.sessionId, (counts.get(recording.meta.sessionId) ?? 0) + 1);
     return [...counts.entries()];
   } catch {
     return [];

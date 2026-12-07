@@ -127,7 +127,15 @@ class FakeRecording {
   }
 
   async flush(): Promise<void> {}
-  async saveMeta(): Promise<void> {}
+  async saveMeta(): Promise<boolean> {
+    return true;
+  }
+
+  /** Every byte count the uploader released, in order. */
+  readonly released: number[] = [];
+  async release(confirmedBytes: number): Promise<void> {
+    this.released.push(confirmedBytes);
+  }
 
   nextChange(): Promise<void> {
     return new Promise((resolve) => this.listeners.push(resolve));
@@ -189,6 +197,34 @@ describe("uploader without a policy", () => {
     expect(clock.sleeps).toEqual([]);
     expect(uploader.statusOf(recording as unknown as LocalRecording).phase).toBe("done");
     expect(uploader.busy()).toBe(false);
+  });
+});
+
+describe("freeing the browser storage", () => {
+  it("releases exactly what the collector confirmed, batch by batch, and the whole track once it is finalized", async () => {
+    const t = setup("full", 2 * BATCH_BYTES + 5);
+    t.uploader.add(t.asRecording);
+    await settle();
+    expect(t.api.finalized).toEqual(expect.objectContaining({ totalBytes: 2 * BATCH_BYTES + 5 }));
+    expect(t.recording.released).toEqual([0, BATCH_BYTES, 2 * BATCH_BYTES, 2 * BATCH_BYTES + 5, 2 * BATCH_BYTES + 5]);
+  });
+
+  it("releases nothing the collector did not confirm while an upload fails", async () => {
+    const t = setup("full", BATCH_BYTES + 5, false);
+    t.api.uploadErrors = [new Error("network down")];
+    t.uploader.add(t.asRecording);
+    await settle();
+    expect(t.status().phase).toBe("retrying");
+    expect(t.recording.released).toEqual([0]);
+  });
+
+  it("finalizes with what the collector holds when the device lost count of chunks it had removed (a tab killed while the storage was full)", async () => {
+    const t = setup("full", 1000);
+    t.api.received = 1500;
+    t.uploader.add(t.asRecording);
+    await settle();
+    expect(t.api.finalized).toEqual(expect.objectContaining({ totalBytes: 1500 }));
+    expect(t.status().phase).toBe("done");
   });
 });
 
