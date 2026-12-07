@@ -1,4 +1,4 @@
-import { h, setChildren } from "../lib/dom.js";
+import { h, placeChildren } from "../lib/dom.js";
 import type { DeviceSource } from "../lib/prejoin.js";
 import { t } from "../i18n/index.js";
 import { banner } from "./layout.js";
@@ -6,8 +6,9 @@ import { selectOptions } from "./select-options.js";
 
 /**
  * Camera picture, microphone and camera choice, the level meter and the optional headphones toggle: the device check of the pre-join
- * screen, of the lobby and of the room's devices popover. The controls are created once and re-attached on every update, so focus and
- * an open dropdown survive the frequent updates; the level has its own cheap channel.
+ * screen, of the lobby and of the room's devices popover. The page updates the panel many times a second in a call and on every device
+ * change, so the controls and their labels are created once and an update only puts in or takes out what changed: a control that is
+ * moved or taken out of the page loses focus and closes its open dropdown. The level has its own cheap channel.
  */
 export function devicePanel(source: DeviceSource): { el: HTMLElement; update: () => void; dispose: () => void } {
   const micSelect = h("select", { id: "mic-select", "data-testid": "mic-select" });
@@ -23,8 +24,24 @@ export function devicePanel(source: DeviceSource): { el: HTMLElement; update: ()
   const preview = h("video", { class: "preview", playsinline: true, autoplay: true, "data-testid": "camera-preview" });
   preview.muted = true;
   const allowButton = h("button", { type: "button", class: "btn btn-primary", "data-testid": "allow-media", onclick: () => void source.requestPermissions() }, t("setup.allow"));
+  const allowHint = h("p", { class: "hint" }, t("setup.allowHint"));
+  const deniedBanner = banner("error", t("setup.denied"), "permission-denied");
+  const micLabel = h("label", { for: "mic-select" }, t("setup.mic"));
+  const camCheckLabel = h("label", { class: "check", for: "want-camera" }, camCheck, h("span", {}, t("setup.recordCamera")));
+  const camLabel = h("label", { for: "cam-select" }, t("setup.camera"));
+  const noCamera = h("p", { class: "hint" }, t("setup.noCameraFound"));
+  const hpCheckLabel = h("label", { class: "check", for: "hp-toggle" }, hpCheck, h("span", {}, t("hp.toggle")));
+  const hpGuess = h("p", { class: "hint", "data-testid": "hp-guess" });
 
   const body = h("div", { class: "stack", "data-testid": "device-panel" });
+
+  // The error banner is made again only when its text changes, so the alert is not announced again on every update.
+  let errorBanner: HTMLElement | null = null;
+  const errorFor = (text: string | null): HTMLElement | null => {
+    if (!text) return (errorBanner = null);
+    if (errorBanner?.textContent !== text) errorBanner = banner("error", text);
+    return errorBanner;
+  };
 
   let ariaAt = 0;
   const stopLevel = source.onLevel((level) => {
@@ -39,12 +56,8 @@ export function devicePanel(source: DeviceSource): { el: HTMLElement; update: ()
 
   function update(): void {
     if (source.permission !== "granted") {
-      setChildren(
-        body,
-        source.permission === "denied" ? banner("error", t("setup.denied"), "permission-denied") : h("p", { class: "hint" }, t("setup.allowHint")),
-        source.deviceError ? banner("error", source.deviceError) : null,
-        source.permission === "denied" ? null : allowButton,
-      );
+      const denied = source.permission === "denied";
+      placeChildren(body, [denied ? deniedBanner : allowHint, errorFor(source.deviceError), denied ? null : allowButton].filter((element) => element !== null));
       return;
     }
     selectOptions(micSelect, source.devices.mics, source.micId, t("setup.mic"));
@@ -54,18 +67,22 @@ export function devicePanel(source: DeviceSource): { el: HTMLElement; update: ()
     if (preview.srcObject !== source.previewCamera) preview.srcObject = source.previewCamera;
     const hasCamera = source.devices.cameras.length > 0;
     const guessKey = source.guess.guess === "likely" && !source.headphonesAuto ? "hp.guess.found" : `hp.guess.${source.guess.guess}` as const;
-    setChildren(
+    const guessText = t(guessKey, { device: source.guess.matched ?? "" });
+    if (hpGuess.textContent !== guessText) hpGuess.textContent = guessText;
+    placeChildren(
       body,
-      source.deviceError ? banner("error", source.deviceError) : null,
-      source.wantCamera && hasCamera ? preview : null,
-      h("label", { for: "mic-select" }, t("setup.mic")),
-      micSelect,
-      meter,
-      h("label", { class: "check", for: "want-camera" }, camCheck, h("span", {}, t("setup.recordCamera"))),
-      hasCamera ? h("label", { for: "cam-select" }, t("setup.camera")) : h("p", { class: "hint" }, t("setup.noCameraFound")),
-      hasCamera ? camSelect : null,
-      h("label", { class: "check", for: "hp-toggle" }, hpCheck, h("span", {}, t("hp.toggle"))),
-      h("p", { class: "hint", "data-testid": "hp-guess" }, t(guessKey, { device: source.guess.matched ?? "" })),
+      [
+        errorFor(source.deviceError),
+        source.wantCamera && hasCamera ? preview : null,
+        micLabel,
+        micSelect,
+        meter,
+        camCheckLabel,
+        hasCamera ? camLabel : noCamera,
+        hasCamera ? camSelect : null,
+        hpCheckLabel,
+        hpGuess,
+      ].filter((element) => element !== null),
     );
   }
 
