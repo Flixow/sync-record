@@ -542,6 +542,8 @@ export interface RecordedExpectation {
   tracks: Record<string, readonly string[]>;
   /** Every track file lasts at least this long. */
   minDurationSec: number;
+  /** By display name, the peak an audio file must exceed not to count as silent, for a voice that is quiet on purpose; else -50 dBFS. */
+  audibleAboveDb?: Readonly<Record<string, number>>;
 }
 
 /**
@@ -558,8 +560,9 @@ export async function expectRecordedTracks(sessionId: string, expected: Recorded
       const file = trackFile(sessionId, participant, track);
       expect(durationSec(file), `${file} duration`).toBeGreaterThan(expected.minDurationSec);
       if (track.kind === "audio") {
-        expect(maxVolumeDb(file), `${file} is not silent`).toBeGreaterThan(-50);
-        expect(maxVolumeDb(file, { lastSeconds: 4 }), `${file} is not silent at its end`).toBeGreaterThan(-50);
+        const audibleDb = expected.audibleAboveDb?.[name] ?? -50;
+        expect(maxVolumeDb(file), `${file} is not silent`).toBeGreaterThan(audibleDb);
+        expect(maxVolumeDb(file, { lastSeconds: 4 }), `${file} is not silent at its end`).toBeGreaterThan(audibleDb);
       }
       if (track.kind === "camera") {
         const frames = recentFrameBrightness(file);

@@ -134,6 +134,8 @@ test("a microphone that is too quiet is flagged during the take and can be dismi
   const manifest = await expectRecordedTracks(sessionId, {
     tracks: { Hanna: ["audio", "camera"], Bartek: ["audio", "camera"], Cichy: ["audio", "camera"] },
     minDurationSec: 6,
+    // Cichy's voice peaks at QUIET_VOICE_PEAK_DB on purpose; the speech has no pause long enough to leave the last 4 s silent
+    audibleAboveDb: { Cichy: QUIET_VOICE_PEAK_DB - 12 },
   });
   // the file really is quiet (the flag was right), and the normal participants' are not
   const loudest = (name: string): number => {
