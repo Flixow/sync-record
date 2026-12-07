@@ -3,7 +3,7 @@ import { MAX_ATTEMPTS } from "../lib/mic-recovery.js";
 import type { TrackKind } from "../../shared/protocol.js";
 import { clientNowMs } from "../lib/clock.js";
 import { CallPrefs } from "../lib/call-prefs.js";
-import { h, setChildren } from "../lib/dom.js";
+import { h, placeChildren, setChildren } from "../lib/dom.js";
 import type { LocalRecording } from "../lib/opfs.js";
 import type { Room } from "../lib/room.js";
 import type { RecorderLike } from "../lib/room-env.js";
@@ -22,6 +22,7 @@ import { banner, card, header } from "./layout.js";
 import { lobbyBanner } from "./lobby-banner.js";
 import { callOnlyNotice, membershipCard } from "./membership-view.js";
 import { peoplePanel } from "./people-panel.js";
+import { placeDeviceOptions } from "./select-options.js";
 import { takeBar } from "./take-bar.js";
 
 /** "Screen", and "Screen #2" for the second share of this take. */
@@ -246,17 +247,18 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     devices.update();
   }
 
+  // The headphone test sits in the devices popover under the device panel: its button stays in place on updates so it keeps focus.
+  const hpTestHint = h("p", { class: "hint" }, t("hp.body"));
+  const hpTestNeedsMic = h("p", { class: "hint" }, t("hp.testNeedsMic"));
+  let hpBleedResult: HTMLElement | null = null;
   function updateHeadphoneTest(): void {
     hpTestButton.textContent = room.bleedBusy ? t("hp.testing") : t("hp.test");
     hpTestButton.disabled = room.bleedBusy || room.permission !== "granted";
     const bleedKind = room.bleed?.verdict === "bleed" ? "warn" : "info";
-    setChildren(
-      hpTestBody,
-      h("p", { class: "hint" }, t("hp.body")),
-      hpTestButton,
-      room.permission !== "granted" ? h("p", { class: "hint" }, t("hp.testNeedsMic")) : null,
-      room.bleed ? banner(bleedKind, room.bleed.verdict === "bleed" ? t("hp.bleed", { db: Math.round(room.bleed.riseDb) }) : t("hp.quiet"), "hp-bleed-result") : null,
-    );
+    const bleedText = room.bleed ? (room.bleed.verdict === "bleed" ? t("hp.bleed", { db: Math.round(room.bleed.riseDb) }) : t("hp.quiet")) : null;
+    if (bleedText === null) hpBleedResult = null;
+    else if (hpBleedResult?.textContent !== bleedText) hpBleedResult = banner(bleedKind, bleedText, "hp-bleed-result");
+    placeChildren(hpTestBody, [hpTestHint, hpTestButton, room.permission !== "granted" ? hpTestNeedsMic : null, hpBleedResult].filter((element) => element !== null));
   }
 
   function updateStorage(): void {
@@ -419,22 +421,21 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     copyButton.onclick = () => void navigator.clipboard.writeText(inviteInput.value).then(() => (copiedNote.textContent = t("room.invite.copied")));
   }
 
+  const lostPlaceholder = h("option", { value: "" }, t("mic.lost.pick.placeholder"));
   function updateMicLost(): void {
     const loss = room.micLoss;
     micLostEl.hidden = loss === null;
     if (loss === null) return;
     micLostEl.dataset.state = loss.state;
     lostText.textContent = t(`mic.lost.${loss.state}`, { attempt: loss.attempt, max: MAX_ATTEMPTS });
-    // the picker offers the microphones that are plugged in now; it is rebuilt only when they change, so an open list is not closed under the pointer
+    // the picker offers the microphones that are plugged in now; only a device that comes or goes changes its options, so an open list
+    // is not closed under the pointer (a Bluetooth headset that reconnects fires device changes again and again)
     const mics = room.devices.mics;
     const signature = `${room.micId}|${mics.map((mic) => `${mic.deviceId}:${mic.label}`).join(",")}`;
     if (signature !== lostOptions) {
       lostOptions = signature;
-      lostPick.replaceChildren(
-        h("option", { value: "" }, t("mic.lost.pick.placeholder")),
-        ...mics.map((mic, index) => h("option", { value: mic.deviceId }, mic.label || t("mic.lost.pick.device", { n: index + 1 }))),
-      );
-      lostPick.value = "";
+      placeDeviceOptions(lostPick, mics, (mic, index) => mic.label || t("mic.lost.pick.device", { n: index + 1 }), [lostPlaceholder]);
+      if (document.activeElement !== lostPick) lostPick.value = "";
     }
     lostPickLabel.hidden = loss.state !== "failed";
   }

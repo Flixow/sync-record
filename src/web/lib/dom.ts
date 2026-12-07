@@ -41,11 +41,13 @@ export function setChildren(el: Element, ...children: Child[]): void {
 
 /**
  * Puts `elements` into `parent` in this order, touching only what differs: an element that is already in its place is not moved
- * (a moved element loses focus and a moved video pauses), elements that are no longer wanted are removed.
+ * (a moved element loses focus and an open dropdown, and a moved video pauses). Elements that are no longer wanted are removed first,
+ * so one that leaves from the middle does not push the ones after it out of their place.
  */
 export function placeChildren(parent: Element, elements: readonly Element[]): void {
+  const wanted = new Set(elements);
+  for (const child of [...parent.children]) if (!wanted.has(child)) child.remove();
   elements.forEach((element, index) => {
     if (parent.children[index] !== element) parent.insertBefore(element, parent.children[index] ?? null);
   });
-  while (parent.children.length > elements.length) parent.lastElementChild?.remove();
 }
