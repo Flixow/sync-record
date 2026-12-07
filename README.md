@@ -27,12 +27,16 @@ directory or any S3-compatible bucket you choose.
   with "Share screen" at any moment of it, and stopped and started again as often as needed). Recorded with
   `MediaRecorder` in 1 s slices as WebM (VP9 video, Opus audio), each kind in its own recorder so one failure never
   takes down the others.
-- Chunks are written to the browser's private storage (OPFS) first and uploaded in the background with resume.
-- Crash recovery: reopen the session link after a crash and SyncRecord finds the unfinished recordings, finishes their
-  upload and keeps the local copy until you delete it. Nothing expires on its own.
+- Chunks are written to the browser's private storage (OPFS) first and uploaded in the background with resume. What the
+  collector has confirmed leaves the browser storage at once, so the local store holds only what has not uploaded yet.
+- Crash recovery: reopen the session link after a crash and SyncRecord finds the unfinished recordings and finishes their
+  upload. SyncRecord never removes anything that has not uploaded.
 - Shared clock: a handshake against the collector measures each browser's clock offset; the start time of every track
   and a short sync beep (plus a "clap now" prompt) are stored in the manifest.
-- Disk space check before and during recording (`navigator.storage.estimate`), with no hard session limit.
+- Browser storage check before and during recording (`navigator.storage.estimate`: the share of storage the browser gives
+  this app, not the disk), with no hard session limit. While recording it counts minutes at the rate the recorders really
+  write. A write the storage refuses (`QuotaExceededError`) stops nothing: the chunk waits in the tab's memory, uploads
+  from there and is written once there is room.
 - A guest joins with a link, a name and one click: a pre-join screen shows their camera and microphone level (before and
   during the lobby), then they are in the call and record by themselves. No consent boxes, no headphones question (an
   optional headphones toggle and a speaker-bleed test stay in the devices popover of the toolbar), and a live roster that shows who is
@@ -517,7 +521,7 @@ toggle them), screen sharing (shared with everyone, recorded only during takes; 
 screen capture, as on phones), the layout menu, a "more" menu (with **End session** for the host), leave, and buttons that open
 a drawer on the right: **People** (the invite link, the roster, the lobby and lock for the host), **Recording** (the take, the
 track list, the local copies). A **Devices** button opens a popover with the microphone and camera choice, the level meter, the optional
-headphones toggle, the speaker-bleed test and the disk space (it opens by itself once while the microphone is not allowed yet). The layout is the viewer's own choice and is remembered in the
+headphones toggle, the speaker-bleed test and the browser storage (it opens by itself once while the microphone is not allowed yet). The layout is the viewer's own choice and is remembered in the
 browser: **Automatic** (equal tiles, and a screen share becomes the big picture with the people in a strip, as in Meet), **Tiles**
 (equal tiles always), **Speaker** (the person who speaks, with a delay so a cough does not switch it) and **Sidebar**. Each tile
 has a pin button; a pinned tile is always the big one. The layout only arranges what is shown: it does not touch the recorders.
@@ -710,7 +714,15 @@ flowchart LR
 carries the WebM header; losing it loses the track. So each recording is treated as one append-only byte stream:
 
 - Locally, every chunk is a separate OPFS file that is written whole and closed before the next one, so a killed tab
-  loses at most the chunk in flight. Only the unbroken prefix `0..n` of chunk files counts.
+  loses at most the chunk in flight. A chunk file is named by its index and the byte offset it starts at
+  (`c000012_389120`), so the chunks left after the confirmed ones were removed still describe themselves; only an
+  unbroken run of them counts. A chunk the storage refuses is held in memory (up to 256 MiB per recording, then that
+  recorder stops and says so): it uploads from there and is written when room returns, but it is lost if the tab is
+  closed before it uploads.
+- What the collector confirmed (stored, checksum verified) is removed from OPFS after every upload batch; a finished
+  upload keeps only the recording's metadata, for a week, so the session page still lists it. Opening a session frees the
+  same way what earlier versions kept of uploaded recordings in every session. `navigator.storage.persist()` is asked
+  for when a recording starts; Chrome answers it by itself from how the site is used.
 - The collector accepts bytes only at the current end of a track (`PUT .../data?offset=N` with a SHA-256 header). A gap is
   answered with `409` and the offset to resume from, a repeated or overlapping request is trimmed to the new bytes, and a
   corrupted body is refused. The uploader therefore always asks the collector how many bytes it holds and continues from
@@ -959,8 +971,9 @@ card (`ANGLE (Apple, ANGLE Metal Renderer ...)`, `NVIDIA`) or with the processor
   video call window kept open from the start) is shown for the whole take: tick **Do not feature the screen** in the
   Layout section to show the cameras instead. Only the microphones decide who speaks, never what is on a screen. Transitions
   are hard cuts, and the vertical shape is a centre crop of the featured picture (no face tracking).
-- Local copies live in the browser's origin storage. Clearing site data deletes them, so keep them until the collector
-  shows each track as ready.
+- Recordings that have not uploaded yet live in the browser's origin storage. Clearing site data deletes them, so keep
+  them until the collector shows each track as ready. Uploaded recordings are no longer kept on the device, so "Download"
+  is offered only while nothing of a recording has left it.
 - The S3-compatible driver stores every uploaded part as its own object and streams the remuxed files with multipart
   upload. The automated tests use the local driver; the driver was also tried once end to end (a two-person session,
   remuxed tracks and manifest written to the bucket) against a local SeaweedFS S3 gateway with path-style addressing.

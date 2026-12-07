@@ -32,13 +32,13 @@ import { MAX_ATTEMPTS, MicNotWanted, reacquireMic, RetryBudget, type AttemptRepo
 import { MicWatch, type MicAlert } from "./mic-watch.js";
 import { MicReportBatch } from "./mic-report.js";
 import type { LevelState } from "./level-policy.js";
-import type { LocalRecording } from "./opfs.js";
+import { isQuotaError, type LocalRecording } from "./opfs.js";
 import type { DeviceSource, PrejoinChoice } from "./prejoin.js";
 import { browserEnv, type EventStreamLike, type RecorderLike, type RoomEnv } from "./room-env.js";
 import { ScreenCapture } from "./screen-capture.js";
 import { screenControls, takeContinues, type ScreenControls } from "./screen-share.js";
 import { muteAllNotice, muteNotice } from "./mute-notice.js";
-import { minutesLeft, storageLevel, type StorageLevel } from "./storage-math.js";
+import { liveStorageLevel, minutesAt, recordingRate, type StorageLevel } from "./storage-math.js";
 import { decideCaptureMode } from "./support.js";
 import { TakeController, autoTakeDue, sameTake, takeNotice, type TakeFacts, type TakeNotice } from "./take-controller.js";
 import { uploadMode, type UploadMode } from "./upload-policy.js";
@@ -528,7 +528,7 @@ export class Room implements DeviceSource {
       else if (error instanceof ApiError && error.status === 404) this.fatal = "notFound";
       else this.notice("error", t("err.server"));
       if (this.fatal) {
-        // Local copies stay reachable (download or delete) even when the token is no longer accepted.
+        // Local copies stay reachable (delete; download while the whole recording is still here) even when the token is no longer accepted.
         this.recordings = this.mode === "recorded" ? (await this.env.listRecordings(this.sid).catch(() => [])).filter((rec) => rec.meta.participantId === this.creds.participantId) : [];
         this.notify();
         return false;
@@ -570,6 +570,9 @@ export class Room implements DeviceSource {
     if (this.mode === "recorded") {
       await this.recoverRecordings();
       await this.refreshStorage();
+      // What the collector holds whole leaves the browser storage, in every other session on this device (this one's uploader frees its
+      // own); the panel then shows the room it made.
+      void this.env.releaseUploaded?.(this.sid).then((freed) => (freed > 0 ? this.refreshStorage() : undefined)).catch(() => undefined);
     }
     await this.initDevices();
     if (this.ended) this.phase = "finished";
@@ -733,13 +736,17 @@ export class Room implements DeviceSource {
 
   // ---- upload against the call -----------------------------------------------
 
-  /** Full speed, trickle while a take and the call share the uplink, or paused while the call connection is poor (ADR D10). */
+  /**
+   * Full speed, trickle while a take and the call share the uplink, or paused while the call connection is poor (ADR D10). A browser
+   * storage that refuses writes or is critical gets full speed: only the upload frees room, and the recording comes before the call.
+   */
   get uploadMode(): UploadMode {
     return uploadMode({
       takeRunning: this.session.take.state === "recording" && !this.ended,
       callConnected: this.call?.connected === true,
       quality: this.call?.quality ?? "unknown",
       saveData: (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData === true,
+      storageTight: this.liveStorage?.level === "critical" || this.storageHold !== null,
     });
   }
 
@@ -1150,6 +1157,7 @@ export class Room implements DeviceSource {
 
   // ---- storage -----------------------------------------------------------
 
+  /** Reads what the browser lets this app store (`navigator.storage.estimate()`: the origin's quota and usage, not the disk) and whether it is persistent. */
   async refreshStorage(): Promise<void> {
     try {
       const estimate = await navigator.storage.estimate();
@@ -1157,27 +1165,58 @@ export class Room implements DeviceSource {
       const usage = estimate.usage ?? 0;
       this.storage = { quota, usage, free: Math.max(0, quota - usage) };
       this.persisted = (await navigator.storage.persisted?.()) ?? null;
-      if (this.persisted === false) this.persisted = (await navigator.storage.persist?.()) ?? false;
     } catch {
       this.storage = null;
     }
     this.notify();
   }
 
+  /**
+   * Asks the browser to keep this app's storage under disk pressure (`navigator.storage.persist()`), once per recording run: the person
+   * has just chosen to record, and Chrome answers by itself, without a prompt, from how they use the site. The answer is shown in the
+   * setup panel; a refusal changes nothing else (what is uploaded leaves the device anyway).
+   */
+  private async requestPersistence(): Promise<void> {
+    try {
+      this.persisted = (await navigator.storage.persisted?.()) || ((await navigator.storage.persist?.()) ?? false);
+    } catch {
+      return; // a browser without the call: the state stays as last read
+    }
+    this.notify();
+  }
+
+  /**
+   * What the browser storage refuses while recording: the bytes held in this tab's memory until they upload, and why; null when it takes
+   * every write. A recording that stopped counts only while it still holds bytes.
+   */
+  get storageHold(): { bytes: number; full: boolean; message: string } | null {
+    const running = new Set(this.recorders.filter((recorder) => recorder.active).map((recorder) => recorder.recording));
+    if (this.studioRecorder?.active) running.add(this.studioRecorder.recording);
+    const holding = this.recordings.filter((recording) => recording.writeError !== null && (running.has(recording) || recording.heldBytes > 0));
+    if (holding.length === 0) return null;
+    const error = holding[0]!.writeError;
+    return { bytes: holding.reduce((sum, recording) => sum + recording.heldBytes, 0), full: isQuotaError(error), message: error instanceof Error ? error.message : String(error) };
+  }
+
+  private rateOf(recorders: readonly RecorderLike[]): number {
+    const now = clientNowMs();
+    return recordingRate(recorders.map((recorder) => ({ kind: recorder.kind, bytes: recorder.recording.totalBytes, seconds: recorder.recording.meta.startClientMs > 0 ? (now - recorder.recording.meta.startClientMs) / 1000 : 0 })));
+  }
+
   private async checkStorageWhileRecording(): Promise<void> {
     await this.refreshStorage();
     if (!this.storage) return;
-    const studioRuns = this.studioRecorder !== null;
-    const kinds: TrackKind[] = studioRuns ? [...this.recordingKinds, "studio"] : this.recordingKinds;
-    const level = storageLevel(this.storage.free, kinds);
-    if (studioRuns && level === "critical") {
-      // The studio recording writes as much as the camera one. It goes first, so that a full disk never stops a raw recording.
+    const running = this.recorders.filter((recorder) => recorder.active);
+    const studio = this.studioRecorder;
+    const rate = this.rateOf(studio ? [...running, studio] : running);
+    if (studio && liveStorageLevel(this.storage.free, rate) === "critical") {
+      // The studio recording writes as much as the camera one. It goes first, so that a full browser storage never stops a raw recording.
       this.studioStorageBlock = true;
       this.notice("warn", t("studio.storageLow"));
       this.syncStudioRecorder();
     }
-    const shown = this.studioStorageBlock ? this.recordingKinds : kinds;
-    this.liveStorage = { level: storageLevel(this.storage.free, shown), free: this.storage.free, minutes: minutesLeft(this.storage.free, shown) };
+    const shown = this.studioStorageBlock ? this.rateOf(running) : rate;
+    this.liveStorage = { level: liveStorageLevel(this.storage.free, shown), free: this.storage.free, minutes: minutesAt(this.storage.free, shown) };
     this.notify();
   }
 
@@ -1276,6 +1315,7 @@ export class Room implements DeviceSource {
       this.storageTimer = window.setInterval(() => void this.checkStorageWhileRecording(), 15_000);
       void this.checkStorageWhileRecording();
       void this.acquireWakeLock();
+      void this.requestPersistence();
       await this.markNow("start-beep");
       this.notify();
       return true;
@@ -1315,8 +1355,11 @@ export class Room implements DeviceSource {
       ...(this.session.take.state === "recording" ? { take: this.session.take.number } : {}),
       onTrackEvent: (event, atClientMs) => this.logCapture({ event: event === "mute" ? "trackMute" : "trackUnmute" }, atClientMs),
       onEnded: (recorder, reason) => this.onRecorderEnded(recorder, reason),
-      onError: (_recorder, error, cause) =>
-        this.notice("error", t(cause === "storage" ? "err.disk" : "err.recorder", { message: error instanceof Error ? error.message : String(error) })),
+      onError: (recorder, error, cause) =>
+        this.notice(
+          "error",
+          cause === "storage" ? t("err.disk", { kind: t(`rec.track.${recorder.kind}`) }) : t("err.recorder", { message: error instanceof Error ? error.message : String(error) }),
+        ),
     });
   }
 

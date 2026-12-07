@@ -272,7 +272,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     const text = level === "ok" ? t("st.ok") : level === "low" ? t("st.low") : t("st.critical", { minutes: minutesLeft(storage.free, kinds) });
     setChildren(
       storageBody,
-      h("p", { "data-testid": "storage-line" }, t("st.line", { free: formatBytes(storage.free), quota: formatBytes(storage.quota), hours: PLANNED_HOURS, need: formatBytes(plannedBytes(kinds)) })),
+      h("p", { "data-testid": "storage-line" }, t("st.line", { free: formatBytes(storage.free), usage: formatBytes(storage.usage), hours: PLANNED_HOURS, need: formatBytes(plannedBytes(kinds)) })),
       banner(level === "ok" ? "ok" : level === "low" ? "warn" : "error", text, `storage-${level}`),
       room.persisted === null ? null : h("p", { class: "hint" }, room.persisted ? t("st.persisted") : t("st.notPersisted")),
     );
@@ -288,7 +288,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
       { class: "track-row", "data-testid": `track-${recording.meta.kind}`, "data-upload": status.phase },
       h("div", { class: "track-head" }, h("strong", {}, trackName(recording, room.recorders)), live ? h("span", { class: "dot-live" }) : null, h("span", { class: `pill pill-${status.phase}` }, t(`rec.upload.${status.phase}`))),
       h("div", { class: "bar" }, bar),
-      h("div", { class: "muted small" }, `${t("rec.saved", { size: formatBytes(recording.totalBytes) })} · ${t("rec.uploaded", { size: formatBytes(uploaded) })}`),
+      h("div", { class: "muted small" }, `${t("rec.saved", { size: formatBytes(recording.localBytes) })} · ${t("rec.uploaded", { size: formatBytes(uploaded) })}`),
     );
   }
 
@@ -307,11 +307,18 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
       clientNowMs() < room.clapUntilMs ? h("div", { class: "clap", role: "status", "data-testid": "clap-prompt" }, h("strong", {}, t("rec.clap.title")), h("p", {}, t("rec.clap.body"))) : null,
     );
     const liveStorage = room.liveStorage;
+    const hold = room.storageHold;
     setChildren(
       liveStorageSlot,
-      liveStorage && liveStorage.level !== "ok"
-        ? banner(liveStorage.level === "critical" ? "error" : "warn", liveStorage.level === "critical" ? t("st.liveCritical", { free: formatBytes(liveStorage.free), minutes: liveStorage.minutes }) : t("st.liveLow", { free: formatBytes(liveStorage.free), minutes: liveStorage.minutes }), "storage-live")
-        : null,
+      hold
+        ? banner(
+            "error",
+            `${hold.full ? t("st.held") : t("st.heldError", { message: hold.message })}${hold.bytes > 0 ? ` ${t("st.heldNow", { held: formatBytes(hold.bytes) })}` : ""}`,
+            "storage-held",
+          )
+        : liveStorage && liveStorage.level !== "ok"
+          ? banner(liveStorage.level === "critical" ? "error" : "warn", liveStorage.level === "critical" ? t("st.liveCritical", { free: formatBytes(liveStorage.free), minutes: liveStorage.minutes }) : t("st.liveLow", { free: formatBytes(liveStorage.free), minutes: liveStorage.minutes }), "storage-live")
+          : null,
     );
     setChildren(trackList, ...currentRecordings().map((rec) => trackRow(rec, live.has(rec))));
   }
@@ -358,10 +365,11 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   }
 
   // One row per local recording; the row and its buttons live as long as the recording does.
-  const localRows = new Map<string, { li: HTMLElement; info: HTMLElement; pill: HTMLElement }>();
+  type LocalRow = { li: HTMLElement; info: HTMLElement; pill: HTMLElement; download: HTMLElement };
+  const localRows = new Map<string, LocalRow>();
   const empty = h("li", { class: "muted" }, t("local.empty"));
 
-  function localRow(rec: LocalRecording): { li: HTMLElement; info: HTMLElement; pill: HTMLElement } {
+  function localRow(rec: LocalRecording): LocalRow {
     const cached = localRows.get(rec.meta.recordingId);
     if (cached) return cached;
     const download = button(`download-${rec.meta.kind}`, "btn btn-small", () => void room.download(rec));
@@ -384,7 +392,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
       pill,
       h("div", { class: "row" }, download, remove),
     );
-    const created = { li, info, pill };
+    const created = { li, info, pill, download };
     localRows.set(rec.meta.recordingId, created);
     return created;
   }
@@ -399,7 +407,12 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
       ...room.recordings.map((rec) => {
         const row = localRow(rec);
         row.li.dataset.complete = String(rec.meta.complete);
-        row.info.textContent = ` ${new Date(rec.meta.startClientMs || Date.now()).toLocaleTimeString(getLang())} · ${formatBytes(rec.totalBytes)}`;
+        row.li.dataset.localBytes = String(rec.localBytes);
+        // Once uploaded parts left the device, a download would miss them: the server has the track.
+        row.download.hidden = rec.releasedBytes > 0;
+        const size = formatBytes(rec.totalBytes);
+        // A recording that left the device in part says how much of it is still here.
+        row.info.textContent = ` ${new Date(rec.meta.startClientMs || Date.now()).toLocaleTimeString(getLang())} · ${rec.releasedBytes > 0 ? `${size} · ${t("rec.saved", { size: formatBytes(rec.localBytes) })}` : size}`;
         const phase = room.uploader.statusOf(rec).phase;
         row.pill.className = `pill pill-${rec.meta.complete ? "done" : phase}`;
         row.pill.textContent = rec.meta.complete ? t("local.complete") : t(`rec.upload.${phase}`);
@@ -515,7 +528,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     stage.el.hidden = !(inRoom && room.call !== null && !room.ended);
     // The people panel is the host's moderation desk and everyone's roster; a device that is not recorded sees the conversation card only.
     people.el.hidden = !(conversation || (screen === "callOnly" && room.isHost));
-    // Local copies stay reachable (download, delete) even when the token expired, the participant was removed or left.
+    // Local copies stay reachable (delete; download while the whole recording is still here) even when the token expired, the participant was removed or left.
     localCard.hidden = !(room.mode === "recorded" && room.lock === "held" && screen !== "lobby" && screen !== "loading");
     inviteCard.hidden = true;
     lobbyAlert.el.hidden = !(inRoom && room.isHost);
