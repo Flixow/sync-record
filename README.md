@@ -30,7 +30,7 @@ directory or any S3-compatible bucket you choose.
 - Chunks are written to the browser's private storage (OPFS) first and uploaded in the background with resume. What the
   collector has confirmed leaves the browser storage at once, so the local store holds only what has not uploaded yet.
 - Crash recovery: reopen the session link after a crash and SyncRecord finds the unfinished recordings and finishes their
-  upload. Nothing that has not uploaded is ever removed on its own.
+  upload. SyncRecord never removes anything that has not uploaded.
 - Shared clock: a handshake against the collector measures each browser's clock offset; the start time of every track
   and a short sync beep (plus a "clap now" prompt) are stored in the manifest.
 - Browser storage check before and during recording (`navigator.storage.estimate`: the share of storage the browser gives

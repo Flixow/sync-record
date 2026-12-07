@@ -49,6 +49,13 @@ describe("uploadMode", () => {
     expect(uploadMode({ ...during, quality: "good", takeRunning: false })).toBe("full");
     expect(uploadMode({ ...during, takeRunning: false })).toBe("full"); // even while the call is still poor
   });
+
+  it("a tight browser storage uploads at full speed even during a take on a poor call: only the upload frees room", () => {
+    for (const quality of QUALITIES) {
+      for (const saveData of [false, true]) expect(uploadMode({ takeRunning: true, callConnected: true, quality, saveData, storageTight: true })).toBe("full");
+    }
+    expect(uploadMode({ takeRunning: true, callConnected: true, quality: "poor", saveData: false, storageTight: false })).toBe("paused");
+  });
 });
 
 describe("trickleDelayMs", () => {

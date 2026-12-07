@@ -238,6 +238,36 @@ describe("local recording store", () => {
     expect(await chunkFiles("old")).toEqual(["c000002"]);
   });
 
+  it("an old-style recording on a full storage keeps the files it cannot place until its metadata saves: nothing it still needs goes", async () => {
+    const dir = await (await (await fs.root.getDirectoryHandle("syncrecord", { create: true })).getDirectoryHandle(SID, { create: true })).getDirectoryHandle("old", { create: true });
+    dir.files.set("meta.json", new Blob([JSON.stringify(meta("old", { state: "stopped" }))]));
+    for (let seq = 0; seq < 3; seq += 1) dir.files.set(`c00000${seq}`, chunk(seq));
+    const [old] = await LocalRecording.list(SID);
+    fs.quota = fs.used(); // the metadata cannot be saved
+    await old!.release(200);
+    expect(await chunkFiles("old")).toEqual(["c000000", "c000001", "c000002"]);
+    // a tab killed now: the stale metadata still places every chunk, the last one is still there to upload
+    const [afterCrash] = await LocalRecording.list(SID);
+    expect([afterCrash!.totalBytes, afterCrash!.localBytes]).toEqual([300, 300]);
+    expect(await bytesOf(await afterCrash!.read(200, 100))).toEqual(expected(200, 300));
+
+    fs.quota = Number.POSITIVE_INFINITY;
+    await old!.release(300); // the metadata saves now: the files of both releases go
+    expect(await chunkFiles("old")).toEqual([]);
+    const [reopened] = await LocalRecording.list(SID);
+    expect([reopened!.totalBytes, reopened!.localBytes]).toEqual([300, 0]);
+  });
+
+  it("a reopen removes the files of chunks the saved metadata counts as released, and places the rest", async () => {
+    const dir = await (await (await fs.root.getDirectoryHandle("syncrecord", { create: true })).getDirectoryHandle(SID, { create: true })).getDirectoryHandle("old", { create: true });
+    dir.files.set("meta.json", new Blob([JSON.stringify(meta("old", { state: "stopped", releasedChunks: 2, releasedBytes: 200 }))]));
+    for (let seq = 0; seq < 3; seq += 1) dir.files.set(`c00000${seq}`, chunk(seq));
+    const [old] = await LocalRecording.list(SID);
+    expect([old!.totalBytes, old!.localBytes, old!.releasedBytes]).toEqual([300, 100, 200]);
+    expect(await bytesOf(await old!.read(200, 100))).toEqual(expected(200, 300));
+    expect(await chunkFiles("old")).toEqual(["c000002"]);
+  });
+
   it("frees uploaded recordings in every session, also the full copies earlier versions kept, and never touches one that is not uploaded", async () => {
     const now = Date.now();
     const root = await fs.root.getDirectoryHandle("syncrecord", { create: true });
@@ -249,13 +279,15 @@ describe("local recording store", () => {
     await put("old-session", "uploaded", { state: "stopped", complete: true, endClientMs: now - 3600_000 }, 4);
     await put("old-session", "unfinished", { state: "stopped", complete: false, endClientMs: now - UPLOADED_KEEP_MS * 2 }, 3);
     await put("older-session", "long-gone", { state: "stopped", complete: true, endClientMs: now - UPLOADED_KEEP_MS - 1 }, 2);
+    await put("open-session", "shown", { state: "stopped", complete: true, endClientMs: now - UPLOADED_KEEP_MS - 1 }, 1); // the page lists it: its uploader frees it
 
-    expect(await LocalRecording.releaseUploaded(now)).toBe(600);
+    expect(await LocalRecording.releaseUploaded(now, "open-session")).toBe(600);
 
     const left = await LocalRecording.list();
     const byId = new Map(left.map((recording) => [recording.meta.recordingId, recording]));
-    expect([...byId.keys()].sort()).toEqual(["unfinished", "uploaded"]);
+    expect([...byId.keys()].sort()).toEqual(["shown", "unfinished", "uploaded"]);
     expect([byId.get("uploaded")!.localBytes, byId.get("uploaded")!.totalBytes]).toEqual([0, 400]); // its size stays known for the list
     expect([byId.get("unfinished")!.localBytes, byId.get("unfinished")!.totalBytes]).toEqual([300, 300]); // untouched, however old
+    expect(byId.get("shown")!.localBytes).toBe(100);
   });
 });

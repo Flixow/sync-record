@@ -116,6 +116,8 @@ export class LocalRecording {
   private written: number;
   /** Why the last write failed while chunks are held; null when every chunk is on disk. */
   writeError: unknown = null;
+  /** Released chunk files kept on disk until the metadata that counts them as released is saved (see `release`). */
+  private unremoved: string[] = [];
 
   private constructor(
     private readonly dir: FileSystemDirectoryHandle,
@@ -183,14 +185,15 @@ export class LocalRecording {
   }
 
   /**
-   * Frees what the collector already holds, in every session on this device: the chunks of fully uploaded recordings (also the copies
-   * earlier versions kept until the user deleted them) at once, and their metadata once `UPLOADED_KEEP_MS` passed since they ended.
-   * A recording that is not fully uploaded is never touched. Returns the bytes freed.
+   * Frees what the collector already holds, in every session on this device but `exceptSession` (the one the page shows: its uploader
+   * frees its recordings, and its list stays as shown): the chunks of fully uploaded recordings (also the copies earlier versions kept
+   * until the user deleted them) at once, and their metadata once `UPLOADED_KEEP_MS` passed since they ended. A recording that is not
+   * fully uploaded is never touched. Returns the bytes freed.
    */
-  static async releaseUploaded(nowMs = Date.now()): Promise<number> {
+  static async releaseUploaded(nowMs = Date.now(), exceptSession?: string): Promise<number> {
     let freed = 0;
     for (const recording of await LocalRecording.list()) {
-      if (!recording.meta.complete) continue;
+      if (!recording.meta.complete || recording.meta.sessionId === exceptSession) continue;
       freed += recording.localBytes;
       if (nowMs - (recording.meta.endClientMs ?? recording.meta.startClientMs) > UPLOADED_KEEP_MS) await recording.remove().catch(() => undefined);
       else await recording.release(recording.totalBytes);
@@ -206,16 +209,22 @@ export class LocalRecording {
     } catch {
       return null; // not a recording directory, or metadata lost
     }
+    const releasedChunks = meta.releasedChunks ?? 0;
+    const releasedBytes = meta.releasedBytes ?? 0;
     const found = new Map<number, { name: string; size: number; offset: number | null }>();
     for await (const [name, handle] of dir.entries()) {
       const match = CHUNK_PATTERN.exec(name);
       if (!match || handle.kind !== "file") continue;
+      const seq = Number(match[1]);
+      if (seq < releasedChunks) {
+        // released (the collector has it) while its file could not be removed yet
+        await dir.removeEntry(name).catch(() => undefined);
+        continue;
+      }
       // a chunk another page released while this one lists them is simply not there
       const size = await (handle as FileSystemFileHandle).getFile().then((file) => file.size, () => null);
-      if (size !== null) found.set(Number(match[1]), { name, size, offset: match[2] === undefined ? null : Number(match[2]) });
+      if (size !== null) found.set(seq, { name, size, offset: match[2] === undefined ? null : Number(match[2]) });
     }
-    const releasedChunks = meta.releasedChunks ?? 0;
-    const releasedBytes = meta.releasedBytes ?? 0;
     const lowest = Math.min(...found.keys());
     const head = found.get(lowest);
     // Where the first chunk on the device starts: chunk 0 at 0, a named chunk where its name says, an old-style one only where the metadata says.
@@ -339,10 +348,16 @@ export class LocalRecording {
       this.written = Math.max(this.written, this.first);
       this.meta.releasedChunks = this.first;
       this.meta.releasedBytes = this.released;
-      // The metadata first: a tab killed in between finds the chunks it still has by their names anyway.
-      await this.saveMeta();
-      // a chunk that was only held has no file (or the empty one a refused write left)
-      for (const chunk of gone) await this.dir.removeEntry(chunk.name).catch(() => undefined);
+      // The metadata first: a tab killed in between finds the chunks it still has by their names. An old-style chunk name carries no
+      // offset, so while the next chunk on disk is one, its files stay until the metadata saves: a reopen places it from that.
+      const saved = await this.saveMeta();
+      this.unremoved.push(...gone.map((chunk) => chunk.name));
+      const next = this.chunks[0];
+      const placeable = next === undefined || CHUNK_PATTERN.exec(next.name)?.[2] !== undefined;
+      if (saved || placeable) {
+        // a chunk that was only held has no file (or the empty one a refused write left)
+        for (const name of this.unremoved.splice(0)) await this.dir.removeEntry(name).catch(() => undefined);
+      }
       if (this.writeError !== null) await this.writeHeld();
       this.notify();
     });

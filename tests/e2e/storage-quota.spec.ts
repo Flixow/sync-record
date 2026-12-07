@@ -96,7 +96,7 @@ test("low browser storage: the warning names the browser's limit and counts real
     await prepareRecorder(host);
     const setup = await openSetup(host);
     await expect(setup).toContainText("Browser storage");
-    await expect(setup.getByTestId("storage-line")).toContainText(/This browser lets SyncRecord store 10(\.0)? GB more on this computer \(it holds 50(\.0)? MB now\)/);
+    await expect(setup.getByTestId("storage-line")).toContainText(/This browser reports room for 10(\.0)? GB more for SyncRecord on this computer \(it holds 50(\.0)? MB now\)/);
     await expect(setup.getByTestId("storage-ok")).toBeVisible();
     await expect(setup).not.toContainText(/disk space/i);
     await host.keyboard.press("Escape");

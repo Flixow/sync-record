@@ -408,7 +408,9 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
         row.li.dataset.localBytes = String(rec.localBytes);
         // Once uploaded parts left the device, a download would miss them: the server has the track.
         row.download.hidden = rec.releasedBytes > 0;
-        row.info.textContent = ` ${new Date(rec.meta.startClientMs || Date.now()).toLocaleTimeString(getLang())} · ${formatBytes(rec.totalBytes)}`;
+        const size = formatBytes(rec.totalBytes);
+        // A recording that left the device in part says how much of it is still here.
+        row.info.textContent = ` ${new Date(rec.meta.startClientMs || Date.now()).toLocaleTimeString(getLang())} · ${rec.releasedBytes > 0 ? `${size} · ${t("rec.saved", { size: formatBytes(rec.localBytes) })}` : size}`;
         const phase = room.uploader.statusOf(rec).phase;
         row.pill.className = `pill pill-${rec.meta.complete ? "done" : phase}`;
         row.pill.textContent = rec.meta.complete ? t("local.complete") : t(`rec.upload.${phase}`);
@@ -525,7 +527,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     stage.el.hidden = !(inRoom && room.call !== null && !room.ended);
     // The people panel is the host's moderation desk and everyone's roster; a device that is not recorded sees the conversation card only.
     people.el.hidden = !(conversation || (screen === "callOnly" && room.isHost));
-    // Local copies stay reachable (download, delete) even when the token expired, the participant was removed or left.
+    // Local copies stay reachable (delete; download while the whole recording is still here) even when the token expired, the participant was removed or left.
     localCard.hidden = !(room.mode === "recorded" && room.lock === "held" && screen !== "lobby" && screen !== "loading");
     inviteCard.hidden = true;
     lobbyAlert.el.hidden = !(inRoom && room.isHost);

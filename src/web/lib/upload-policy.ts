@@ -18,17 +18,23 @@ export interface UploadConditions {
   quality: CallQuality;
   /** `navigator.connection.saveData`. */
   saveData: boolean;
+  /**
+   * The browser storage refuses writes (chunks wait in memory) or is about to: only the upload frees room, so it outranks the call.
+   * Absent means false.
+   */
+  storageTight?: boolean;
 }
 
 /** Average upload rate while a take and a call share the uplink. */
 export const TRICKLE_BYTES_PER_SECOND = 96 * 1024;
 
 /**
- * The upload mode for the given conditions. Not recording or not in a call
- * always wins (full); otherwise poor/lost quality or save-data pauses; else trickle.
+ * The upload mode for the given conditions. Not recording, not in a call or a
+ * tight browser storage always wins (full); otherwise poor/lost quality or
+ * save-data pauses; else trickle.
  */
 export function uploadMode(c: UploadConditions): UploadMode {
-  if (!c.takeRunning || !c.callConnected) return "full";
+  if (!c.takeRunning || !c.callConnected || c.storageTight === true) return "full";
   if (c.quality === "poor" || c.quality === "lost" || c.saveData) return "paused";
   return "trickle";
 }

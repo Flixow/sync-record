@@ -106,6 +106,7 @@ A pure policy (`src/web/lib/upload-policy.ts`) decides per moment: `full | trick
 - Not recording, or no call connected → `full`.
 - Take running and call connected → `trickle`: at most `TRICKLE_BYTES_PER_SECOND` (96 KiB/s) on average, in the existing 4 MiB batches paced by delay between batches, so the call keeps its uplink. Data is safe in OPFS either way.
 - LiveKit connection quality `poor` or `lost`, or `navigator.connection.saveData` → `paused` until quality recovers.
+- The browser storage refuses writes (chunks wait in memory) or has under 10 minutes of room at the measured recording rate → `full`, whatever the call: only the upload frees room (S-1139).
 - Take ends → `full` immediately, with the roster showing each participant's upload progress so the host knows when it is safe to end the session.
 - The server never enforces the policy; it only receives what the client sends.
 
