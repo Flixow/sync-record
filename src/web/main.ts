@@ -118,6 +118,15 @@ async function render(): Promise<void> {
     show(claimView(claimMatch[1], fragment || null, navigate));
     return;
   }
+  // PROTOTYPE S-1127 (throwaway branch proto/s1127-call-redesign): the call redesign directions, dev server only. Imported
+  // dynamically behind import.meta.env.DEV so a production build drops the prototype and its stylesheet entirely.
+  if (import.meta.env.DEV && location.pathname === "/prototype/call-redesign") {
+    disposeRoom();
+    await import("./prototype-call-redesign.css");
+    const { prototypeCallRedesign } = await import("./views/prototype-call-redesign.js");
+    if (ticket === rendering) app?.replaceChildren(prototypeCallRedesign());
+    return;
+  }
   const match = /^\/join\/([a-z0-9-]+)\/?$/.exec(location.pathname);
   if (!match || !match[1]) {
     disposeRoom();

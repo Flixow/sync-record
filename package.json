@@ -11,6 +11,7 @@
   "scripts": {
     "dev:server": "tsx watch src/server/index.ts",
     "dev:web": "vite",
+    "proto:call-redesign": "vite --port 5297 --open '/prototype/call-redesign?variant=A&state=call'",
     "build": "vite build && tsc -p tsconfig.build.json",
     "start": "node dist/server/index.js",
     "typecheck": "tsc --noEmit && tsc --noEmit -p src/web/tsconfig.json",

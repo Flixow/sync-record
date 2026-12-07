@@ -1,3 +1,4 @@
+import { prototypeCallEn } from "./prototype-call.js";
 import { shortsBoardEn } from "./shorts-board.js";
 import { shortsRangeEn } from "./shorts-range.js";
 import { shortsStageEn } from "./shorts-stage.js";
@@ -1078,6 +1079,7 @@ export const en = {
   ...shortsBoardEn,
   ...shortsStageEn,
   ...shortsRangeEn,
+  ...prototypeCallEn,
 } as const;
 
 export type MessageKey = keyof typeof en;
