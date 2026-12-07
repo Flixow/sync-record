@@ -141,7 +141,8 @@ export class LevelPolicy {
     const covered = sample.covered !== false;
     if (this.open !== null && second !== this.openSecond) {
       this.buckets.set(this.openSecond, this.open);
-      if (speaking(this.open)) this.lastSpeechSecond = this.openSecond;
+      // A partly seen second can neither end quiet nor keep it: with only those, it lapses like a pause.
+      if (this.open.covered && speaking(this.open)) this.lastSpeechSecond = this.openSecond;
       this.open = null;
     }
     if (this.open === null) {

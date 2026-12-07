@@ -225,6 +225,15 @@ describe("level policy: readings that missed audio", () => {
     expect(close(threeLate, 8)).toBe("ok");
   });
 
+  it("a warning that only partly seen seconds follow lapses after a minute instead of staying stale", () => {
+    const policy = new LevelPolicy();
+    feed(policy, 0, repeat(-48, 8));
+    expect(close(policy, 8)).toBe("quiet");
+    // The tab gets throttled while the person keeps talking (maybe louder): nothing is known about the level any more.
+    const changes = feedReadings(policy, 8, Array.from({ length: 62 }, () => ({ peak: -48, covered: false })));
+    expect(changes).toEqual([{ atMs: 68000, state: "ok" }]);
+  });
+
   it("silent does not depend on coverage: digital silence is silence however much of it was read", () => {
     const policy = new LevelPolicy();
     feedReadings(policy, 0, Array.from({ length: 7 }, () => ({ peak: Number.NEGATIVE_INFINITY, covered: false })));
