@@ -20,6 +20,15 @@ export async function openFold(page: Page, testId: string): Promise<Locator> {
   return fold;
 }
 
+/**
+ * Waits until the server has no job left for the project. The video proxies are a stage of their own after the audio (S-1160): "conform done"
+ * no longer means the pictures are there, and when they arrive the page builds the timeline and the layout again, which detaches whatever a
+ * test holds. A test that goes on to the editor waits for the real condition first.
+ */
+export async function waitForServerIdle(page: Page, timeout = 120_000): Promise<void> {
+  await expect(page.getByTestId("pj-jobs-chip").locator(".sp-spin")).toBeHidden({ timeout });
+}
+
 /** The first step in one go: the recordings are prepared and the transcript is written (the stand-in speech engine). */
 export async function prepareEpisode(page: Page, options: { lang?: "auto" | "en" | "pl"; timeout?: number } = {}): Promise<void> {
   const timeout = options.timeout ?? 120_000;
@@ -29,6 +38,7 @@ export async function prepareEpisode(page: Page, options: { lang?: "auto" | "en"
   await expect(page.getByTestId("pj-conform-status")).toHaveAttribute("data-status", "done", { timeout });
   await expect(page.getByTestId("pj-tr-status")).toHaveAttribute("data-status", "done", { timeout });
   await expect(page.getByTestId("pj-step-prepare")).toHaveAttribute("data-mark", "done");
+  await waitForServerIdle(page, timeout);
 }
 
 /** Only the recordings, no transcript: the technical route of the Details step, for tests that need no words. */
@@ -36,4 +46,5 @@ export async function prepareRecordings(page: Page, options: { timeout?: number 
   await openStep(page, "details");
   await page.getByTestId("pj-prepare-again").click();
   await expect(page.getByTestId("pj-conform-status")).toHaveAttribute("data-status", "done", { timeout: options.timeout ?? 120_000 });
+  await waitForServerIdle(page, options.timeout);
 }
