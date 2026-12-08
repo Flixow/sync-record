@@ -126,6 +126,11 @@ export class Collector {
   onLiveTakesChanged: (() => void) | null = null;
   /** Called when a track could not be remuxed (the telemetry hook; carries nothing). */
   onRemuxFailed: (() => void) | null = null;
+  /**
+   * Called after a track of an ended session was remuxed and the manifest written again: the post-production side makes the project and
+   * starts preparing it once no track is pending any more (it asks the manifest; this hook carries only the session).
+   */
+  onTrackRemuxed: ((sid: string) => void) | null = null;
 
   constructor(
     private readonly config: Config,
@@ -1096,5 +1101,6 @@ export class Collector {
     await this.persist(runtime);
     const manifest = await this.manifest(sid);
     await this.storage.put(`session/${sid}/manifest.json`, Buffer.from(JSON.stringify(manifest, null, 2)));
+    this.onTrackRemuxed?.(sid);
   }
 }

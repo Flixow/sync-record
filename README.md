@@ -117,17 +117,17 @@ Everything is read from the environment (see `.env.example`). Nothing is hardcod
 | `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_FORCE_PATH_STYLE` | empty | S3-compatible storage; the bucket and both keys are required when `STORAGE_DRIVER=s3`. |
 | `FFMPEG_PATH`, `FFPROBE_PATH` | `ffmpeg`, `ffprobe` | Where to find the tools. |
 | `POST_DIR` | `<STORAGE_LOCAL_DIR>/post` (`./post` with S3) | Local directory for post-production: projects, proxies, analysis files and exports (always local, also with the S3 driver). |
-| `POST_CONCURRENCY` | `1` | Post-production jobs that run at the same time. |
+| `POST_CONCURRENCY` | `1` | Post-production jobs that run at the same time. The video proxies of a preparation run in a lane of their own beside these (one at a time, at `POST_NICE` + 5), so the transcript never waits for them. |
 | `POST_NICE` | `10` | Niceness of ffmpeg and speech-recognition child processes. |
-| `POST_THREADS` | `0` | Threads per child process (ffmpeg, and each speech decoder); `0` lets the tool choose: `min(4, CPUs)` for ffmpeg, up to 4 per decoder for speech. CPUs are the machine's or the container's quota when that is lower. |
-| `POST_AUTO_PREPARE` | `on` | `on` or `off`. On: the project page starts the recordings and then the transcript by itself the first time it opens a project that has neither, and shows the editor as soon as the recordings are ready. A stage that failed is never restarted by itself. |
+| `POST_THREADS` | `0` | Threads per child process (ffmpeg, and each speech decoder); `0` lets the tool choose: `min(4, CPUs)` for ffmpeg, up to 4 per decoder for speech. CPUs are the ones the process may run on (a container's cpuset, `taskset`), or the container's quota when that is lower. |
+| `POST_AUTO_PREPARE` | `on` | `on` or `off`. On: the server prepares a recording by itself. As soon as the session has ended and every track has arrived and been remuxed, it creates the project and runs the audio stage, then the transcript and (beside it) the video proxies; the page only shows the progress. A project the server could not prepare then (a restart in between) is picked up when its page is opened. A stage that failed is never restarted by itself. Off: the host presses **Prepare episode**. |
 | `POST_MIN_FREE_GB` | `10` | A job is refused (HTTP 507) when the data directory has less free space than this. |
 | `POST_RETENTION` | `keep-exports` | `keep-exports` deletes proxies and intermediates after an export; `keep-all` keeps them. They can always be deleted per session. |
 | `LOUDNESS_LUFS`, `TRUE_PEAK_DBTP` | `-16`, `-1` | Default loudness target and true-peak ceiling of exports. |
 | `MODELS_DIR` | `<POST_DIR>/models` (`/models` in the Docker image) | Where speech models are downloaded on first use. Models never go into git. |
 | `ASR_PYTHON` | `python3` | A Python with `faster-whisper` installed (`pip install faster-whisper`; the Docker image has it); the transcript job runs it as a child process. |
 | `ASR_MODEL` | unset (chosen by memory) | faster-whisper model. Unset: `deepdml/faster-whisper-large-v3-turbo-ct2` with 3 GiB or more, `small` from 2 GiB, `base` from 600 MiB, with a fall back to the next smaller one when the system kills the process for memory. Set it to pin a model; `small` is a faster, less accurate choice (about 2.5x as fast; 17% instead of 7% word error rate on Polish). |
-| `ASR_WORKERS` | `0` | Speech decoders that run side by side in one transcript job (they share one copy of the model weights): `0` picks 2 when the machine has at least 8 CPUs and memory for the second decoder's extra (about 1 GiB for `large-v3-turbo`), otherwise 1; `1` to `4` sets it. |
+| `ASR_WORKERS` | `0` | Speech decoders that run side by side in one transcript job (they share one copy of the model weights; the speakers' work alternates between them, so two speakers are decoded at once): `0` picks one decoder per 4 CPUs, rounded (at most 3: 6 CPUs give 2 decoders of 3 threads, 12 give 3 of 4), and fewer when the memory has no room for another decoder's extra (about 512 MiB for `large-v3-turbo`); `1` to `4` sets it. |
 | `ASR_COMPUTE_TYPE` | `int8` | CTranslate2 compute type of the model on the CPU: `int8`, `int8_float32`, `int16`, `float32`, `auto`, ... (an unsupported one fails the transcript job). |
 | `LLM_URL` | empty | Optional endpoint (base URL of an OpenAI-compatible server, or of an Anthropic API gateway) for the language-model features: clip cutting, chapter titles, title and description drafts, scene-plan suggestions. Empty = off (except `LLM_PROVIDER=anthropic` with a key, which uses `https://api.anthropic.com`), and every feature works without it. See [Optional language model](#optional-language-model). |
 | `LLM_PROVIDER` | `openai-compatible` | `openai-compatible` (llama.cpp, Ollama, LiteLLM, OpenRouter, OpenAI, any server with `/v1/chat/completions`; key optional), `omp-gateway` (an OMP auth gateway; key and model required) or `anthropic` (the Anthropic Messages API; on only with a key). |
@@ -187,11 +187,22 @@ the post-production step needs to do that.
 
 ## Post-production
 
-The host opens `/project/<session id>` from the results card. Opening it creates a project under `POST_DIR` and (with
-`POST_AUTO_PREPARE`, the default) starts a **conform** job, followed by the transcript: every track is brought onto one timeline. Audio becomes 48 kHz mono FLAC with the start offset and the
-clock drift (measured from the handshake samples against the media duration; applied only for recordings of at least
-five minutes) removed, video becomes a 480p constant-frame-rate H.264 proxy, and waveform peaks and a level track are
-written next to them. The original recordings are never modified.
+The server prepares a recording by itself (with `POST_AUTO_PREPARE`, the default): as soon as the session has ended and
+every track has arrived and been remuxed, it creates a project under `POST_DIR` and runs the preparation, whether or not
+anybody has the page open. The host opens `/project/<session id>` from the results card and watches it. The preparation
+is three jobs ([ADR 0005](docs/adr/0005-server-side-preparation.md)):
+
+1. **conform**, the audio stage: every microphone becomes a 48 kHz mono FLAC of the recording only, with the clock drift
+   (measured from the handshake samples against the media duration; applied only for recordings of at least five
+   minutes) removed; its `startMs` says where it starts on the timeline (no padding: a consumer delays it itself).
+   Waveform peaks and a level track over the whole timeline are written next to it, and the preview mix for the player.
+2. **transcribe**, queued by the server the moment the audio stage ends (it needs nothing else).
+3. **proxies**, beside the transcript in a lane of its own at a lower priority: every camera, screen and studio
+   recording becomes a 480p constant-frame-rate H.264 proxy (24 fps, 15 for a shared screen; the fastest x264 preset),
+   again of the recording only, with its `startMs`. The editor and the player work before the proxies are there.
+
+The original recordings are never modified. A project prepared by an older version keeps its padded files (no
+`startMs`): every consumer reads them as the whole timeline, so nothing is migrated.
 
 Jobs run in a small persistent queue (`POST_DIR/<id>/jobs/*.json`). A job survives a collector restart: it is resumed
 (up to three attempts) or marked failed with a reason, and a leftover ffmpeg from the killed process is removed. Jobs
@@ -204,8 +215,9 @@ The page is a workspace in five steps. The transcript is a column of its own bes
 itself (so playback follows the current word inside the column and never moves the page); under 1000 px of width it sits
 under the step.
 
-1. **Prepare**: one button (and the language of the conversation) runs the conform job and then the transcript, one after
-   the other, with a progress bar. Nothing else is needed before the episode can be played.
+1. **Prepare**: the progress of the preparation the server runs by itself (the sound, the transcript, the picture). With
+   `POST_AUTO_PREPARE=off`, or to retry a stage that failed, one button (and the language of the conversation) runs it.
+   The episode can be played as soon as the sound is ready.
 2. **Episode**: the picture that cuts to whoever is speaking, **Play the preview**, **Export video** (or audio) and the list
    of exports. The scenes and layout and the settings of the export are in folded sections.
 3. **Shorts**: when the transcript is written, rules propose two or three shorts by themselves (no language model, no cost, nothing to click); the step opens with the cards. A live 9:16 preview to watch, **Keep**, then rendering with captions (one short, or **Render approved** for all of them); a finished short plays from its file and is downloaded with **Download MP4**. **Propose again** looks for more by the rules; a separate, priced request can ask the language model for other proposals, including compilations. Without a transcript the step offers to create it. See [docs/shorts.md](docs/shorts.md).

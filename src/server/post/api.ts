@@ -2,11 +2,13 @@ import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
+import { createGzip } from "node:zlib";
+import { acceptsGzip, GZIP_MIN_BYTES } from "../compress.js";
 import { buildCues, toSrt, toTxt, toVtt, validateSrt, validateVtt, type TranscriptFile } from "../../shared/transcript.js";
 import type { PostProduction } from "./index.js";
 import { mixIsStale } from "./conform.js";
 import { freeBytes } from "./jobs.js";
-import { TRANSCRIPT_FILE, TRANSCRIPT_PARTIAL_FILE } from "./transcribe.js";
+import { TRANSCRIPT_FILE, livePartial } from "./transcribe.js";
 import { projectOutputs } from "./outputs.js";
 import { layoutSources, resolveScenes } from "./layout-plan.js";
 import { microphoneLevels } from "./mic-levels.js";
@@ -47,7 +49,7 @@ export interface Http {
 }
 
 /** Job kinds a client may queue, with the validation of their parameters. */
-const JOB_KINDS = new Set(["conform", "transcribe", "cut-preview", "render", "thumbnail", "short-preview", "short-studio-render"]);
+const JOB_KINDS = new Set(["conform", "proxies", "transcribe", "cut-preview", "render", "thumbnail", "short-preview", "short-studio-render"]);
 
 /**
  * Serves a file from a project directory with byte ranges (a browser needs them to seek a video).
@@ -64,6 +66,21 @@ export async function serveProjectFile(req: IncomingMessage, res: ServerResponse
   const headers: Record<string, string | number> = { "content-type": type, "accept-ranges": "bytes", "cache-control": versioned ? "private, max-age=31536000, immutable" : "no-store" };
   if (download) headers["content-disposition"] = `attachment; filename="${download.replace(/[^A-Za-z0-9._-]/g, "_")}"`;
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
+  // a JSON file read whole (the transcript, megabytes of text) goes out gzipped when the client takes it; ranges stay byte ranges of the file
+  if (!range && type.startsWith("application/json") && info.size >= GZIP_MIN_BYTES && acceptsGzip(req)) {
+    delete headers["accept-ranges"];
+    res.writeHead(200, { ...headers, "content-encoding": "gzip", vary: "Accept-Encoding" });
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
+    const source = createReadStream(target);
+    const packed = createGzip();
+    source.on("error", () => res.destroy());
+    packed.on("error", () => res.destroy());
+    source.pipe(packed).pipe(res);
+    return;
+  }
   let start = 0;
   let end = info.size - 1;
   if (range) {
@@ -123,11 +140,15 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
   await post.ready;
 
   if (rest.length === 0 && method === "POST") {
-    http.json(res, 201, await post.store.create(sid));
+    const created = await post.store.create(sid);
+    await post.autoPrepare(sid).catch((error: unknown) => console.error(`project ${sid}: not prepared by the server: ${error instanceof Error ? error.message : String(error)}`));
+    http.json(res, 201, created);
     return true;
   }
   if (rest.length === 0 && method === "GET") {
     const stored = await post.store.require(sid);
+    // a project made before a restart that cut off its automatic preparation is picked up here (no-op once anything was queued)
+    if (stored.conform.status === "none" && stored.transcript.status === "none") await post.autoPrepare(sid).catch((error: unknown) => console.error(`project ${sid}: not prepared by the server: ${error instanceof Error ? error.message : String(error)}`));
     const project = { ...stored, startNotes: await post.store.startNotes(stored) };
     const free = await freeBytes(post.config.post.dir).catch(() => null);
     const mixStale = await mixIsStale(project, post.store.dir(sid)).catch(() => false);
@@ -157,6 +178,11 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
       const kind = v.str(body.kind, "kind", 40);
       if (!JOB_KINDS.has(kind)) throw new HttpError(400, "unknown_job_kind", { kind });
       const params = body.params === undefined ? {} : v.asObject(body.params);
+      if (kind === "conform") {
+        // a preparation: the audio stage, then the server queues the transcript in `lang` and the video proxies
+        if (params.chain !== undefined && typeof params.chain !== "boolean") throw new HttpError(400, "invalid_field", { field: "chain" });
+        if (params.lang !== undefined && typeof params.lang !== "string") throw new HttpError(400, "invalid_field", { field: "lang" });
+      }
       if (kind === "thumbnail") {
         if (typeof params.atMs !== "number" || !(params.atMs >= 0)) throw new HttpError(400, "invalid_field", { field: "atMs" });
         if (params.kind !== undefined && params.kind !== "video" && params.kind !== "short") throw new HttpError(400, "invalid_field", { field: "kind" });
@@ -249,8 +275,11 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
     }
     const format = rest[1];
     if (format === "partial") {
-      // what a running transcript job has so far (404 when none runs): never a source for exports, the words may still change
-      await serveProjectFile(req, res, post.store.dir(sid), TRANSCRIPT_PARTIAL_FILE);
+      // what a running transcript job has so far (404 when none runs), from word `since` on: never a source for exports, the finished transcript replaces it
+      const since = Number(new URL(req.url ?? "/", "http://localhost").searchParams.get("since") ?? 0);
+      const live = livePartial(sid, Number.isSafeInteger(since) && since > 0 ? since : 0);
+      if (!live) throw new HttpError(404, "not_found");
+      http.json(res, 200, live);
       return true;
     }
     if (format !== "srt" && format !== "vtt" && format !== "txt") throw new HttpError(404, "not_found");

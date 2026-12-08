@@ -276,6 +276,8 @@ export class ProjectStore {
       }
       project.mixProxy = null;
       project.conform = { status: "none", atMs: null, error: null, wallMs: null };
+      // the video proxies were dropped with the mix (both live in proxies/): the next preparation makes them again
+      if (project.proxies) project.proxies = { status: "none", atMs: null, error: null, wallMs: null };
     });
   }
 }

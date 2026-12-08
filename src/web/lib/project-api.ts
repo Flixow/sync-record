@@ -255,8 +255,8 @@ export class ProjectApi implements EdlBackend, ScenesBackend {
   startJob = (kind: string, params: Record<string, unknown> = {}) => call<JobRecord>(this.token, "POST", this.path("/jobs"), { kind, params });
   cancelJob = (id: string) => call<JobRecord>(this.token, "POST", this.path(`/jobs/${id}/cancel`));
   transcript = () => call<TranscriptFile>(this.token, "GET", this.path("/transcript"));
-  /** What a running transcript job has so far; rejects with a 404 `ApiError` when none runs. */
-  transcriptPartial = () => call<PartialTranscript>(this.token, "GET", this.path("/transcript/partial"));
+  /** What a running transcript job has so far, from word `since` on (the list only grows within one run); rejects with a 404 `ApiError` when none runs. */
+  transcriptPartial = (since = 0) => call<PartialTranscript>(this.token, "GET", this.path(`/transcript/partial?since=${Math.max(0, Math.floor(since))}`));
   edl = () => call<EdlFile>(this.token, "GET", this.path("/edl"));
   saveEdl = (baseRev: number, removed: Range[], keepalive = false) => call<EdlFile>(this.token, "PUT", this.path("/edl"), { baseRev, removed }, keepalive);
   silences = (query: SilenceQuery) => call<SilenceReport>(this.token, "GET", this.path(`/silences?minSilenceMs=${Math.round(query.minSilenceMs)}&keepMs=${Math.round(query.keepMs)}`));

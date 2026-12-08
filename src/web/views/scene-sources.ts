@@ -15,7 +15,7 @@ export function sceneSources(api: ProjectApi, project: ProjectFile, layoutSource
     }
     const own = project.sources.find((item) => item.id === source.id);
     const owner = own ? `${own.participantName}${source.kind === "screen" ? ` · ${t("rec.track.screen")}` : ""}${own.segment > 1 ? ` #${own.segment}` : ""}` : source.id;
-    return { ...source, name: owner, video: own?.video ? api.mediaUrl(own.video.file) : null };
+    return { ...source, name: owner, video: own?.video ? api.mediaUrl(own.video.file) : null, ...(own?.video?.startMs !== undefined ? { videoStartMs: own.video.startMs } : {}) };
   });
 }
 
@@ -29,10 +29,10 @@ export function studioSources(api: ProjectApi, project: ProjectFile, plain: Prev
     if (camera.kind !== "camera" || camera.card !== undefined) continue;
     const segments = segmentsOfCamera(project.sources, camera.id).flatMap((segment) => {
       const window = studioWindow(segment, project.fps);
-      return segment.video && window ? [{ video: api.mediaUrl(segment.video.file), s: window.s, e: window.e }] : [];
+      return segment.video && window ? [{ video: api.mediaUrl(segment.video.file), ...(segment.video.startMs !== undefined ? { startMs: segment.video.startMs } : {}), s: window.s, e: window.e }] : [];
     });
     if (segments.length === 0) continue;
-    out.push({ id: studioLookId(camera.id), name: `${camera.name} · ${t("pj.look.studio")}`, kind: "camera", width: STUDIO_PICTURE.width, height: STUDIO_PICTURE.height, video: camera.video, studio: { segments } });
+    out.push({ id: studioLookId(camera.id), name: `${camera.name} · ${t("pj.look.studio")}`, kind: "camera", width: STUDIO_PICTURE.width, height: STUDIO_PICTURE.height, video: camera.video, ...(camera.videoStartMs !== undefined ? { videoStartMs: camera.videoStartMs } : {}), studio: { segments } });
   }
   return out;
 }

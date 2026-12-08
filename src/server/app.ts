@@ -18,6 +18,7 @@ import { systemClock, type Clock } from "./clock.js";
 import { Collector } from "./collector.js";
 import type { Config } from "./config.js";
 import { HttpError } from "./errors.js";
+import { sendJson } from "./compress.js";
 import { LivekitAdmin, type CallAdmin } from "./livekit-admin.js";
 import { callRoomName, issueCallToken, livekitOrigins } from "./livekit.js";
 import { loadavg } from "node:os";
@@ -97,15 +98,13 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
     telemetry.capture("job_done", doneJobEvent(job, post.jobs.threads, loadavg()[0] ?? 0));
   };
   collector.onRemuxFailed = () => telemetry.capture("remux_failed", {});
+  // the server prepares an ended session itself once its last track is remuxed (S-1160): the page only shows the progress
+  collector.onTrackRemuxed = (sid) => void post.autoPrepare(sid).catch((error: unknown) => console.error(`session ${sid}: not prepared by the server: ${error instanceof Error ? error.message : String(error)}`));
   const server = createServer((req, res) => {
     void handle(req, res).catch((error: unknown) => fail(res, error));
   });
 
-  function json(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
-    const payload = JSON.stringify(body);
-    res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers });
-    res.end(payload);
-  }
+  const json = sendJson;
 
   function fail(res: ServerResponse, error: unknown): void {
     if (res.headersSent) {

@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { audioConformFilter, timelineEndOf, videoProxyFilter, videoTimelineFilter } from "../../src/server/post/conform.js";
+import { audioConformFilter, proxyStartMs, timelineAudio, timelineEndOf, videoProxyFilter, videoTimelineFilter } from "../../src/server/post/conform.js";
 import { estimateDrift } from "../../src/shared/drift.js";
-import type { ProjectFile } from "../../src/shared/project.js";
+import { mediaStartMs, type ProjectFile } from "../../src/shared/project.js";
 import { issueToken } from "../../src/server/tokens.js";
 import { api, hasFfmpeg, SECRET, startServer, type TestServer } from "./helpers.js";
 import { audioOnsets, matchEvents, probeDuration, videoFlashOnsets } from "../support/measure.js";
@@ -44,12 +44,18 @@ describe("drift estimate", () => {
 });
 
 describe("conform filters", () => {
-  it("corrects drift through a high pivot rate and places the source on the timeline", () => {
-    const filter = audioConformFilter({ rate: 1.00005, driftApplied: true, offsetMs: 1500 }, 60);
+  it("corrects drift through a high pivot rate and holds exactly the source's own samples, no delay and no padding", () => {
+    const filter = audioConformFilter({ rate: 1.00005, driftApplied: true, timelineDurationMs: 60_000 });
     expect(filter).toContain("asetrate=384019");
-    expect(filter).toContain("adelay=1500.000ms:all=1");
+    expect(filter).not.toContain("adelay");
     expect(filter).toContain("apad=whole_len=2880000");
-    expect(audioConformFilter({ rate: 1, driftApplied: false, offsetMs: 0 }, 60)).not.toContain("asetrate");
+    expect(audioConformFilter({ rate: 1, driftApplied: false, timelineDurationMs: 60_000 })).not.toContain("asetrate");
+  });
+
+  it("places a track that starts late on a window of the timeline, and reads a track of an older conform as it is", () => {
+    expect(timelineAudio({ startMs: 1500 }, 0, 480_000)).toEqual({ seekSec: 0, filter: "adelay=1500.000ms:all=1,apad=whole_len=480000,atrim=end_sample=480000" });
+    expect(timelineAudio({ startMs: 1500 }, 4000, 48_000)).toEqual({ seekSec: 2.5, filter: "apad=whole_len=48000,atrim=end_sample=48000" });
+    expect(timelineAudio({}, 4000, 48_000)).toEqual({ seekSec: 4, filter: null });
   });
 
   it.runIf(hasFfmpeg())("keeps a source with a dropped audio packet on the clock, so it still ends at the project length", async () => {
@@ -62,18 +68,20 @@ describe("conform filters", () => {
       // every packet after 5 s is 60 ms late: the file's clock runs ahead of its samples, like after a dropped packet
       await run("ffmpeg", ["-v", "error", "-i", whole, "-c", "copy", "-bsf:a", "setts=ts=TS+gte(TS*TB\\,5)*0.06/TB", gap]);
       const out = path.join(dir, "out.flac");
-      await run("ffmpeg", ["-v", "error", "-i", gap, "-vn", "-af", audioConformFilter({ rate: 1, driftApplied: false, offsetMs: 0 }, 10.2), "-ac", "1", "-ar", "48000", "-c:a", "flac", out]);
+      await run("ffmpeg", ["-v", "error", "-i", gap, "-vn", "-af", audioConformFilter({ rate: 1, driftApplied: false, timelineDurationMs: 10_200 }), "-ac", "1", "-ar", "48000", "-c:a", "flac", out]);
       expect(await probeDuration(out)).toBeCloseTo(10.2, 2);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
 
-  it("pads video in whole frames and conforms to a constant frame rate", () => {
+  it("starts a proxy at the source's first frame, on a constant frame rate, and says where that is on the timeline", () => {
     const filter = videoProxyFilter({ rate: 1, offsetMs: 1000 }, 30);
     expect(filter).toContain("fps=30");
-    expect(filter).toContain("tpad=start_duration=1.000000");
+    expect(filter).not.toContain("tpad");
     expect(filter).toContain("+0.000000/TB");
+    expect(proxyStartMs({ offsetMs: 1000 }, 30)).toBe(1000);
+    expect(proxyStartMs({ offsetMs: 1010 }, 24)).toBe(1000);
   });
 });
 
@@ -148,17 +156,22 @@ describe.runIf(hasFfmpeg())("conform of a synthetic session (known offsets, drif
     for (const source of project.sources) {
       const owner = truth.participants.find((participant) => participant.id === source.participantId);
       const expected = truth.eventsMs.filter((event) => event > (owner?.startOffsetMs ?? 0) + 1000 && event < DURATION * 1000 - 1500);
-      const detected = source.audio ? await audioOnsets(path.join(dir, source.audio.file)) : await videoFlashOnsets(path.join(dir, source.video?.file ?? ""), project.fps);
-      // A flash is first seen on the first frame of the 30 fps grid at or after it: compare with that frame, not with the instant.
-      const reference = source.audio ? expected : expected.map((event) => Math.ceil(event / FRAME_MS) * FRAME_MS);
+      // the files hold the recording only: an onset at file time t is at project time t + startMs
+      const startMs = source.audio ? mediaStartMs(source.audio) : mediaStartMs(source.video);
+      const fps = source.video?.fps ?? project.fps;
+      const frameMs = 1000 / fps;
+      const detected = (source.audio ? await audioOnsets(path.join(dir, source.audio.file)) : await videoFlashOnsets(path.join(dir, source.video?.file ?? ""), fps)).map((at) => at + startMs);
+      // A flash is first seen on the first frame of the proxy's grid at or after it: compare with that frame, not with the instant.
+      const reference = source.audio ? expected : expected.map((event) => Math.ceil((event - startMs) / frameMs) * frameMs + startMs);
       const { errorsMs, missing } = matchEvents(reference, detected);
       expect(missing, `${source.id} ${source.kind}`).toBe(0);
       expect(errorsMs.length).toBeGreaterThanOrEqual(3);
-      const tolerance = FRAME_MS + 0.1;
+      const tolerance = (source.audio ? FRAME_MS : frameMs) + 0.1;
       for (const error of errorsMs) expect(Math.abs(error), `${source.id} ${source.kind}`).toBeLessThanOrEqual(tolerance);
       if (source.video) {
-        // The conformed video must also have the audio's offsets: the camera shares the participant's start.
-        expect(source.video.fps).toBe(30);
+        // a camera proxy is made at 24 fps (the export reads the original at the project's rate)
+        expect(source.video.fps).toBe(24);
+        expect(source.video.startMs).toBeDefined();
       }
     }
   }, 120_000);
@@ -166,13 +179,17 @@ describe.runIf(hasFfmpeg())("conform of a synthetic session (known offsets, drif
   it("produces seekable, decodable outputs of the expected length", async () => {
     const dir = path.join(server.dir, "post", SID);
     for (const source of project.sources) {
-      if (source.audio) expect(Math.abs((await probeDuration(path.join(dir, source.audio.file))) - project.durationMs / 1000)).toBeLessThanOrEqual(1 / 30);
+      if (source.audio) {
+        expect(source.audio.startMs).toBeCloseTo(source.offsetMs, 3);
+        expect(Math.abs((await probeDuration(path.join(dir, source.audio.file))) - source.timelineDurationMs / 1000)).toBeLessThanOrEqual(1 / 30);
+      }
       if (source.video) {
-        const expected = (source.offsetMs + source.timelineDurationMs) / 1000;
-        expect(Math.abs((await probeDuration(path.join(dir, source.video.file))) - expected)).toBeLessThanOrEqual(1 / 30);
+        const expected = (source.offsetMs + source.timelineDurationMs - mediaStartMs(source.video)) / 1000;
+        expect(Math.abs((await probeDuration(path.join(dir, source.video.file))) - expected)).toBeLessThanOrEqual(1 / source.video.fps);
       }
     }
     expect(project.mixProxy).toBe("proxies/mix.m4a");
+    expect(Math.abs((await probeDuration(path.join(dir, "proxies", "mix.m4a"))) - project.durationMs / 1000)).toBeLessThanOrEqual(0.15);
   });
 
   it("makes the preview mix again when it was made from other tracks than the project has now", async () => {

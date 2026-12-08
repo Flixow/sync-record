@@ -39,7 +39,8 @@ export interface TestServer {
  */
 export async function startServer(extra: Record<string, string> = {}, asr?: AsrEngine, options: AppOptions = {}): Promise<TestServer> {
   const dir = await mkdtemp(path.join(tmpdir(), "syncrecord-unit-"));
-  const config = testConfig(dir, { LOBBY_DEFAULT: "off", ...extra });
+  // the server prepares an ended session by itself (POST_AUTO_PREPARE): off here, so a test queues exactly the jobs it names; on where it tests that
+  const config = testConfig(dir, { LOBBY_DEFAULT: "off", POST_AUTO_PREPARE: "off", ...extra });
   const storage = new LocalStorage(config.localDir);
   const app = createApp(config, storage, asr, options);
   await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));

@@ -57,10 +57,15 @@ export class JobFailure extends Error {
 /** What the queue shows while a job waits for a take to end. */
 export const HOLD_STAGE = "waiting for the take to end";
 /** Kinds that compete with a live call for the CPU. `cut-preview` (an audio-only cut) is light and runs during a take. */
-export const HEAVY_KINDS: Readonly<Record<string, true>> = { conform: true, transcribe: true, render: true, "short-preview": true, "short-studio-render": true, thumbnail: true, "thumbnail-previews": true };
+export const HEAVY_KINDS: Readonly<Record<string, true>> = { conform: true, proxies: true, transcribe: true, render: true, "short-preview": true, "short-studio-render": true, thumbnail: true, "thumbnail-previews": true };
+/**
+ * Kinds that run in a lane of their own, one at a time, beside the `POST_CONCURRENCY` jobs and at a lower CPU priority: the video proxies of a
+ * preparation run while its transcript is made instead of before it (S-1160), and nobody waits for them to read or hear the episode.
+ */
+export const BACKGROUND_KINDS: Readonly<Record<string, true>> = { proxies: true };
 
 /** Which job goes first when several wait: what a person is waiting for in the Shorts step (a render, a preview, the editing copies) before the transcript of another episode, before thumbnails. */
-const KIND_PRIORITY: Readonly<Record<string, number>> = { render: 0, "short-studio-render": 0, "short-preview": 0, conform: 0, "cut-preview": 0, transcribe: 1, thumbnail: 2, "thumbnail-previews": 2 };
+const KIND_PRIORITY: Readonly<Record<string, number>> = { render: 0, "short-studio-render": 0, "short-preview": 0, conform: 0, "cut-preview": 0, transcribe: 1, proxies: 2, thumbnail: 2, "thumbnail-previews": 2 };
 /** A waiting job moves up one priority step for every AGING_STEP_MS it waits, so nothing waits for ever behind newer work. */
 const AGING_STEP_MS = 120_000;
 /** Expected duration of the kinds that have no estimate from their parameters, ms (used for the "starts in" of a queued job behind them). */
@@ -344,8 +349,18 @@ export class JobRunner {
       }
       startable.push(job);
     }
+    const background = (job: JobRecord): boolean => Object.hasOwn(BACKGROUND_KINDS, job.kind);
+    const running = [...this.running.keys()].map((id) => this.jobs.get(id)).filter((job): job is JobRecord => job !== undefined);
+    let main = running.filter((job) => !background(job)).length;
+    let side = running.length - main;
     for (const next of startable) {
-      if (this.running.size >= this.config.concurrency) return;
+      if (background(next)) {
+        if (side >= 1) continue;
+        side += 1;
+      } else {
+        if (main >= this.config.concurrency) continue;
+        main += 1;
+      }
       this.start(next);
     }
   }
@@ -363,7 +378,7 @@ export class JobRunner {
     const ctx: JobContext = {
       jobId: job.id,
       signal: controller.signal,
-      nice: this.config.nice,
+      nice: Object.hasOwn(BACKGROUND_KINDS, job.kind) ? Math.min(19, this.config.nice + 5) : this.config.nice,
       threads: this.threads,
       onPid: (pid) => {
         job.pid = pid;

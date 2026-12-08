@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AsrEngine, AsrOptions, AsrSession, AsrWord } from "../../src/server/post/asr.js";
 import { issueToken } from "../../src/server/tokens.js";
-import type { ProjectFile } from "../../src/shared/project.js";
+import type { JobRecord, ProjectFile } from "../../src/shared/project.js";
 import type { PartialTranscript, TranscriptFile } from "../../src/shared/transcript.js";
 import { api, hasFfmpeg, SECRET, startServer, type TestServer } from "./helpers.js";
 import { makeSyntheticSession } from "../support/synthetic.js";
@@ -112,6 +112,17 @@ describe.runIf(hasFfmpeg())("the transcript job with two decoders and a live tra
     expect(live?.progress.doneChunks).toBeGreaterThan(0);
     expect(live?.progress.doneChunks).toBeLessThan(live?.progress.totalChunks ?? 0);
     expect(live?.progress.speakers.map((speaker) => speaker.pid).sort()).toEqual(["p1-anna", "p2-bartek"]);
+    // the list of a run only grows and is in time order: a reader asks for the words after the ones it has
+    expect(live?.run).toBe((queued.body as unknown as JobRecord).id);
+    expect(live?.from).toBe(0);
+    expect(live?.total).toBe(live?.words.length);
+    expect(live?.words.every((word, index, all) => index === 0 || (all[index - 1]?.s ?? 0) <= word.s)).toBe(true);
+    const tail: PartialTranscript = (await api(server, "GET", url(`/transcript/partial?since=${live?.total ?? 0}`), { token })).body as unknown as PartialTranscript;
+    expect(tail.run).toBe(live?.run);
+    expect(tail.from).toBe(live?.total);
+    expect(tail.words).toHaveLength(tail.total - (live?.total ?? 0));
+    const again: PartialTranscript = (await api(server, "GET", url("/transcript/partial?since=1"), { token })).body as unknown as PartialTranscript;
+    expect(again.words[0]).toEqual(live?.words[1]);
     // the final transcript does not exist yet: exports have nothing to serve
     expect((await api(server, "GET", url("/transcript"), { token })).status).toBe(404);
     engine.release();
@@ -140,5 +151,12 @@ describe.runIf(hasFfmpeg())("the transcript job with two decoders and a live tra
     expect(anna[0]?.s).toBeLessThan(11_000);
     expect(bartek[0]?.s).toBeGreaterThan(25_000);
     expect(bartek[0]?.s).toBeLessThan(26_000);
+  });
+
+  it("sends the transcript file gzipped to a client that takes it", async () => {
+    const zipped = await fetch(`${server.base}${url("/transcript")}`, { headers: { authorization: `Bearer ${token}`, "accept-encoding": "gzip" } });
+    expect(zipped.headers.get("content-encoding")).toBe("gzip");
+    const words: TranscriptFile = (await zipped.json()) as TranscriptFile;
+    expect(words.words.length).toBeGreaterThan(20);
   });
 });

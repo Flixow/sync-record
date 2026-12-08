@@ -63,24 +63,25 @@ export interface AsrPlanInput {
   model: string;
 }
 
-/** The most decoders a job runs side by side on its own; more only pay off on bigger machines than the ones measured. */
-const MAX_AUTO_WORKERS = 2;
-/** More threads per decoder did not decode faster in the benchmark (scripts/asr-bench, docs/asr-bench.md). */
+/** The most decoders a job runs side by side on its own (each needs its own activations, `workerBytes`). */
+const MAX_AUTO_WORKERS = 3;
+/** More threads per decoder did not decode faster in the benchmark (scripts/asr-bench, docs/asr-bench.md): a fifth CPU is better spent on another decoder. */
 const MAX_AUTO_THREADS = 4;
-/** Share of the CPUs speech recognition may take: the rest is for ffmpeg, the web server and a call in progress. */
-const CPU_SHARE = 0.75;
 
 /**
- * Threads per decoder and the number of decoders for one transcript job. Two decoders only when the CPUs and the memory
- * (one model plus the extra of the second decoder) are there; a value set by the operator is used as given.
+ * Threads per decoder and the number of decoders for one transcript job, over every CPU the process may use (S-1160: the 0.75 share left a
+ * quarter of a 6 vCPU server idle for 3.5 hours while ffmpeg and the web server needed little; the job runs niced and is held during a take).
+ * As many decoders as there are 4-CPU groups (rounded, at most `MAX_AUTO_WORKERS`) and as fit in the memory beside the model, so the speakers
+ * are decoded side by side: 6 CPUs give 2 decoders of 3 threads, 12 give 3 of 4. A value set by the operator is used as given.
  */
 export function planAsr(input: AsrPlanInput): { threads: number; workers: number } {
-  const budget = Math.max(1, Math.floor(input.cpus * CPU_SHARE));
+  const budget = Math.max(1, input.cpus);
   const tier = ASR_TIERS.find((candidate) => candidate.model === input.model) ?? ASR_TIERS[0];
   let workers = input.workers;
   if (workers === 0) {
-    const roomy = input.capacityBytes !== null && tier !== undefined && input.capacityBytes >= tier.minBytes + tier.workerBytes;
-    workers = roomy && budget >= 2 * MAX_AUTO_THREADS ? MAX_AUTO_WORKERS : 1;
+    workers = Math.max(1, Math.min(MAX_AUTO_WORKERS, Math.round(budget / MAX_AUTO_THREADS)));
+    const fits = (count: number): boolean => input.capacityBytes !== null && tier !== undefined && input.capacityBytes >= tier.minBytes + (count - 1) * tier.workerBytes;
+    while (workers > 1 && !fits(workers)) workers -= 1;
   }
   const threads = input.threads > 0 ? input.threads : Math.max(1, Math.min(MAX_AUTO_THREADS, Math.floor(budget / workers)));
   return { threads, workers };

@@ -9,7 +9,8 @@ import { remapScenes, type Scene } from "../../shared/scenes.js";
 import { excerptPieces, parseSegments, scenesOnSegments, wordsOnSegments } from "../../shared/segments.js";
 import { gopFrames, presetAspect, presetById, type AudioPreset, type Preset, type VideoPreset } from "../../shared/presets.js";
 import type { JobRecord, ProjectFile, ProjectSource } from "../../shared/project.js";
-import { frameMs } from "../../shared/project.js";
+import { CONFORM_SAMPLE_RATE, frameMs } from "../../shared/project.js";
+import { conformSamples, timelineAudio } from "./conform.js";
 import { studioSegments, type StudioSegment } from "../../shared/studio-scene.js";
 import type { Config } from "../config.js";
 import { TRANSCRIPT_FILE } from "./transcribe.js";
@@ -224,16 +225,22 @@ export async function programScenes(project: ProjectFile, dir: string, kept: Ran
 }
 
 /**
- * The ffmpeg inputs of the audio program (the conformed tracks, plus the files the cleanup adds) and the graph lines that lift the quiet microphones
- * and wire the cleaned tracks in. The caller removes `cleanDir`. Shared by the export and the studio render.
+ * The ffmpeg inputs of the audio program (the conformed tracks, plus the files the cleanup adds) and the graph lines that place each track on the
+ * project timeline (a track conformed without padding starts at its `startMs`), lift the quiet microphones and wire the cleaned tracks in. The
+ * caller removes `cleanDir`. Shared by the export and the studio render.
  */
 export async function audioProgramInputs(project: ProjectFile, dir: string, audioSources: ProjectSource[], cleanOptions: CleanOptions | null, cleanDir: string): Promise<{ inputs: RenderInput[]; wired: { lines: string[]; labels: string[] } | undefined }> {
   const inputs: RenderInput[] = audioSources.map((source) => ({ file: path.join(dir, source.audio?.file ?? "") }));
   const { levels: levelsById, boosts } = await microphoneLevels(project, dir);
-  const lifted = audioSources.map((source, index) => ((boosts.get(source.id) ?? 0) > 0 ? { line: `[${index}:a]${boostFilter(boosts.get(source.id) ?? 0)}[bo${index}]`, label: `[bo${index}]` } : null));
-  let wired: { lines: string[]; labels: string[] } | undefined = lifted.some(Boolean)
-    ? { lines: lifted.flatMap((item) => (item ? [item.line] : [])), labels: lifted.map((item, index) => item?.label ?? `[${index}:a]`) }
-    : undefined;
+  const samples = conformSamples(project.durationMs);
+  const placed = audioSources.map((source, index) => {
+    const filter = source.audio ? timelineAudio(source.audio, 0, samples).filter : null;
+    return filter === null ? { line: null, label: `[${index}:a]` } : { line: `[${index}:a]${filter}[tl${index}]`, label: `[tl${index}]` };
+  });
+  const lifted = audioSources.map((source, index) => ((boosts.get(source.id) ?? 0) > 0 ? { line: `${placed[index]?.label ?? `[${index}:a]`}${boostFilter(boosts.get(source.id) ?? 0)}[bo${index}]`, label: `[bo${index}]` } : null));
+  const ready = (index: number): string => lifted[index]?.label ?? placed[index]?.label ?? `[${index}:a]`;
+  const lines = [...placed.flatMap((item) => (item.line === null ? [] : [item.line])), ...lifted.flatMap((item) => (item ? [item.line] : []))];
+  let wired: { lines: string[]; labels: string[] } | undefined = lines.length > 0 ? { lines, labels: audioSources.map((_, index) => ready(index)) } : undefined;
   if (cleanOptions) {
     // microphones only: the sound of a shared screen stays in the mix as it is
     const mics = audioSources.map((source, index) => ({ source, index })).filter(({ source }) => source.kind !== "screen");
@@ -242,7 +249,7 @@ export async function audioProgramInputs(project: ProjectFile, dir: string, audi
     const prepared = await prepareClean(cleanOptions, tracks, cleanDir);
     const first = inputs.length;
     prepared.extraInputs.forEach((file, i) => inputs.push({ file, args: prepared.inputArgs[i] ?? [] }));
-    const cleaned = cleanInputsGraph(prepared, mics.map(({ index }) => index), first, mics.map(({ index }) => lifted[index]?.label ?? `[${index}:a]`));
+    const cleaned = cleanInputsGraph(prepared, mics.map(({ index }) => index), first, mics.map(({ index }) => ready(index)));
     const labels = wired?.labels ?? audioSources.map((_, index) => `[${index}:a]`);
     mics.forEach(({ index }, k) => { labels[index] = cleaned.labels[k] as string; });
     wired = { lines: [...(wired?.lines ?? []), ...cleaned.lines], labels };
@@ -251,23 +258,50 @@ export async function audioProgramInputs(project: ProjectFile, dir: string, audi
 }
 
 /**
- * The audio inputs of a seeked render: every conformed track opened once per window with `-ss` at the window start, and the lines that lift
- * the quiet microphones, for each window. Without the cleanup (its extra files are derived from the full tracks, so a render with the cleanup reads them whole).
+ * The input of one conformed track for one window and the filter that places it on the window's timeline. A track of an older conform is the
+ * whole timeline: opened at the window start, as it always was. A track conformed without padding is opened where the window starts in it and
+ * delayed and padded to the window; a window that misses the track altogether reads silence instead of seeking past the file's end.
+ */
+function windowAudioInput(source: ProjectSource, file: string, window: SeekWindow, durationMs: number): { input: RenderInput; filter: string | null } {
+  const audio = source.audio;
+  if (!audio || audio.startMs === undefined) {
+    const args = audioInputArgs(window);
+    return { input: { file, ...(args.length > 0 ? { args } : {}) }, filter: null };
+  }
+  const fromMs = Math.max(0, window.originMs);
+  const spanMs = window.originMs <= 0 ? durationMs : Math.min(window.endMs - window.originMs + 500, durationMs - fromMs);
+  if (fromMs + spanMs <= audio.startMs || fromMs >= audio.startMs + source.timelineDurationMs) {
+    return { input: { file: `anullsrc=r=${CONFORM_SAMPLE_RATE}:cl=mono`, args: ["-f", "lavfi", "-t", (spanMs / 1000).toFixed(6)] }, filter: null };
+  }
+  const placed = timelineAudio(audio, fromMs, conformSamples(spanMs));
+  const args = [...(placed.seekSec > 0 ? ["-ss", placed.seekSec.toFixed(6)] : []), ...(window.originMs > 0 ? ["-t", (spanMs / 1000).toFixed(6)] : [])];
+  return { input: { file, ...(args.length > 0 ? { args } : {}) }, filter: placed.filter };
+}
+
+/**
+ * The audio inputs of a seeked render: every conformed track opened once per window at the window start, and the lines that place it on the
+ * window's timeline and lift the quiet microphones, for each window. Without the cleanup (its extra files are derived from the full tracks, so a
+ * render with the cleanup reads them whole).
  */
 export async function audioWindowInputs(project: ProjectFile, dir: string, audioSources: ProjectSource[], windows: SeekWindow[]): Promise<{ inputs: RenderInput[]; windows: AudioWindow[] }> {
   const { boosts } = await microphoneLevels(project, dir);
   const inputs: RenderInput[] = [];
   const opened: AudioWindow[] = windows.map((window) => {
-    const args = audioInputArgs(window);
     const lines: string[] = [];
     const labels: string[] = [];
     audioSources.forEach((source) => {
-      const pad = `[${inputs.length}:a]`;
-      inputs.push({ file: path.join(dir, source.audio?.file ?? ""), ...(args.length > 0 ? { args } : {}) });
+      const index = inputs.length;
+      const { input, filter } = windowAudioInput(source, path.join(dir, source.audio?.file ?? ""), window, project.durationMs);
+      inputs.push(input);
+      let pad = `[${index}:a]`;
+      if (filter !== null) {
+        lines.push(`${pad}${filter}[tl${index}]`);
+        pad = `[tl${index}]`;
+      }
       const boost = boosts.get(source.id) ?? 0;
       if (boost > 0) {
-        lines.push(`${pad}${boostFilter(boost)}[bo${inputs.length - 1}]`);
-        labels.push(`[bo${inputs.length - 1}]`);
+        lines.push(`${pad}${boostFilter(boost)}[bo${index}]`);
+        labels.push(`[bo${index}]`);
       } else labels.push(pad);
     });
     return { first: window.first, count: window.count, originMs: window.originMs, lines, labels };

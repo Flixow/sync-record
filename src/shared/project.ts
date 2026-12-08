@@ -14,21 +14,37 @@ export const LEVEL_FLOOR_DB = -100;
 export const CONFORM_SAMPLE_RATE = 48_000;
 
 export interface SourceAudio {
-  /** Path relative to the project directory: a timeline-aligned mono FLAC (starts at project time 0). */
+  /**
+   * Path relative to the project directory: a mono FLAC on the project timeline. Its first sample sits at project time `startMs`; it holds the
+   * recording only, never padding (a consumer that needs the whole timeline delays it by `startMs` and pads it itself).
+   */
   file: string;
-  /** Path of the waveform peaks (one unsigned byte per 10 ms, 0..255). */
+  /**
+   * Project time (ms) of the file's first sample. Absent: 0, a file made before the conform stopped padding (it starts at project time 0 and
+   * runs to the project length).
+   */
+  startMs?: number;
+  /** Path of the waveform peaks (one unsigned byte per 10 ms, 0..255), on the whole project timeline (zero before and after the recording). */
   peaks: string;
-  /** Path of the level track: one signed byte per 20 ms, the RMS level in dBFS (-100 is silence). */
+  /** Path of the level track: one signed byte per 20 ms, the RMS level in dBFS (-100 is silence), on the whole project timeline. */
   levels: string;
 }
 
 export interface SourceVideo {
-  /** Path relative to the project directory: a timeline-aligned constant-frame-rate H.264 proxy. */
+  /**
+   * Path relative to the project directory: a constant-frame-rate H.264 proxy. Its time 0 is project time `startMs`; it holds the recording only,
+   * never black frames in front (a player seeks it to `projectMs - startMs` and shows nothing before `startMs`).
+   */
   file: string;
+  /** Project time (ms) of the proxy's time 0. Absent: 0, a proxy made before the conform stopped padding (black frames up to the recording's start). */
+  startMs?: number;
   width: number;
   height: number;
   fps: number;
 }
+
+/** Project time (ms) at which a conformed audio file or a video proxy starts. */
+export const mediaStartMs = (media: { startMs?: number } | null | undefined): number => media?.startMs ?? 0;
 
 export interface ProjectSource {
   /** The track id declared by the recording client. */
@@ -117,7 +133,13 @@ export interface ProjectFile {
   durationMs: number;
   participants: ProjectParticipant[];
   sources: ProjectSource[];
+  /** The audio stage: every microphone on the timeline as FLAC with its peaks and levels, and the preview mix. */
   conform: ConformState;
+  /**
+   * The video stage: the 480p proxies of the cameras and screens, made by their own job (`proxies`) after the audio stage, so the transcript
+   * does not wait for them. Absent on a project prepared before the stages were split: there the conform made the proxies too.
+   */
+  proxies?: ConformState;
   /** Path of the mixed audio proxy (relative to the project directory), once built. */
   mixProxy: string | null;
   /** Moments participants flagged while recording (key M). */
