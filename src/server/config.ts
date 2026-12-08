@@ -61,8 +61,10 @@ export interface PostConfig {
   nice: number;
   /** Threads for ffmpeg and for each speech decoder; 0 picks min(4, cpus) for ffmpeg and a share of the CPUs for speech (see `planAsr`). */
   threads: number;
-  /** The post-production page starts the recordings and the transcript by itself when it is opened on a project that has none of it. */
+  /** The server prepares an ended session by itself (the audio stage, then the transcript and the video proxies), page open or not. */
   autoPrepare: boolean;
+  /** The language of a transcript the server starts by itself (`POST_TRANSCRIPT_LANG`): `auto` or a language code. */
+  transcriptLang: string;
   /** A job refuses to start when the post directory has less free space than this. */
   minFreeBytes: number;
   /** While any session has a running take, queued heavy jobs wait (running ones are not touched): the media server and the jobs share a CPU. */
@@ -146,6 +148,13 @@ function onOff(env: Env, key: string, fallback: boolean): boolean {
   if (raw === "on") return true;
   if (raw === "off") return false;
   throw new Error(`${key} must be 'on' or 'off'`);
+}
+
+/** The language of a transcript the server starts by itself: `auto` (detected from the first minutes) or a language code such as `pl`. */
+function transcriptLang(env: Env): string {
+  const raw = text(env, "POST_TRANSCRIPT_LANG")?.toLowerCase() ?? "auto";
+  if (raw !== "auto" && !/^[a-z]{2,3}$/.test(raw)) throw new Error("POST_TRANSCRIPT_LANG must be 'auto' or a language code such as 'pl'");
+  return raw;
 }
 
 const HEX_COLOUR = /^#[0-9A-Fa-f]{6}$/;
@@ -328,6 +337,7 @@ export function loadConfig(env: Env = process.env): Config {
       nice: integer(env, "POST_NICE", 10, 0, 19),
       threads: integer(env, "POST_THREADS", 0, 0, 64),
       autoPrepare: onOff(env, "POST_AUTO_PREPARE", true),
+      transcriptLang: transcriptLang(env),
       minFreeBytes: integer(env, "POST_MIN_FREE_GB", 10, 0, 100_000) * 1024 ** 3,
       holdDuringTake: onOff(env, "POST_HOLD_DURING_TAKE", true),
       retention,

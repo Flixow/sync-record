@@ -2,6 +2,7 @@ import { isRemoved, keepOnly, removeRange, restoreRange, wordSpanRange, type Ran
 import type { JobRecord, ProjectFile } from "../../shared/project.js";
 import { searchWords, type TranscriptFile } from "../../shared/transcript.js";
 import { h } from "../lib/dom.js";
+import { freshHref } from "../lib/fresh-href.js";
 import { FollowState, followTarget, scrollTopFor, startedAt, type ScrollBox } from "../lib/follow-scroll.js";
 import { isTyping } from "../lib/keys.js";
 import type { ProjectApi } from "../lib/project-api.js";
@@ -430,9 +431,8 @@ export function transcriptPanel(api: ProjectApi, stg: Stage, project: ProjectFil
 
   const withSpeakers = h("input", { type: "checkbox", checked: true, "data-testid": "pj-tr-speakers" });
   const link = (format: "srt" | "vtt" | "txt"): HTMLElement => {
-    const anchorEl = h("a", { class: "btn btn-small", href: api.transcriptUrl(format, true), download: `transcript.${format}`, "data-testid": `pj-export-${format}` }, format.toUpperCase());
-    withSpeakers.addEventListener("change", () => anchorEl.setAttribute("href", api.transcriptUrl(format, withSpeakers.checked)));
-    return anchorEl;
+    // the address is made when the link is used, so it carries the speakers choice and the media token of that moment
+    return freshHref(h("a", { class: "btn btn-small", href: api.transcriptUrl(format, true), download: `transcript.${format}`, "data-testid": `pj-export-${format}` }, format.toUpperCase()), () => api.transcriptUrl(format, withSpeakers.checked));
   };
 
   const chips = project.highlights.map((highlight) =>

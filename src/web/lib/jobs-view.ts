@@ -27,6 +27,8 @@ export function jobTitle(job: JobRecord, nameOf: (clipId: string) => string | un
       return t("jobs.kind.conform");
     case "transcribe":
       return t("jobs.kind.transcribe");
+    case "proxies":
+      return t("jobs.kind.proxies");
     case "thumbnail":
     case "thumbnail-previews":
       return t("jobs.kind.cover");

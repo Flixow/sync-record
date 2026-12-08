@@ -1023,3 +1023,11 @@ canvas.timeline { display: block; width: 100%; height: 76px; border: 1px solid v
 .clip-stale { margin: 0; }
 .clip-outdated { color: var(--warn); }
 .clip-group > h4 { margin-bottom: 0; }
+
+/* S-1160: media and transcript load states */
+.media-state { display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; color: var(--muted); }
+.media-state[data-state="ok"] { display: none; }
+.media-state[data-state="failed"] { color: var(--warn); }
+.lay-states { position: absolute; inset: 0; z-index: 20; pointer-events: none; }
+.lay-vstate { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.35rem; box-sizing: border-box; padding: 0.25rem; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 0.8rem; text-align: center; }
+.lay-vstate .btn { pointer-events: auto; }

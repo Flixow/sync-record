@@ -8,6 +8,7 @@ import type { ShortsRun } from "../../shared/shorts-run.js";
 import type { TranscriptFile } from "../../shared/transcript.js";
 import { ApiError } from "../lib/api.js";
 import { h, placeChildren, setChildren } from "../lib/dom.js";
+import { freshHref } from "../lib/fresh-href.js";
 import type { ClipsFile, ExportRecord, ProjectApi, ProjectState } from "../lib/project-api.js";
 import { countsOf, FILTERS, inFilter, moveEdge, normalizeStyle, pluralForm, requestOfProposal, requestOfSaved, withFragments, without, type Filter } from "../lib/shorts-board.js";
 import type { OpenFile, OpenShort } from "../lib/shorts-open.js";
@@ -1066,7 +1067,7 @@ export function clipsPanel(api: ProjectApi, hooks: ClipsPanelHooks): ClipsPanel 
         { class: "hint", "data-testid": "pj-cl-studio-done" },
         t("pj.cl.studio.done"),
         file ? " " : null,
-        file ? h("a", { href: api.mediaUrl(file), download: file.split("/").pop() ?? "short.mp4", "data-testid": "pj-cl-studio-download" }, t("pj.ex.download")) : null,
+        file ? freshHref(h("a", { href: api.mediaUrl(file), download: file.split("/").pop() ?? "short.mp4", "data-testid": "pj-cl-studio-download" }, t("pj.ex.download")), () => api.mediaUrl(file)) : null,
       );
     }
     if (job.status === "failed") {

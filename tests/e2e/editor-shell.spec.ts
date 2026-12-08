@@ -126,6 +126,11 @@ test("the header and the step bar do not move by a pixel between the five steps"
     await page.goto(`/project/${SID}`);
     await page.getByTestId("pj-create").click();
     await prepareEpisode(page, { lang: "en" });
+    // Once the transcript is there the page queues the cover frames by itself; while that job runs, the jobs chip in the step bar carries
+    // its progress and takes room from the tabs, which made the tab widths depend on the moment of the measurement. The shell is measured
+    // with the frames done and the server idle, so the chip has the same text on every step.
+    await expect(page.locator(".thumb-pick").first()).toBeAttached({ timeout: 120_000 });
+    await expect(page.getByTestId("pj-jobs-chip").locator(".sp-spin")).toBeHidden({ timeout: 120_000 });
     for (const size of SHELL_SIZES) {
       await test.step(`${size.width} x ${size.height}`, async () => {
         await page.setViewportSize(size);

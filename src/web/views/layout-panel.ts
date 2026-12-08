@@ -58,13 +58,16 @@ const option = (value: string, label: string, selected: boolean): HTMLOptionElem
  * automatic scenes, a list of the scenes with a manual override per scene, and the live preview that goes into the
  * player above. The scene plan has its own undo history and its own save, like the cut list.
  */
-export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, state: SceneState, settings: ProjectState["settings"]): LayoutPanel {
+export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, state: SceneState, settings: ProjectState["settings"], picturesComing: boolean): LayoutPanel {
   // ---- the preview, above the player ---------------------------------------------------------------------------------
   const sources = sceneSources(api, project, state.sources);
   const withStudio = projectHasStudio(project);
-  const preview = layoutPreview(stg, [...sources, ...(withStudio ? studioSources(api, project, sources) : [])], { scenes: state.scenes, aspect: state.aspect, background: state.background });
+  const preview = layoutPreview(stg, [...sources, ...(withStudio ? studioSources(api, project, sources) : [])], { scenes: state.scenes, aspect: state.aspect, background: state.background }, { renewUrl: (url) => api.retryMediaUrl(url) });
   const previewLabel = h("p", { class: "hint", "data-testid": "pj-lay-preview-label" }, t("pj.lay.preview"));
-  stg.previewSlot.replaceChildren(previewLabel, preview.el);
+  // a picture that is not made yet is on its way (the proxies are a stage of their own after the audio); one that is gone was removed or failed
+  const needsProxies = sources.some((source) => source.video === null && source.card === undefined);
+  const proxiesComing = needsProxies && picturesComing;
+  stg.previewSlot.replaceChildren(previewLabel, ...(proxiesComing ? [h("p", { class: "hint", role: "status", "data-testid": "pj-lay-proxies-pending" }, t("pj.lay.proxiesPending"))] : []), preview.el);
   // the captions and the hook card of a short that plays are drawn over the picture, from the same layout the render burns in
   const overlay = clipOverlay(preview.el);
   const stopFollowing = stg.onTick((ms) => {
@@ -399,12 +402,11 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
     }
   }
 
-  const needsProxies = sources.some((source) => source.video === null && source.card === undefined);
   const el = h(
     "div",
     { class: "stack", tabindex: -1, "data-testid": "pj-layout" },
     h("p", { class: "hint" }, t("pj.lay.lead")),
-    needsProxies ? banner("warn", t("pj.lay.noProxies"), "pj-lay-noproxies") : null,
+    needsProxies && !proxiesComing ? banner("warn", t("pj.lay.noProxies"), "pj-lay-noproxies") : null,
     h(
       "div",
       { class: "lay-controls" },

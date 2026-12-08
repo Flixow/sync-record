@@ -57,10 +57,15 @@ export class JobFailure extends Error {
 /** What the queue shows while a job waits for a take to end. */
 export const HOLD_STAGE = "waiting for the take to end";
 /** Kinds that compete with a live call for the CPU. `cut-preview` (an audio-only cut) is light and runs during a take. */
-export const HEAVY_KINDS: Readonly<Record<string, true>> = { conform: true, transcribe: true, render: true, "short-preview": true, "short-studio-render": true, thumbnail: true, "thumbnail-previews": true };
+export const HEAVY_KINDS: Readonly<Record<string, true>> = { conform: true, proxies: true, transcribe: true, render: true, "short-preview": true, "short-studio-render": true, thumbnail: true, "thumbnail-previews": true };
+/**
+ * Kinds that run in a lane of their own, one at a time, beside the `POST_CONCURRENCY` jobs and at a lower CPU priority: the video proxies of a
+ * preparation run while its transcript is made instead of before it (S-1160), and nobody waits for them to read or hear the episode.
+ */
+export const BACKGROUND_KINDS: Readonly<Record<string, true>> = { proxies: true };
 
 /** Which job goes first when several wait: what a person is waiting for in the Shorts step (a render, a preview, the editing copies) before the transcript of another episode, before thumbnails. */
-const KIND_PRIORITY: Readonly<Record<string, number>> = { render: 0, "short-studio-render": 0, "short-preview": 0, conform: 0, "cut-preview": 0, transcribe: 1, thumbnail: 2, "thumbnail-previews": 2 };
+const KIND_PRIORITY: Readonly<Record<string, number>> = { render: 0, "short-studio-render": 0, "short-preview": 0, conform: 0, "cut-preview": 0, transcribe: 1, proxies: 2, thumbnail: 2, "thumbnail-previews": 2 };
 /** A waiting job moves up one priority step for every AGING_STEP_MS it waits, so nothing waits for ever behind newer work. */
 const AGING_STEP_MS = 120_000;
 /** Expected duration of the kinds that have no estimate from their parameters, ms (used for the "starts in" of a queued job behind them). */
@@ -89,6 +94,12 @@ export class JobRunner {
   onFailed: ((job: JobRecord) => void) | null = null;
   /** Called once when a job ends as done (the telemetry hook). */
   onDone: ((job: JobRecord) => void) | null = null;
+  /**
+   * Awaited whenever a job ends as failed, before the failure is stored: by a handler's error and by a restart that gives up on a job that
+   * was interrupted too often. The owner writes the failure where the page reads the stage (project.json), so a stage never stays
+   * "running" for a job that is over.
+   */
+  settleFailure: ((job: JobRecord) => Promise<void>) | null = null;
   /** What this server measured of its own renders: the estimate of a render is multiplied by it. */
   readonly calibration: Calibration;
   private readonly listeners = new Map<string, Set<(jobs: JobRecord[]) => void>>();
@@ -143,6 +154,7 @@ export class JobRunner {
         job.status = "failed";
         job.error = `interrupted by a restart of the collector ${job.attempts} times`;
         job.endedAtMs = Date.now();
+        await this.settle(job);
       } else {
         job.status = "queued";
         job.stage = "resumed after a restart";
@@ -337,8 +349,18 @@ export class JobRunner {
       }
       startable.push(job);
     }
+    const background = (job: JobRecord): boolean => Object.hasOwn(BACKGROUND_KINDS, job.kind);
+    const running = [...this.running.keys()].map((id) => this.jobs.get(id)).filter((job): job is JobRecord => job !== undefined);
+    let main = running.filter((job) => !background(job)).length;
+    let side = running.length - main;
     for (const next of startable) {
-      if (this.running.size >= this.config.concurrency) return;
+      if (background(next)) {
+        if (side >= 1) continue;
+        side += 1;
+      } else {
+        if (main >= this.config.concurrency) continue;
+        main += 1;
+      }
       this.start(next);
     }
   }
@@ -356,7 +378,7 @@ export class JobRunner {
     const ctx: JobContext = {
       jobId: job.id,
       signal: controller.signal,
-      nice: this.config.nice,
+      nice: Object.hasOwn(BACKGROUND_KINDS, job.kind) ? Math.min(19, this.config.nice + 5) : this.config.nice,
       threads: this.threads,
       onPid: (pid) => {
         job.pid = pid;
@@ -376,6 +398,7 @@ export class JobRunner {
     };
     const done = (async () => {
       await this.persist(job);
+      logLine({ event: "job_start", job: job.id, sid: job.sid, kind: job.kind, attempt: job.attempts, waitedMs: (job.startedAtMs ?? Date.now()) - job.createdAtMs, nice: ctx.nice, threads: ctx.threads });
       try {
         await this.preflight();
         if (!handler) throw new Error(`no handler for ${job.kind}`);
@@ -400,11 +423,13 @@ export class JobRunner {
           this.endStage(job, Date.now());
           job.error = error instanceof Error ? error.message.slice(0, 500) : "job failed";
           if (error instanceof JobFailure) job.reason = error.reason;
+          await this.settle(job);
           this.onFailed?.(job);
         }
       }
       job.pid = null;
       if (job.status !== "queued") job.endedAtMs = Date.now();
+      logLine({ event: "job_end", job: job.id, sid: job.sid, kind: job.kind, status: job.status, wallMs: Date.now() - (job.startedAtMs ?? Date.now()), stageMs: job.stageMs, ...(job.error ? { error: job.error.slice(0, 200) } : {}) });
       await this.persist(job);
     })().finally(() => {
       this.running.delete(job.id);
@@ -412,6 +437,15 @@ export class JobRunner {
       this.changed(job.sid, true);
     });
     this.running.set(job.id, { controller, done });
+  }
+
+  /** Runs `settleFailure`; its own failure is logged and never hides the job's. */
+  private async settle(job: JobRecord): Promise<void> {
+    try {
+      await this.settleFailure?.(job);
+    } catch (error) {
+      console.error(`job ${job.id} (${job.kind}) of ${job.sid}: the failure could not be written to the project: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** Adds the time of the stage that ends now to `stageMs`. */
@@ -430,4 +464,9 @@ export class JobRunner {
     this.writes.set(job.id, next);
     return next;
   }
+}
+
+/** One JSON line on stdout per event (job start and end, slow requests, a stalled event loop): the container log keeps it with its timestamp. */
+export function logLine(fields: Record<string, unknown>): void {
+  console.info(JSON.stringify({ at: new Date().toISOString(), ...fields }));
 }

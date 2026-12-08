@@ -10,13 +10,19 @@ export const STALL_MS = 6000;
 /** The longest (ms) the stop of a recorder waits for the encoder to say it is done. */
 const STOP_WAIT_MS = 5000;
 
-/** First supported container, VP9 preferred (VP8 only as a fallback for older builds). */
+/**
+ * Video containers in order of preference. H.264 first: it is the codec browsers have a hardware encoder for (VideoToolbox on a Mac,
+ * the GPU on most Windows machines), so a camera and a screen recorded next to the call's own encoders cost little CPU; Chrome
+ * records it into Matroska. VP8 where there is no H.264 encoder (a Chromium build without proprietary codecs): far cheaper in
+ * software than VP9, which made a 3600x2338 screen one of four software encoders on the machine of a participant whose preview
+ * froze (S-1160).
+ */
+export const VIDEO_MIMES: readonly string[] = ["video/x-matroska;codecs=avc1", "video/webm;codecs=vp8"];
+const AUDIO_MIMES: readonly string[] = ["audio/webm;codecs=opus"];
+
+/** First supported container for the kind of track. */
 export function pickMime(kind: TrackKind): string | null {
-  const candidates =
-    kind === "audio"
-      ? ["audio/webm;codecs=opus"]
-      : ["video/webm;codecs=vp9", "video/webm;codecs=vp8"];
-  return candidates.find((mime) => MediaRecorder.isTypeSupported(mime)) ?? null;
+  return (kind === "audio" ? AUDIO_MIMES : VIDEO_MIMES).find((mime) => MediaRecorder.isTypeSupported(mime)) ?? null;
 }
 
 export interface RecorderInit {
@@ -79,7 +85,7 @@ export class TrackRecorder {
 
   private async begin(): Promise<void> {
     const mime = pickMime(this.kind);
-    if (!mime) throw new Error(`no supported WebM codec for ${this.kind}`);
+    if (!mime) throw new Error(`no supported recording codec for ${this.kind}`);
     const recorder = new MediaRecorder(this.init.stream, {
       mimeType: mime,
       ...(this.kind === "audio"

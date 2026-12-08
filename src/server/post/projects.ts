@@ -254,7 +254,8 @@ export class ProjectStore {
   /** Absolute path of an original track. A remote storage driver downloads it into the project first. */
   async localSource(sid: string, sourceKey: string, id: string): Promise<string> {
     if (this.storage.localPath) return this.storage.localPath(sourceKey);
-    const target = path.join(this.dir(sid), "src", `${id}.webm`);
+    // the copy keeps the extension of the source: a track is .webm or .mkv depending on its codec
+    const target = path.join(this.dir(sid), "src", `${id}${path.extname(sourceKey)}`);
     if (await stat(target).then(() => true, () => false)) return target;
     await mkdir(path.dirname(target), { recursive: true });
     const temp = `${target}.part`;
@@ -276,6 +277,8 @@ export class ProjectStore {
       }
       project.mixProxy = null;
       project.conform = { status: "none", atMs: null, error: null, wallMs: null };
+      // the video proxies were dropped with the mix (both live in proxies/): the next preparation makes them again
+      if (project.proxies) project.proxies = { status: "none", atMs: null, error: null, wallMs: null };
     });
   }
 }

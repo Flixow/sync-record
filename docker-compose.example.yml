@@ -14,6 +14,12 @@ services:
       # Speech models (downloaded on the first transcript job, about 1.6 GB); keep them across upgrades.
       - models:/models
     restart: unless-stopped
+    # The log goes to the host's journal, so it outlives the container (a `docker compose up --build` recreates it and
+    # the default json-file log goes with it): `journalctl -t syncrecord`. See "Logs that survive a recreate" in the README.
+    logging:
+      driver: journald
+      options:
+        tag: syncrecord
 
 volumes:
   recordings:

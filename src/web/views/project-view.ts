@@ -3,7 +3,8 @@ import { presetById } from "../../shared/presets.js";
 import type { JobRecord, ProjectFile } from "../../shared/project.js";
 import { ApiError, SessionApi } from "../lib/api.js";
 import { h, setChildren } from "../lib/dom.js";
-import { autoStartStage } from "../lib/prepare-chain.js";
+import { NO_LIVE_WORDS, mergeLive, type LiveHeld } from "../lib/live-words.js";
+import { proxiesPending } from "../lib/proxies-pending.js";
 import { SceneState } from "../lib/scene-state.js";
 import { openJobsStream, sameJobStatuses, type JobsStream } from "../lib/jobs-stream.js";
 import type { ExportRecord, ProjectApi, ProjectState } from "../lib/project-api.js";
@@ -26,6 +27,7 @@ import { jobsChipView } from "./jobs-chip.js";
 import { stage, type Stage } from "./stage.js";
 import { isStepId, stepTabs, type StepId } from "./steps.js";
 import { transcriptPanel, type TranscriptPanel } from "./transcript-panel.js";
+import { readiness } from "../lib/readiness.js";
 import { liveTranscript, type LiveTranscript } from "./transcript-live.js";
 
 const ACTIVE = new Set(["queued", "running"]);
@@ -158,64 +160,13 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     await refresh();
   };
 
-  // ---- "Prepare episode" runs the whole chain: the recordings first, then the transcript, one after the other ----------
-  // Only a click starts it; opening the page never starts a job. `chain` names the stage the user's click is waiting for.
-  let chain: "conform" | "transcribe" | null = null;
-  let advancing = false;
-
-  async function advanceChain(current: ProjectState): Promise<boolean> {
-    if (chain === null || advancing) return false;
-    if (activeJob("conform") || activeJob("transcribe")) return false;
-    const { conform, transcript } = current.project;
-    if (chain !== "conform" || conform.status !== "done" || transcript.status === "done") {
-      // the transcript ran, or the recordings did not get ready: the page shows which, with a retry
-      chain = null;
-      return false;
-    }
-    chain = "transcribe";
-    advancing = true;
-    try {
-      await api.startJob("transcribe", { lang: trLang });
-      return true;
-    } catch (error) {
-      chain = null;
-      setChildren(notice, banner("error", errorText(error), "pj-error"));
-      return false;
-    } finally {
-      advancing = false;
-    }
-  }
-
-  /** Set once the page has looked at the project for the first time: the automatic start happens at most once per page. */
-  let autoTried = false;
-
-  /** A project that was never prepared is prepared by itself (the server setting `POST_AUTO_PREPARE`): the same chain a click on "Prepare episode" starts. */
-  async function autoStart(current: ProjectState): Promise<boolean> {
-    const lowDisk = current.disk.freeBytes !== null && current.disk.freeBytes < current.disk.minFreeBytes;
-    const stage = autoStartStage({ autoPrepare: current.settings.autoPrepare, tried: autoTried, busy: current.jobs.some((job) => ACTIVE.has(job.status)), lowDisk, project: current.project });
-    // a project that is busy (the page was reloaded while it was being prepared) is looked at again when the job ends
-    if (!current.jobs.some((job) => ACTIVE.has(job.status))) autoTried = true;
-    if (stage === null || advancing) return false;
-    chain = stage;
-    advancing = true;
-    try {
-      await api.startJob(stage, stage === "transcribe" ? { lang: trLang } : {});
-      return true;
-    } catch (error) {
-      chain = null;
-      setChildren(notice, banner("error", errorText(error), "pj-error"));
-      return false;
-    } finally {
-      advancing = false;
-    }
-  }
-
+  // The server prepares the project by itself (the audio stage, then the transcript; the video proxies are a job of their own): the page only
+  // shows it, and starts a job on a click.
   async function refresh(): Promise<void> {
     window.clearTimeout(timer);
     try {
       state = await api.state();
       missing = false;
-      if ((await autoStart(state)) || (await advanceChain(state))) state = await api.state();
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) {
         state = null;
@@ -227,7 +178,8 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     if (disposed) return;
     render();
     if (state) openStream();
-    if (state?.jobs.some((job) => ACTIVE.has(job.status))) timer = window.setTimeout(() => void refresh(), stream ? POLL_STREAMING_MS : POLL_MS);
+    // a project the server has not made yet (tracks still arriving) appears by itself: the page looks again until it is there
+    if (missing || state?.jobs.some((job) => ACTIVE.has(job.status))) timer = window.setTimeout(() => void refresh(), stream ? POLL_STREAMING_MS : POLL_MS);
   }
 
   // ---- the server's job stream: progress without asking ------------------------------------------------------------------
@@ -297,7 +249,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     stg?.update(current.jobs);
     trPanel?.update(current.jobs);
     clPanel?.update(current);
-    if ((activeJob("conform") || activeJob("transcribe")) && Date.now() - prepareDrawnAt >= PREPARE_REDRAW_MS) renderPrepare(current);
+    if ((activeJob("conform") || activeJob("transcribe") || activeJob("proxies")) && Date.now() - prepareDrawnAt >= PREPARE_REDRAW_MS) renderPrepare(current);
     askLive();
     updateMarks();
   }
@@ -332,16 +284,9 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     if (!current) return;
     const { conform, transcript } = current.project;
     // the recordings are ready already (a failed or cancelled transcript, or one never started): only the transcript is left
-    const job = conform.status === "done" && transcript.status !== "done" ? "transcribe" : "conform";
-    chain = job;
-    void run(async () => {
-      try {
-        await api.startJob(job, job === "transcribe" ? { lang: trLang } : {});
-      } catch (error) {
-        chain = null;
-        throw error;
-      }
-    });
+    if (conform.status === "done" && transcript.status !== "done") void run(() => api.startJob("transcribe", { lang: trLang }));
+    // the server starts the transcript after the audio stage by itself, in the language asked for here
+    else void run(() => api.startJob("conform", { chain: true, lang: trLang }));
   }
 
   // ---- the hosts of the panels: built once for a key and only rebuilt when it changes ---------------------------------
@@ -442,6 +387,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
   /** The retry button of the failed-transcript notice: its enabled state follows the jobs on every look, not only when it is built. */
   let trRetry: HTMLButtonElement | null = null;
   let trKey = "";
+  let trRetryTimer: number | undefined;
   /** The layout of the program: one scene state edited by the layout fold and by the timeline. */
   interface LayoutBoard {
     state: SceneState;
@@ -549,26 +495,51 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     el.dataset.step = shownStep;
   }
 
-  /** The live transcript asks for what exists at most this often (the file is rewritten every two seconds). */
+  /** The live transcript asks for what is new at most this often, and only while the tab is shown. */
   const LIVE_EVERY_MS = 2500;
   let liveAskedAt = 0;
   let liveAsking = false;
+  let liveTimer: number | undefined;
+  /** The words of the running job the page holds: each look asks only for the ones after them. */
+  let liveHeld: LiveHeld = NO_LIVE_WORDS;
+  const tabShown = (): boolean => document.visibilityState === "visible";
 
   function askLive(): void {
     const mine = trLive;
-    if (!mine || liveAsking || Date.now() - liveAskedAt < LIVE_EVERY_MS) return;
+    if (!mine || liveAsking || !tabShown() || Date.now() - liveAskedAt < LIVE_EVERY_MS) return;
     liveAsking = true;
     liveAskedAt = Date.now();
     void api
-      .transcriptPartial()
+      .transcriptPartial(liveHeld.words.length)
       .then((file) => {
-        if (!disposed && trLive === mine) mine.update(file);
+        if (disposed || trLive !== mine) return;
+        const merged = mergeLive(liveHeld, file);
+        liveHeld = merged.held;
+        // not the continuation of what is held (another run): the held words are dropped and the whole list is asked for right away
+        if (!merged.continued) liveAskedAt = 0;
+        else mine.update({ ...file, words: liveHeld.words });
       })
       .catch(() => undefined) // none yet (the job has not written one) or just finished: the next look decides
       .finally(() => {
         liveAsking = false;
+        scheduleLive();
       });
   }
+
+  /** The next look, 2.5 s after the last; none while the tab is hidden (it asks once when the tab is shown again). */
+  function scheduleLive(): void {
+    window.clearTimeout(liveTimer);
+    liveTimer = undefined;
+    if (!trLive || disposed || !tabShown()) return;
+    liveTimer = window.setTimeout(askLive, Math.max(0, LIVE_EVERY_MS - (Date.now() - liveAskedAt)));
+  }
+
+  const onTabShown = (): void => {
+    if (!tabShown() || !trLive) return;
+    liveAskedAt = 0;
+    askLive();
+  };
+  document.addEventListener("visibilitychange", onTabShown);
 
   function syncTranscript(current: ProjectState): void {
     const { project, jobs } = current;
@@ -581,6 +552,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
       return;
     }
     trKey = key;
+    window.clearTimeout(trRetryTimer);
     trRetry = null;
     trPanel?.dispose();
     trPanel = null;
@@ -593,6 +565,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     const mine = stg;
     if (running) {
       trLive = liveTranscript(mine);
+      liveHeld = NO_LIVE_WORDS;
       trEmpty.hidden = true;
       setChildren(trHost, trLive.el);
       liveAskedAt = 0;
@@ -615,6 +588,21 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
       );
       return;
     }
+    loadTranscript(key, mine, project);
+  }
+
+  /** The failed fetch of the transcript is tried once more by itself after this long (the button asks again at any time). */
+  const TR_RETRY_MS = 5000;
+
+  /**
+   * Fetches the finished transcript for the panel. The outcomes are told apart: while the request is out the panel says it is loading
+   * (not "not written yet"), when it fails the panel says the transcript exists but could not be read, and the failure is tried once more
+   * after `TR_RETRY_MS` and then on the button, never left as an empty panel.
+   */
+  function loadTranscript(key: string, mine: Stage, project: ProjectFile, retried = false): void {
+    window.clearTimeout(trRetryTimer);
+    trEmpty.hidden = true;
+    setChildren(trHost, h("p", { class: "hint", role: "status", "data-testid": "pj-tr-loading" }, t("pj.tr.loading")));
     void api
       .transcript()
       .then((file) => {
@@ -624,14 +612,28 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
         setTranscriptWords(file.words);
         trEmpty.hidden = true;
         setChildren(trHost, trPanel.el);
-        trPanel.update(state?.jobs ?? jobs);
+        trPanel.update(state?.jobs ?? []);
       })
-      .catch((error) => setChildren(trHost, banner("error", errorText(error), "pj-error")));
+      .catch((error) => {
+        if (disposed || trKey !== key || stg !== mine) return;
+        const again = (): void => loadTranscript(key, mine, project, true);
+        setChildren(
+          trHost,
+          h(
+            "div",
+            { class: "stack" },
+            h("div", { class: "banner banner-warn", role: "status", "data-testid": "pj-tr-load-failed" }, t("pj.tr.loadFailed"), h("span", { class: "hint" }, ` ${errorText(error)}`)),
+            h("div", { class: "row" }, h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-tr-retry", onclick: again }, t("pj.tr.loadRetry"))),
+          ),
+        );
+        if (!retried) trRetryTimer = window.setTimeout(again, TR_RETRY_MS);
+      });
   }
 
   function syncLayout(project: ProjectFile): void {
     // the pictures come from the prepared media: the preview is rebuilt when those are made again or removed
-    const key = stg && hasPictures(project) ? `${stgKey}|${project.conform.atMs}|${project.sources.map((source) => (source.video ? 1 : 0)).join("")}` : "";
+    const picturesComing = proxiesPending(project, state?.jobs ?? []);
+    const key = stg && hasPictures(project) ? `${stgKey}|${project.conform.atMs}|${picturesComing ? "wait" : project.proxies?.atMs ?? ""}|${project.sources.map((source) => (source.video ? 1 : 0)).join("")}` : "";
     laySection.hidden = key === "";
     if (key === layKey) return;
     layKey = key;
@@ -654,7 +656,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
         const file = await api.scenes();
         if (disposed || layKey !== key || stg !== mine || !state) return;
         const scenes = new SceneState(api, file);
-        const panel = layoutPanel(api, mine, state.project, scenes, state.settings);
+        const panel = layoutPanel(api, mine, state.project, scenes, state.settings, picturesComing);
         const board: LayoutBoard = { state: scenes, panel, timeline: null };
         board.timeline = episodeTimeline(api, mine, state.project, { state: scenes, sources: sceneSources(api, state.project, scenes.sources) });
         board.timeline.setWords(transcriptWords);
@@ -759,9 +761,11 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     const transcribeJob = activeJob("transcribe");
     const job = conformJob ?? transcribeJob;
     const lowDisk = disk.freeBytes !== null && disk.freeBytes < disk.minFreeBytes;
-    const done = conform.status === "done" && transcript.status === "done";
+    const ready = readiness(project, current.outputs);
     const failed = !job && (conform.status === "failed" || transcript.status === "failed");
-    const stageKey: MessageKey = conformJob || (!transcribeJob && chain === "conform") ? "flow.prep.stage.conform" : "flow.prep.stage.transcribe";
+    const stageKey: MessageKey = conformJob ? "flow.prep.stage.conform" : "flow.prep.stage.transcribe";
+    // the video proxies are a stage of their own after the audio; a project prepared before the split has none: its conform made them
+    const proxies = hasPictures(project) ? { status: project.proxies?.status ?? conform.status, error: project.proxies?.error ?? null, own: project.proxies !== undefined } : null;
 
     let action: HTMLElement | null;
     if (job) {
@@ -779,18 +783,18 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
             type: "button",
             class: "btn btn-small",
             "data-testid": `${testPrefix}cancel`,
-            onclick: () => {
-              chain = null;
-              void run(() => api.cancelJob(job.id));
-            },
+            onclick: () => void run(() => api.cancelJob(job.id)),
           },
           t("pj.cancel"),
         ),
       );
-    } else if (chain !== null) {
-      // the first stage is done and the next one is about to start
-      action = h("p", { class: "ws-now" }, `${t(stageKey)}…`);
-    } else if (done) {
+    } else if (ready.missing.length > 0) {
+      // both jobs ended, but the server did not find what they should have made: not "ready", and nothing starts by itself
+      const what = ready.missing.map((output) => t(`flow.prep.missing.${output}`)).join(t("flow.prep.missing.and"));
+      // only the transcript is gone: writing it again is the fix, not preparing the recordings again
+      const text = ready.missing.length === 1 && ready.missing[0] === "transcript" ? t("flow.prep.outputsMissingTranscript") : t("flow.prep.outputsMissing", { what });
+      action = banner("warn", text, "pj-outputs-missing");
+    } else if (ready.ready) {
       action = h("div", { class: "stack" }, banner("ok", t("flow.prep.doneTitle"), "pj-prepare-done"), h("div", { class: "row" }, h("button", { type: "button", class: "btn btn-primary btn-large", "data-testid": "pj-prepare-next", onclick: () => go("episode") }, t("flow.prep.next"))));
     } else {
       action = h(
@@ -809,10 +813,19 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
         { class: "plain-list ws-checks" },
         h("li", {}, h("span", {}, t("flow.prep.stage.conform")), pill(conform.status, t(`flow.prep.state.${conform.status}`), "pj-conform-status")),
         h("li", {}, h("span", {}, t("flow.prep.stage.transcribe")), pill(transcript.status, t(`flow.prep.state.${transcript.status}`), "pj-tr-status")),
+        proxies ? h("li", {}, h("span", {}, t("flow.prep.stage.proxies")), pill(proxies.status, t(`flow.prep.state.${proxies.status}`), "pj-proxies-status")) : null,
       ),
       action,
       conform.error ? failureBanner("flow.prep.failed.conform", conform.error, "pj-conform-error") : null,
       transcript.error ? failureBanner("flow.prep.failed.transcribe", transcript.error, "pj-tr-error") : null,
+      proxies?.own && proxies.status === "failed"
+        ? h(
+            "div",
+            { class: "stack" },
+            failureBanner("flow.prep.failed.proxies", proxies.error, "pj-proxies-error"),
+            h("div", { class: "row" }, h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-proxies-retry", disabled: lowDisk || current.jobs.some((item) => ACTIVE.has(item.status)), onclick: () => void run(() => api.startJob("proxies")) }, t("flow.prep.retry"))),
+          )
+        : null,
       lowDisk ? banner("warn", t("pj.err.disk_low"), "pj-disk-low") : null,
     );
   }
@@ -920,8 +933,8 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     const { project, jobs } = current;
     const working = (match: (job: JobRecord) => boolean): boolean => jobs.some((job) => ACTIVE.has(job.status) && match(job));
     const clipJobs = new Set(jobs.filter(isClipRender).map((job) => job.id));
-    const preparing = chain !== null || working((job) => job.kind === "conform" || job.kind === "transcribe");
-    tabs.setMark("prepare", preparing ? "working" : hasAudio(project) && project.transcript.status === "done" ? "done" : "todo");
+    const preparing = working((job) => job.kind === "conform" || job.kind === "transcribe");
+    tabs.setMark("prepare", preparing ? "working" : readiness(project, current.outputs).ready ? "done" : "todo");
     // the episode is exported as video, or as audio when the project has no picture; a clip render is a short, not the episode
     const episodeDone = exportList.some((record) => presetById(record.preset) !== null && !clipJobs.has(record.id));
     tabs.setMark("episode", working((job) => job.kind === "render" && !isClipRender(job)) ? "working" : episodeDone ? "done" : "todo");
@@ -989,10 +1002,20 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     workspace.hidden = false;
     stepBar.hidden = false;
     lead.hidden = false;
-    const prepared = hasAudio(project) && project.transcript.status === "done";
+    const ready = readiness(project, state.outputs);
     // the editor needs the recordings only: the transcript fills in beside it when it is ready
     const editable = hasAudio(project);
-    const leadKey: MessageKey = prepared ? "flow.lead.ready" : editable ? (project.transcript.status === "failed" ? "flow.lead.trFailed" : "flow.lead.transcribing") : "flow.lead.prepare";
+    const leadKey: MessageKey = ready.ready
+      ? "flow.lead.ready"
+      : ready.missing.length > 0
+      ? "flow.lead.outputsMissing"
+      : editable
+      ? project.transcript.status === "failed"
+        ? "flow.lead.trFailed"
+        : project.transcript.status === "running" || state.jobs.some((job) => (job.kind === "transcribe" || job.kind === "conform") && ACTIVE.has(job.status))
+        ? "flow.lead.transcribing"
+        : "flow.lead.trNotStarted"
+      : "flow.lead.prepare";
     lead.textContent = t(leadKey);
     // until the user picks a step, the page shows the first one that is not done: the editor as soon as the recordings are ready
     if (!stepChosen) tabs.select(editable ? "episode" : "prepare");
@@ -1035,6 +1058,9 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     el,
     dispose: () => {
       disposed = true;
+      window.clearTimeout(trRetryTimer);
+      window.clearTimeout(liveTimer);
+      document.removeEventListener("visibilitychange", onTabShown);
       window.clearTimeout(timer);
       stream?.close();
       window.clearTimeout(lightTimer);

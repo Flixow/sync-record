@@ -108,12 +108,19 @@ export async function measureBleed(mic: MediaStream): Promise<{ verdict: BleedVe
   }
 }
 
-/** Live input level 0..1 for the meter; returns a stop function. */
+const LEVEL_POLL_MS = 80;
+
+/**
+ * Live input level 0..1 for the meter; returns a stop function. Each reading is the peak of a window that is at least as long as the
+ * interval between readings: a short sound (a beep, a click) falls into one of them whatever its phase. With a window of 512 samples
+ * (11 ms every 80 ms) a sound that comes at a steady rhythm could fall between the readings for as long as the rhythm kept its phase,
+ * and the meter then stayed at 0 for good (the fake microphone of the e2e suite beeps once a second).
+ */
 export function watchLevel(stream: MediaStream, onLevel: (level: number) => void): () => void {
   const ctx = new AudioContext();
   const source = ctx.createMediaStreamSource(stream);
   const analyser = ctx.createAnalyser();
-  analyser.fftSize = 512;
+  analyser.fftSize = Math.min(32768, 2 ** Math.ceil(Math.log2((ctx.sampleRate * LEVEL_POLL_MS) / 1000)));
   source.connect(analyser);
   const data = new Uint8Array(analyser.fftSize);
   const timer = window.setInterval(() => {
@@ -121,7 +128,7 @@ export function watchLevel(stream: MediaStream, onLevel: (level: number) => void
     let peak = 0;
     for (const value of data) peak = Math.max(peak, Math.abs(value - 128));
     onLevel(Math.min(1, peak / 100));
-  }, 80);
+  }, LEVEL_POLL_MS);
   return () => {
     window.clearInterval(timer);
     void ctx.close();

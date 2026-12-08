@@ -8,7 +8,7 @@ import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Background } from "../../shared/layout.js";
 import { parseSegments, segmentsAfterEdl, segmentsLengthMs, snapSegments } from "../../shared/segments.js";
-import type { JobRecord, ProjectSource } from "../../shared/project.js";
+import { mediaStartMs, type JobRecord, type ProjectSource } from "../../shared/project.js";
 import { readEdl } from "./edl-store.js";
 import { ffmpeg } from "./exec.js";
 import type { JobContext } from "./jobs.js";
@@ -54,8 +54,9 @@ export function shortPreviewHandler(deps: RenderDeps) {
       for (const source of pictureSources.filter((item) => used.has(item.id))) {
         if (!source.video) throw new Error("the editing pictures are gone: prepare the recordings again");
         inputs.push("-i", path.join(dir, source.video.file));
-        // a proxy already lies on the project timeline at the project's frame rate: no start offset, no drift correction, and its own size
-        videoInputs.push({ source: { ...source, offsetMs: 0, rate: 1, width: source.video.width, height: source.video.height }, input: next++ });
+        // a proxy lies on the project timeline from its `startMs` (0 for a proxy of an older conform, black from project time 0), already drift
+        // corrected, at its own size: the layout puts it there as it puts a late camera
+        videoInputs.push({ source: { ...source, offsetMs: mediaStartMs(source.video), rate: 1, width: source.video.width, height: source.video.height }, input: next++ });
       }
       const saved = await readScenes(dir);
       const background: Background = saved.rev === 0 ? { kind: "blur", sigma: 40 } : saved.background;

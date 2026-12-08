@@ -7,6 +7,7 @@ import { overlayTextLayout, thumbnailSpec, type ThumbnailKind } from "../../shar
 import type { ThumbnailPreview, ThumbnailPreviewsResult } from "../../shared/thumb-score.js";
 import { defaultTextSide, HOOK_MAX_CHARS, HOOK_MAX_WORDS, normalizeHook, THUMBNAIL_COLOR_HEX, THUMBNAIL_COLORS, THUMBNAIL_SIDES, type ThumbnailColor, type ThumbnailSide } from "../../shared/thumb-style.js";
 import { h, setChildren } from "../lib/dom.js";
+import { freshHref } from "../lib/fresh-href.js";
 import type { ExportRecord, ProjectApi, ProjectState, ThumbnailHooksReport } from "../lib/project-api.js";
 import { formatBytes } from "../lib/storage-math.js";
 import { formatClock } from "../lib/time.js";
@@ -461,7 +462,7 @@ export function thumbnailSection(api: ProjectApi, hooks: ThumbnailSectionHooks):
               "figcaption",
               { class: "row hint" },
               h("span", {}, `${t("pj.pub.thumb.latest")} · ${formatBytes(record.bytes)}`),
-              h("a", { class: "btn btn-small", href: api.mediaUrl(record.file), download: record.file.split("/").pop() ?? record.file, "data-testid": "pj-pub-thumb-download" }, t("pj.ex.download")),
+              freshHref(h("a", { class: "btn btn-small", href: api.mediaUrl(record.file), download: record.file.split("/").pop() ?? record.file, "data-testid": "pj-pub-thumb-download" }, t("pj.ex.download")), () => api.mediaUrl(record.file)),
             ),
           )
         : null,

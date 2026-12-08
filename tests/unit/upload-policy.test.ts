@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
-  TRICKLE_BYTES_PER_SECOND,
+  RTT_RISE_MS,
+  RTT_WINDOW,
+  TRICKLE_MAX,
+  TRICKLE_MIN,
+  TRICKLE_START,
+  TRICKLE_STEP,
+  UploadBudget,
   normalizeQuality,
-  trickleDelayMs,
   uploadMode,
   type CallQuality,
   type UploadConditions,
@@ -58,34 +63,52 @@ describe("uploadMode", () => {
   });
 });
 
-describe("trickleDelayMs", () => {
-  const BATCH = 4 * 1024 * 1024;
+describe("UploadBudget", () => {
+  const free = { bandwidthLimited: false, rttMs: 40 };
 
-  it("waits the rest of bytes / rate after the time the batch itself took", () => {
-    const total = Math.ceil((BATCH / TRICKLE_BYTES_PER_SECOND) * 1000); // 4 MiB at 96 KiB/s = 42 667 ms
-    expect(total).toBe(42_667);
-    expect(trickleDelayMs(BATCH, 0)).toBe(total);
-    expect(trickleDelayMs(BATCH, 2000)).toBe(total - 2000);
-    expect(trickleDelayMs(BATCH, total)).toBe(0);
-    expect(trickleDelayMs(BATCH, total + 5000)).toBe(0);
+  it("grows step by step while the uplink is free, never past the ceiling", () => {
+    const budget = new UploadBudget();
+    expect(budget.bytesPerSecond).toBe(TRICKLE_START);
+    expect(budget.update(free)).toBe(true);
+    expect(budget.bytesPerSecond).toBe(TRICKLE_START + TRICKLE_STEP);
+    for (let i = 0; i < 100; i += 1) budget.update(free);
+    expect(budget.bytesPerSecond).toBe(TRICKLE_MAX);
+    expect(budget.update(free)).toBe(false); // at the ceiling nothing changes, so the uploader is not woken for nothing
   });
 
-  it("never lets the average of (batch time + wait) exceed the rate, for any size and duration", () => {
-    for (const bytes of [1, 1000, 96 * 1024, 300_000, BATCH]) {
-      for (const elapsed of [0, 1, 250, 999.5, 10_000, 100_000]) {
-        const wait = trickleDelayMs(bytes, elapsed);
-        expect(wait).toBeGreaterThanOrEqual(0);
-        const seconds = (elapsed + wait) / 1000;
-        expect(bytes / seconds).toBeLessThanOrEqual(TRICKLE_BYTES_PER_SECOND * (1 + 1e-9));
-      }
-    }
+  it("halves when the call's video is held back by the bandwidth estimate, down to the floor and no lower", () => {
+    const budget = new UploadBudget();
+    budget.update({ ...free, bandwidthLimited: true });
+    expect(budget.bytesPerSecond).toBe(TRICKLE_START / 2);
+    for (let i = 0; i < 20; i += 1) budget.update({ ...free, bandwidthLimited: true });
+    expect(budget.bytesPerSecond).toBe(TRICKLE_MIN);
   });
 
-  it("handles degenerate input without a negative or NaN wait", () => {
-    expect(trickleDelayMs(0, 100)).toBe(0);
-    expect(trickleDelayMs(-5, 100)).toBe(0);
-    expect(trickleDelayMs(Number.NaN, 100)).toBe(0);
-    expect(trickleDelayMs(BATCH, -1000)).toBe(trickleDelayMs(BATCH, 0)); // a clock that went backwards is not a bonus
+  it("halves when the round trip rises more than RTT_RISE_MS above the lowest recent one (queueing on the uplink), not before", () => {
+    const budget = new UploadBudget();
+    budget.update({ bandwidthLimited: false, rttMs: 40 });
+    const grown = budget.bytesPerSecond;
+    budget.update({ bandwidthLimited: false, rttMs: 40 + RTT_RISE_MS }); // at the threshold: still free
+    expect(budget.bytesPerSecond).toBe(grown + TRICKLE_STEP);
+    budget.update({ bandwidthLimited: false, rttMs: 41 + RTT_RISE_MS });
+    expect(budget.bytesPerSecond).toBe(Math.floor((grown + TRICKLE_STEP) / 2));
+  });
+
+  it("forgets a low round trip after RTT_WINDOW samples: a route that is slower for good is the new normal, not congestion", () => {
+    const budget = new UploadBudget();
+    budget.update({ bandwidthLimited: false, rttMs: 20 });
+    for (let i = 0; i < RTT_WINDOW; i += 1) budget.update({ bandwidthLimited: false, rttMs: 300 });
+    const before = budget.bytesPerSecond;
+    budget.update({ bandwidthLimited: false, rttMs: 300 });
+    expect(budget.bytesPerSecond).toBe(Math.min(TRICKLE_MAX, before + TRICKLE_STEP));
+  });
+
+  it("a sample without a round trip still counts the bandwidth limit", () => {
+    const budget = new UploadBudget();
+    budget.update({ bandwidthLimited: false, rttMs: null });
+    expect(budget.bytesPerSecond).toBe(TRICKLE_START + TRICKLE_STEP);
+    budget.update({ bandwidthLimited: true, rttMs: null });
+    expect(budget.bytesPerSecond).toBe(Math.floor((TRICKLE_START + TRICKLE_STEP) / 2));
   });
 });
 

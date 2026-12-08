@@ -44,21 +44,26 @@ describe("CPUs and the plan of a transcript job", () => {
   const turbo = "deepdml/faster-whisper-large-v3-turbo-ct2";
   const plan = (extra: Partial<Parameters<typeof planAsr>[0]>) => planAsr({ cpus: 12, threads: 0, workers: 0, capacityBytes: 22 * GIB, model: turbo, ...extra });
 
-  it("runs two decoders of four threads on a roomy machine", () => {
-    expect(plan({})).toEqual({ threads: 4, workers: 2 });
+  it("uses every CPU: one decoder per four CPUs, so the speakers are decoded side by side", () => {
+    expect(plan({})).toEqual({ threads: 4, workers: 3 });
+    // the production server: 6 vCPU, two speakers at once instead of one decoder of 4 threads on 75% of the CPUs
+    expect(plan({ cpus: 6 })).toEqual({ threads: 3, workers: 2 });
+    expect(plan({ cpus: 8 })).toEqual({ threads: 4, workers: 2 });
   });
 
-  it("stays on one decoder when the CPUs or the memory for a second one are missing", () => {
-    expect(plan({ cpus: 4 })).toEqual({ threads: 3, workers: 1 });
+  it("stays on fewer decoders when the CPUs or the memory for another one are missing", () => {
+    expect(plan({ cpus: 4 })).toEqual({ threads: 4, workers: 1 });
     expect(plan({ cpus: 1 })).toEqual({ threads: 1, workers: 1 });
     expect(plan({ capacityBytes: 3 * GIB })).toEqual({ threads: 4, workers: 1 });
     expect(plan({ capacityBytes: null })).toEqual({ threads: 4, workers: 1 });
-    expect(plan({ capacityBytes: 4 * GIB })).toEqual({ threads: 4, workers: 2 });
+    expect(plan({ capacityBytes: 3.5 * GIB })).toEqual({ threads: 4, workers: 2 });
+    expect(plan({ capacityBytes: 4 * GIB })).toEqual({ threads: 4, workers: 3 });
   });
 
   it("uses what the operator set, as given", () => {
     expect(plan({ threads: 6, workers: 1 })).toEqual({ threads: 6, workers: 1 });
-    expect(plan({ workers: 3, capacityBytes: 3 * GIB })).toEqual({ threads: 3, workers: 3 });
+    expect(plan({ workers: 3, capacityBytes: 3 * GIB })).toEqual({ threads: 4, workers: 3 });
+    expect(plan({ cpus: 6, workers: 1 })).toEqual({ threads: 4, workers: 1 });
   });
 });
 

@@ -39,11 +39,12 @@ async function silenceStarts(file: string): Promise<number[]> {
 }
 
 describe.runIf(hasFfmpeg())("conform of audio whose timestamps do not match its samples", () => {
+  // the length of the source on the timeline: a conformed track holds exactly that many samples, wherever on the timeline it starts
   const PROJECT_SEC = 39.11;
   let dir: string;
   const out = (name: string): string => path.join(dir, `${name}.flac`);
-  const conform = async (input: string, name: string, source: { rate?: number; driftApplied?: boolean; offsetMs?: number } = {}): Promise<number> => {
-    const filter = audioConformFilter({ rate: source.rate ?? 1, driftApplied: source.driftApplied ?? false, offsetMs: source.offsetMs ?? 0 }, PROJECT_SEC);
+  const conform = async (input: string, name: string, source: { rate?: number; driftApplied?: boolean } = {}): Promise<number> => {
+    const filter = audioConformFilter({ rate: source.rate ?? 1, driftApplied: source.driftApplied ?? false, timelineDurationMs: PROJECT_SEC * 1000 });
     await run("ffmpeg", ["-v", "error", "-y", "-i", input, "-map", "0:a:0", "-vn", "-af", filter, "-ac", "1", "-ar", "48000", "-c:a", "flac", out(name)]);
     return probeDuration(out(name));
   };
@@ -75,8 +76,8 @@ describe.runIf(hasFfmpeg())("conform of audio whose timestamps do not match its 
     expect(actual).toBeCloseTo(PROJECT_SEC, 4);
   });
 
-  it("ends on the project length with the start offset and the drift correction applied", async () => {
-    const actual = await conform(path.join(dir, "early.webm"), "drift", { offsetMs: 2350.7, rate: 1.00006, driftApplied: true });
+  it("ends on the timeline length with the drift correction applied", async () => {
+    const actual = await conform(path.join(dir, "early.webm"), "drift", { rate: 1.00006, driftApplied: true });
     expect(actual).toBeCloseTo(PROJECT_SEC, 4);
   });
 

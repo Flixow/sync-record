@@ -40,9 +40,19 @@ export interface TranscriptProgress {
   speakers: { pid: string; doneMs: number; totalMs: number }[];
 }
 
-/** The transcript as far as the job has come (read-only: the words may still change, bleed is only settled at the end). */
+/**
+ * The transcript as far as the job has come (read-only: bleed is only settled at the end, and the finished transcript replaces it). Within one
+ * job (`run`) the word list only grows: a word once published keeps its index, so a reader asks for the words after the ones it has
+ * (`GET …/transcript/partial?since=N`) instead of the whole list again.
+ */
 export interface PartialTranscript extends TranscriptFile {
   progress: TranscriptProgress;
+  /** The id of the transcript job: another value means another run, whose list starts again from 0. */
+  run: string;
+  /** Index of `words[0]` in the run's whole list (the `since` of the request, 0 for the whole list). */
+  from: number;
+  /** How many words the run has published so far. */
+  total: number;
 }
 
 /** Letters and digits only, lower case: the form in which two engines' spellings of a word are compared. */

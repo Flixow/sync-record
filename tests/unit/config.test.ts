@@ -43,6 +43,9 @@ describe("loadConfig", () => {
   it("starts the first post-production stages by itself unless told not to", () => {
     expect(loadConfig(base).post.autoPrepare).toBe(true);
     expect(loadConfig({ ...base, POST_AUTO_PREPARE: "off" }).post.autoPrepare).toBe(false);
+    expect(loadConfig(base).post.transcriptLang).toBe("auto");
+    expect(loadConfig({ ...base, POST_TRANSCRIPT_LANG: "PL" }).post.transcriptLang).toBe("pl");
+    expect(() => loadConfig({ ...base, POST_TRANSCRIPT_LANG: "polish!" })).toThrow(/POST_TRANSCRIPT_LANG/);
   });
 
   it("rejects out-of-range numbers", () => {

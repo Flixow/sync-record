@@ -2,6 +2,7 @@ import { presetById } from "../../shared/presets.js";
 import type { JobRecord } from "../../shared/project.js";
 import { ApiError } from "../lib/api.js";
 import { h, setChildren } from "../lib/dom.js";
+import { freshHref } from "../lib/fresh-href.js";
 import type { ExportRecord, ProjectApi, ProjectState } from "../lib/project-api.js";
 import { formatBytes, formatDuration } from "../lib/storage-math.js";
 import { formatNumber } from "../lib/number.js";
@@ -222,7 +223,7 @@ export function exportPanel(api: ProjectApi, hooks: ExportPanelHooks): ExportPan
         h(
           "td",
           { class: "row" },
-          h("a", { class: "btn btn-small", href: api.mediaUrl(record.file), download: fileName(record.file), "data-testid": "pj-ex-download" }, t("pj.ex.download")),
+          freshHref(h("a", { class: "btn btn-small", href: api.mediaUrl(record.file), download: fileName(record.file), "data-testid": "pj-ex-download" }, t("pj.ex.download")), () => api.mediaUrl(record.file)),
           h(
             "button",
             {

@@ -197,21 +197,37 @@ function joinRuns(runs: Run[]): Run[] {
   return out;
 }
 
-/** A speaker whose run holds less than `ignoreFrames` frames of their own speech is an interjection: the picture stays with whoever was on screen. */
+/**
+ * A speaker whose run holds less than `ignoreFrames` frames of their own speech is an interjection: the picture stays with whoever was on screen
+ * (the run before it; the first run of the recording joins the one after it). One pass from the start: the runs already passed only grow when a
+ * later one joins them, and a longer run never holds less speech, so nothing behind the pass needs a second look. Speech is counted with
+ * prefix sums, so the whole pass is linear in the frames and the runs (the earlier loop re-scanned every run per merge: 53 s on a 3 h take).
+ */
 function absorbInterjections(input: Run[], flags: Uint8Array[], ignoreFrames: number): Run[] {
+  const sums = flags.map((own) => {
+    const out = new Int32Array(own.length + 1);
+    for (let frame = 0; frame < own.length; frame++) out[frame + 1] = (out[frame] as number) + (own[frame] === 1 ? 1 : 0);
+    return out;
+  });
   const spoken = (run: Run): number => {
-    const own = flags[run.label] as Uint8Array;
-    let count = 0;
-    for (let frame = run.s; frame < run.e; frame++) count += own[frame] === 1 ? 1 : 0;
-    return count;
+    const own = sums[run.label] as Int32Array;
+    const last = own.length - 1;
+    return (own[Math.min(run.e, last)] as number) - (own[Math.min(run.s, last)] as number);
   };
-  let runs = input;
-  for (;;) {
-    const index = runs.findIndex((run) => run.label >= 0 && spoken(run) < ignoreFrames);
-    if (index < 0 || runs.length === 1) return runs;
-    const neighbour = runs[index - 1] ?? (runs[index + 1] as Run);
-    runs = joinRuns(runs.map((run, at) => (at === index ? { ...run, label: neighbour.label } : run)));
+  const out: Run[] = [];
+  let next = 0;
+  while (next < input.length) {
+    let run: Run = { ...(input[next++] as Run) };
+    // the first run of the recording has nobody before it: it joins the one after it until it holds enough speech or nothing is left
+    while (out.length === 0 && run.label >= 0 && spoken(run) < ignoreFrames && next < input.length) {
+      const after = input[next++] as Run;
+      run = { label: after.label, s: run.s, e: after.e };
+    }
+    const top = out[out.length - 1];
+    if (top && (top.label === run.label || (run.label >= 0 && spoken(run) < ignoreFrames))) top.e = run.e;
+    else out.push(run);
   }
+  return out;
 }
 
 /** Nobody speaks, or several do: "wide" shows everybody, otherwise the last speaker stays (the next one before the first). */
@@ -228,21 +244,93 @@ function resolveFallback(runs: Run[], wide: boolean): Run[] {
   );
 }
 
-/** Gives the shortest too-short scene the label of its longer neighbour, again and again, until none is shorter than the dwell. */
+/**
+ * Gives the shortest too-short scene the label of its longer neighbour (the earlier one on a tie, the earliest of equally short scenes first),
+ * again and again, until none is shorter than the dwell. The scenes are a linked list and the too-short ones a heap ordered by (length, start),
+ * so every merge costs a heap step instead of a scan of all scenes.
+ */
 function enforceDwell(input: Run[], dwellMs: number, durationMs: number): Run[] {
-  const length = (run: Run): number => Math.min(run.e * LEVEL_FRAME_MS, durationMs) - run.s * LEVEL_FRAME_MS;
-  let runs = input;
-  while (runs.length > 1) {
-    let shortest = -1;
-    runs.forEach((run, index) => {
-      if (length(run) < dwellMs && (shortest < 0 || length(run) < length(runs[shortest] as Run))) shortest = index;
-    });
-    if (shortest < 0) break;
-    const before = runs[shortest - 1];
-    const after = runs[shortest + 1];
-    const target = !before || (after && length(after) > length(before)) ? (after as Run) : before;
-    runs = joinRuns(runs.map((run, index) => (index === shortest ? { ...run, label: target.label } : run)));
+  interface Node {
+    run: Run;
+    before: Node | null;
+    after: Node | null;
+    alive: boolean;
+    /** Bumped on every change of the run, so heap entries of an older shape are skipped. */
+    version: number;
   }
+  interface Entry {
+    length: number;
+    s: number;
+    node: Node;
+    version: number;
+  }
+  const length = (run: Run): number => Math.min(run.e * LEVEL_FRAME_MS, durationMs) - run.s * LEVEL_FRAME_MS;
+  const nodes: Node[] = input.map((run) => ({ run: { ...run }, before: null, after: null, alive: true, version: 0 }));
+  nodes.forEach((node, index) => {
+    node.before = nodes[index - 1] ?? null;
+    node.after = nodes[index + 1] ?? null;
+  });
+  const heap: Entry[] = [];
+  const earlier = (a: Entry, b: Entry): boolean => a.length < b.length || (a.length === b.length && a.s < b.s);
+  const push = (node: Node): void => {
+    const entry: Entry = { length: length(node.run), s: node.run.s, node, version: node.version };
+    if (entry.length >= dwellMs) return;
+    heap.push(entry);
+    for (let at = heap.length - 1; at > 0; ) {
+      const parent = (at - 1) >> 1;
+      if (!earlier(heap[at] as Entry, heap[parent] as Entry)) break;
+      [heap[at], heap[parent]] = [heap[parent] as Entry, heap[at] as Entry];
+      at = parent;
+    }
+  };
+  const pop = (): Entry | undefined => {
+    const top = heap[0];
+    const last = heap.pop();
+    if (heap.length > 0 && last) {
+      heap[0] = last;
+      for (let at = 0; ; ) {
+        const left = at * 2 + 1;
+        const right = left + 1;
+        let best = at;
+        if (left < heap.length && earlier(heap[left] as Entry, heap[best] as Entry)) best = left;
+        if (right < heap.length && earlier(heap[right] as Entry, heap[best] as Entry)) best = right;
+        if (best === at) break;
+        [heap[at], heap[best]] = [heap[best] as Entry, heap[at] as Entry];
+        at = best;
+      }
+    }
+    return top;
+  };
+  for (const node of nodes) push(node);
+  let count = nodes.length;
+  while (count > 1) {
+    const entry = pop();
+    if (!entry) break;
+    const shortest = entry.node;
+    if (!shortest.alive || entry.version !== shortest.version) continue;
+    const { before, after } = shortest;
+    const target = !before || (after && length(after.run) > length(before.run)) ? (after as Node) : before;
+    // the scene takes the target's label and joins it, and the scene on its other side too when that shows the same
+    const other = target === before ? after : before;
+    const outer = other && other.run.label === target.run.label ? other : shortest;
+    for (const node of outer === shortest ? [shortest] : [shortest, outer]) {
+      node.alive = false;
+      count -= 1;
+    }
+    if (target === before) {
+      target.run.e = outer.run.e;
+      target.after = outer.after;
+      if (target.after) target.after.before = target;
+    } else {
+      target.run.s = outer.run.s;
+      target.before = outer.before;
+      if (target.before) target.before.after = target;
+    }
+    target.version += 1;
+    push(target);
+  }
+  const runs: Run[] = [];
+  for (let node: Node | null = nodes.find((candidate) => candidate.alive) ?? null; node; node = node.after) runs.push(node.run);
   return runs;
 }
 
@@ -343,8 +431,10 @@ function planCameraScenes(tracks: ActivityTrack[], durationMs: number, params: S
   if (!first) return planStretch(cameras, undefined, durationMs, params, vad);
   if (shares.length === 1 && first.s === 0 && first.e === durationMs) return planStretch(cameras, first.id, durationMs, params, vad);
 
-  // The screens are shared for parts of the recording: the screen layout there, the speaker-led plan of the cameras elsewhere.
-  const cameraPlan = planStretch(cameras, undefined, durationMs, params, vad);
+  // The screens are shared for parts of the recording: the screen layout there, the speaker-led plan of the cameras elsewhere. Every stretch plan
+  // reads the same speech, so it is found once here instead of once per screen.
+  const voiced = cameras.length < 2 ? cameras : cameras.map((track, index) => (track.speech ? track : { ...track, speech: speechFrames(track.levels, vad, cameras.filter((_, other) => other !== index).map((other) => other.levels)) }));
+  const cameraPlan = planStretch(voiced, undefined, durationMs, params, vad);
   const sharePlans = new Map<string, Scene[]>();
   const part = (scenes: Scene[], from: number, to: number): Scene[] => scenes.map((scene) => ({ ...scene, s: Math.max(scene.s, from), e: Math.min(scene.e, to) })).filter((scene) => scene.e > scene.s);
   const out: Scene[] = [];
@@ -352,7 +442,7 @@ function planCameraScenes(tracks: ActivityTrack[], durationMs: number, params: S
   for (const share of shares) {
     let plan = sharePlans.get(share.id);
     if (!plan) {
-      plan = planStretch(cameras, share.id, durationMs, params, vad);
+      plan = planStretch(voiced, share.id, durationMs, params, vad);
       sharePlans.set(share.id, plan);
     }
     out.push(...part(cameraPlan, at, share.s), ...part(plan, share.s, share.e));

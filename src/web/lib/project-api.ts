@@ -4,7 +4,7 @@ import type { ClipProject } from "../../shared/clips.js";
 import type { Edl, Range } from "../../shared/edl.js";
 import type { Lang } from "../../shared/lexicon.js";
 import type { Aspect, Background, LayoutSource } from "../../shared/layout.js";
-import type { JobRecord, ProjectFile } from "../../shared/project.js";
+import type { JobRecord, ProjectFile, ProjectOutputs } from "../../shared/project.js";
 import type { PublishDraft, ThumbnailKind } from "../../shared/publish.js";
 import type { Span } from "../../shared/scene-plan.js";
 import type { Scene, SceneOverride, ScenePlan } from "../../shared/scenes.js";
@@ -13,6 +13,7 @@ import type { ShortsRun } from "../../shared/shorts-run.js";
 import type { Silence } from "../../shared/silence.js";
 import type { PartialTranscript, TranscriptFile } from "../../shared/transcript.js";
 import { ApiError } from "./api.js";
+import { withToken, type MediaTokenKeeper } from "./media-token.js";
 
 export interface ProjectState {
   project: ProjectFile;
@@ -20,6 +21,8 @@ export interface ProjectState {
   mixStale: boolean;
   jobs: JobRecord[];
   disk: { freeBytes: number | null; minFreeBytes: number };
+  /** What the server found on disk for the outputs of the preparation. Absent from an older server: the page then judges by the stage statuses alone. */
+  outputs?: ProjectOutputs;
   settings: {
     /** The server names a renderer for the full edit of a short; absent or false: the offer is not shown. */
     studioRender?: boolean;
@@ -212,9 +215,36 @@ export class ProjectApi implements EdlBackend, ScenesBackend {
   constructor(
     readonly sid: string,
     readonly token: string,
-    /** The short-lived media token: the only token that goes into media and transcript URLs. */
-    readonly mediaToken: string,
+    /** The short-lived media token, kept fresh: the only token that goes into media and transcript URLs. */
+    private readonly mediaTokens: MediaTokenKeeper,
   ) {}
+
+  /** The media token as it is now; URLs are built with it when asked for, and a renewal changes it for the URLs built afterwards. */
+  get mediaToken(): string {
+    return this.mediaTokens.token;
+  }
+
+  /** Asks for a new media token (concurrent calls share one request); resolves to whether one was obtained. */
+  refreshMediaToken = (): Promise<boolean> => this.mediaTokens.refresh();
+
+  /**
+   * The URL of a media file that failed, ready to be loaded again: with the current token and a parameter that keeps the browser from
+   * reusing the failed response. When the server refuses the current token (or it is near its end), a new one is fetched first.
+   * A server that does not answer is no reason to wait: the reload then shows that itself.
+   */
+  async retryMediaUrl(url: string): Promise<string> {
+    if (this.mediaTokens.due()) {
+      await this.mediaTokens.refresh();
+    } else {
+      try {
+        const probe = await fetch(withToken(url, this.mediaToken), { method: "HEAD", signal: AbortSignal.timeout(15_000) });
+        if (probe.status === 401 || probe.status === 403) await this.mediaTokens.refresh();
+      } catch {
+        // unreachable or too slow: the reload will say so
+      }
+    }
+    return withToken(url, this.mediaToken, Date.now());
+  }
 
   private path(suffix = ""): string {
     return `/api/sessions/${this.sid}/project${suffix}`;
@@ -225,8 +255,8 @@ export class ProjectApi implements EdlBackend, ScenesBackend {
   startJob = (kind: string, params: Record<string, unknown> = {}) => call<JobRecord>(this.token, "POST", this.path("/jobs"), { kind, params });
   cancelJob = (id: string) => call<JobRecord>(this.token, "POST", this.path(`/jobs/${id}/cancel`));
   transcript = () => call<TranscriptFile>(this.token, "GET", this.path("/transcript"));
-  /** What a running transcript job has so far; rejects with a 404 `ApiError` when none runs. */
-  transcriptPartial = () => call<PartialTranscript>(this.token, "GET", this.path("/transcript/partial"));
+  /** What a running transcript job has so far, from word `since` on (the list only grows within one run); rejects with a 404 `ApiError` when none runs. */
+  transcriptPartial = (since = 0) => call<PartialTranscript>(this.token, "GET", this.path(`/transcript/partial?since=${Math.max(0, Math.floor(since))}`));
   edl = () => call<EdlFile>(this.token, "GET", this.path("/edl"));
   saveEdl = (baseRev: number, removed: Range[], keepalive = false) => call<EdlFile>(this.token, "PUT", this.path("/edl"), { baseRev, removed }, keepalive);
   silences = (query: SilenceQuery) => call<SilenceReport>(this.token, "GET", this.path(`/silences?minSilenceMs=${Math.round(query.minSilenceMs)}&keepMs=${Math.round(query.keepMs)}`));

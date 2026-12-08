@@ -15,6 +15,13 @@ import { studioLookId } from "../../shared/studio-scene.js";
 import { h } from "../lib/dom.js";
 import { t } from "../i18n/index.js";
 import type { Stage } from "./stage.js";
+import { watchMedia, type MediaState, type MediaWatch } from "../lib/media-watch.js";
+import { proxyPosition } from "../lib/proxy-clock.js";
+
+export interface PreviewOptions {
+  /** The URL of a video that failed, ready to load again: with the current media token (`ProjectApi.retryMediaUrl`). */
+  renewUrl: (url: string) => Promise<string>;
+}
 
 /** The long edge of the preview canvas in CSS pixels. */
 export const PREVIEW_LONG_EDGE = 640;
@@ -32,13 +39,15 @@ const WARM_AHEAD_MS = 2000;
 /** A picture the preview can show: its size for the layout and the proxy to play (null when the proxies are removed). */
 export interface PreviewSource extends LayoutSource {
   name: string;
-  /** URL of the 480p proxy on the project timeline. */
+  /** URL of the 480p proxy (null when it is removed or not made yet). */
   video: string | null;
+  /** Project time (ms) of the proxy's time 0 (`SourceVideo.startMs`); absent: a proxy made before they stopped being padded, which starts at 0. */
+  videoStartMs?: number;
   /**
    * Set on the studio look of a camera (id `studioLookId(camera)`, ADR 0001, D18): the camera's proxy underneath and, over it, each studio segment's proxy
    * while its window `s`..`e` (ms on the project timeline, `studioWindow`) lasts. Outside every window the camera shows, never a black or held picture.
    */
-  studio?: { segments: { video: string; s: number; e: number }[] };
+  studio?: { segments: { video: string; startMs?: number; s: number; e: number }[] };
   /** Set for a participant without a camera: the name the card shows. The card is drawn here, there is no video. */
   card?: string;
 }
@@ -74,6 +83,8 @@ interface Entry {
   layers: Layers | null;
   /** A second copy of the picture for a blurred background, made when one is first needed. */
   backdrop: HTMLVideoElement | null;
+  /** What the tile's pictures report while they load (null: the source has no picture). */
+  label: TileLabel | null;
 }
 
 declare global {
@@ -94,11 +105,94 @@ function makeCard(name: string): HTMLElement {
   );
 }
 
-function makeVideo(src: string, testId: string, className: string): HTMLVideoElement {
+/** Project time (ms) of each proxy's time 0, for the proxies that have a start (`SourceVideo.startMs`). */
+const proxyStarts = new WeakMap<HTMLVideoElement, number>();
+
+function makeVideo(src: string, testId: string, className: string, startMs?: number): HTMLVideoElement {
   const video = h("video", { class: className, preload: "auto", playsinline: true, tabindex: -1, "aria-hidden": "true", "data-testid": testId, src });
   video.muted = true;
   video.disablePictureInPicture = true;
+  if (startMs !== undefined) proxyStarts.set(video, startMs);
   return video;
+}
+
+/** One video of a tile, with what the browser reports of its loading. */
+interface TrackedVideo {
+  video: HTMLVideoElement;
+  watch: MediaWatch;
+  state: MediaState;
+  /** A picture that waits for its turn (a studio segment) is reported only when it failed, not while it has not loaded yet. */
+  quiet: boolean;
+}
+
+interface TileLabel {
+  /** Starts reporting on `video`, which already has its source. */
+  track(video: HTMLVideoElement, quiet: boolean): void;
+  /** The tile is on the canvas at `css` (its box), or not on it (null): the label is shown over a visible tile only. */
+  place(css: Pick<CSSStyleDeclaration, "left" | "top" | "width" | "height"> | null): void;
+  dispose(): void;
+}
+
+/**
+ * The label over a tile whose picture is loading or did not load, so a black tile is never mistaken for a silent camera. A tile of several
+ * videos (a studio look) reports the worst of them; its retry loads every failed one again, from a URL with the current media token.
+ */
+function tileLabel(sourceId: string, renewUrl: (url: string) => Promise<string>, layer: HTMLElement): TileLabel {
+  const videos: TrackedVideo[] = [];
+  let shown = false;
+  const text = h("span", {});
+  const retry = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-lay-video-retry", onclick: (event: Event) => {
+    // the canvas toggles playback on a click; this one is only for the retry
+    event.stopPropagation();
+    void retryAll();
+  } }, t("pj.lay.video.retry"));
+  const el = h("div", { class: "lay-vstate", role: "status", hidden: true, "data-state": "ok", "data-source": sourceId, "data-testid": "pj-lay-video-state" }, text, retry);
+  layer.append(el);
+
+  function paint(): void {
+    const state: MediaState = videos.some((entry) => entry.state === "failed") ? "failed" : videos.some((entry) => !entry.quiet && entry.state === "loading") ? "loading" : "ok";
+    el.dataset.state = state;
+    text.textContent = state === "loading" ? t("pj.lay.video.loading") : state === "failed" ? t("pj.lay.video.failed") : "";
+    retry.hidden = state !== "failed";
+    el.hidden = !shown || state === "ok";
+  }
+
+  async function retryAll(): Promise<void> {
+    const failed = videos.filter((entry) => entry.state === "failed");
+    for (const entry of failed) entry.watch.monitor.start();
+    await Promise.all(
+      failed.map(async (entry) => {
+        const current = entry.video.getAttribute("src");
+        if (current) entry.video.src = await renewUrl(current);
+      }),
+    );
+  }
+
+  return {
+    track(video, quiet) {
+      const entry: TrackedVideo = {
+        video,
+        quiet,
+        state: "ok",
+        watch: watchMedia(video, (state) => {
+          entry.state = state;
+          paint();
+        }),
+      };
+      entry.watch.monitor.start();
+      videos.push(entry);
+      paint();
+    },
+    place(css) {
+      shown = css !== null;
+      if (css) Object.assign(el.style, { left: css.left, top: css.top, width: css.width, height: css.height });
+      paint();
+    },
+    dispose() {
+      for (const entry of videos) entry.watch.dispose();
+      el.remove();
+    },
+  };
 }
 
 /**
@@ -106,18 +200,26 @@ function makeVideo(src: string, testId: string, className: string): HTMLVideoEle
  * <video> per source positioned by the same tiles the renderer uses (`computeTiles`, `tileCss`). The videos play the
  * proxies and follow the audio element; every scene boundary only changes where they sit.
  */
-export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: PreviewState): LayoutPreview {
+export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: PreviewState, options: PreviewOptions): LayoutPreview {
   const { audio } = stage;
   let state = initial;
   const entries = new Map<string, Entry>();
   const container = h("div", { class: "lay-canvas", "data-testid": "pj-lay-canvas", role: "img", "aria-label": t("pj.lay.preview") });
   const backdropLayer = h("div", { class: "lay-backdrop" });
   container.append(backdropLayer);
+  const statesLayer = h("div", { class: "lay-states" });
+  container.append(statesLayer);
   for (const source of sources) {
+    const label = source.video ? tileLabel(source.id, options.renewUrl, statesLayer) : null;
+    const track = (video: HTMLVideoElement, quiet: boolean): HTMLVideoElement => {
+      label?.track(video, quiet);
+      return video;
+    };
     if (source.studio !== undefined) {
       const layers: Layers = {
-        raw: source.video ? makeVideo(source.video, "pj-lay-look-cam", "lay-look-video") : null,
-        segments: source.studio.segments.map((segment) => ({ ...segment, video: makeVideo(segment.video, "pj-lay-look-seg", "lay-look-video") })),
+        raw: source.video ? track(makeVideo(source.video, "pj-lay-look-cam", "lay-look-video", source.videoStartMs), false) : null,
+        // a studio picture waits for its window: it is reported only when it cannot be loaded
+        segments: source.studio.segments.map((segment) => ({ ...segment, video: track(makeVideo(segment.video, "pj-lay-look-seg", "lay-look-video", segment.startMs), true) })),
       };
       for (const segment of layers.segments) {
         segment.video.hidden = true;
@@ -126,18 +228,18 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
       const box = h("div", { class: "lay-tile lay-look", "data-testid": "pj-lay-look", "data-source": source.id, "data-via": "camera" }, h("div", { class: "lay-look-stage" }, ...[layers.raw, ...layers.segments.map((segment) => segment.video)].filter((video): video is HTMLVideoElement => video !== null)));
       box.hidden = true;
       container.append(box);
-      entries.set(source.id, { source, tile: box, backdrop: null, layers });
+      entries.set(source.id, { source, tile: box, backdrop: null, layers, label });
       continue;
     }
     const tile = source.card !== undefined
       ? makeCard(source.card)
       : source.video
-      ? makeVideo(source.video, "pj-lay-video", "lay-tile")
+      ? track(makeVideo(source.video, "pj-lay-video", "lay-tile", source.videoStartMs), false)
       : h("div", { class: "lay-tile lay-empty", "data-testid": "pj-lay-empty" }, source.name);
     tile.dataset.source = source.id;
     tile.hidden = true;
     container.append(tile);
-    entries.set(source.id, { source, tile, backdrop: null, layers: null });
+    entries.set(source.id, { source, tile, backdrop: null, layers: null, label });
   }
 
   let appliedScene: Scene | null = null;
@@ -177,7 +279,7 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
     // a studio picture is a finished scene of its own: the blurred background of a studio look stays the plain colour, as a name card's does
     if (!entry.source.video || entry.layers) return null;
     if (!entry.backdrop) {
-      entry.backdrop = makeVideo(entry.source.video, "pj-lay-bg-video", "lay-bg-video");
+      entry.backdrop = makeVideo(entry.source.video, "pj-lay-bg-video", "lay-bg-video", entry.source.videoStartMs);
       entry.backdrop.hidden = true;
       backdropLayer.append(entry.backdrop);
     }
@@ -186,7 +288,16 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
 
   function syncOne(video: HTMLVideoElement, ms: number, hard: boolean): void {
     const playing = !audio.paused && !audio.ended;
-    const target = ms / 1000;
+    // the proxy starts at its recording's start, not at project time 0: before that, and after it ends, there is nothing to show
+    const position = proxyPosition(ms, proxyStarts.get(video), video.duration);
+    video.style.visibility = position.show ? "" : "hidden";
+    if (!position.show) {
+      if (!video.paused) video.pause();
+      // before its start the proxy waits on its first frame, ready for the moment the recording begins
+      if (ms < (proxyStarts.get(video) ?? 0) && !video.seeking && video.currentTime > PAUSED_EPSILON_S) video.currentTime = 0;
+      return;
+    }
+    const target = position.at;
     const drift = Math.abs(video.currentTime - target);
     if (hard || (!video.seeking && drift > (playing ? DRIFT_LIMIT_S : PAUSED_EPSILON_S))) video.currentTime = target;
     if (playing) {
@@ -221,11 +332,13 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
       }
       entry.tile.style.zIndex = String(index + 1);
       entry.tile.hidden = false;
+      entry.label?.place(css);
       for (const video of videosOf(entry)) shown.add(video);
     });
     for (const [id, entry] of entries) {
       if (placed.has(id)) continue;
       entry.tile.hidden = true;
+      entry.label?.place(null);
       for (const video of videosOf(entry)) if (!video.paused) video.pause();
     }
     // a blurred background is the featured picture, as the renderer draws it
@@ -283,7 +396,7 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
       layers.segments.forEach((segment, index) => {
         if (ms >= segment.s && ms <= segment.e) top = index;
       });
-      const ready = top >= 0 && (layers.segments[top] as Layers["segments"][number]).video.readyState >= 2 && !(layers.segments[top] as Layers["segments"][number]).video.seeking;
+      const ready = top >= 0 && (layers.segments[top] as Layers["segments"][number]).video.readyState >= 2 && !(layers.segments[top] as Layers["segments"][number]).video.seeking && (layers.segments[top] as Layers["segments"][number]).video.style.visibility !== "hidden";
       layers.segments.forEach((segment, index) => {
         segment.video.hidden = !(ready && index === top);
       });
@@ -367,7 +480,8 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
       stage.player.seek(ms);
       const landed = Math.abs(audio.currentTime * 1000 - ms) < 2 ? ms : audio.currentTime * 1000;
       tick(landed, true);
-      await Promise.all([...visible].map((video) => shown(video)));
+      // a picture that shows nothing at this instant (before its recording starts, or after it ended) has no frame to wait for
+      await Promise.all([...visible].filter((video) => video.style.visibility !== "hidden").map((video) => shown(video)));
       // a studio picture that was still seeking took the camera's place until now
       updateLooks(landed);
     },
@@ -376,6 +490,7 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
       for (const type of ["play", "pause", "seeked", "ratechange"]) audio.removeEventListener(type, onAudio);
       resize.disconnect();
       for (const entry of entries.values()) {
+        entry.label?.dispose();
         for (const video of [...videosOf(entry), entry.backdrop]) {
           if (video instanceof HTMLVideoElement) {
             video.pause();

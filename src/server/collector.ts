@@ -37,6 +37,7 @@ import type { CallAdmin } from "./livekit-admin.js";
 import { callRoomName } from "./livekit.js";
 import { buildManifest } from "./manifest.js";
 import { normalizeSession, type InviteRecord, type ParticipantRecord, type SessionRecord, type TrackRecord } from "./model.js";
+import { recordingExtension } from "../shared/recording-format.js";
 import { remuxTrack } from "./remux.js";
 import { chooseStudioSeat, decideJoin, hasFreeSeat, isAbandoned, nextStudioSeat, seatsUsed } from "./seats.js";
 import type { Storage } from "./storage/index.js";
@@ -126,6 +127,11 @@ export class Collector {
   onLiveTakesChanged: (() => void) | null = null;
   /** Called when a track could not be remuxed (the telemetry hook; carries nothing). */
   onRemuxFailed: (() => void) | null = null;
+  /**
+   * Called after a track of an ended session was remuxed and the manifest written again: the post-production side makes the project and
+   * starts preparing it once no track is pending any more (it asks the manifest; this hook carries only the session).
+   */
+  onTrackRemuxed: ((sid: string) => void) | null = null;
 
   constructor(
     private readonly config: Config,
@@ -1070,7 +1076,8 @@ export class Collector {
 
   private async remuxOne(runtime: SessionRuntime, track: TrackRecord): Promise<void> {
     const sid = runtime.record.id;
-    const file = track.segment === 1 ? `${track.kind}.webm` : `${track.kind}-${track.segment}.webm`;
+    const extension = recordingExtension(track.mime);
+    const file = track.segment === 1 ? `${track.kind}.${extension}` : `${track.kind}-${track.segment}.${extension}`;
     try {
       const listed = await this.storage.list(partPrefix(sid, track.pid, track.id));
       const keys: string[] = [];
@@ -1096,5 +1103,6 @@ export class Collector {
     await this.persist(runtime);
     const manifest = await this.manifest(sid);
     await this.storage.put(`session/${sid}/manifest.json`, Buffer.from(JSON.stringify(manifest, null, 2)));
+    this.onTrackRemuxed?.(sid);
   }
 }
