@@ -942,6 +942,66 @@ clip as the camera, one take of 65 s, 1 Playwright worker): the studio stayed at
 Every run of both specs logs one `GPU {json}` line from `SystemInfo.getInfo`: the renderer string says whether the browser drew with a graphics
 card (`ANGLE (Apple, ANGLE Metal Renderer ...)`, `NVIDIA`) or with the processor (`SwiftShader`, `llvmpipe`). Read it before reading any number.
 
+### Participant load (on demand, not in CI)
+
+`tests/e2e/participant-load.spec.ts` measures what a recording call costs the machines of two participants, so that a change that is meant to
+lighten them (the capture size, the encoders, the upload policy) can be compared with the code before it. It is skipped unless
+`E2E_LOAD_MINUTES` is set, so the normal run and CI do not see it. Two people join in two browser contexts with a fake camera, microphone and
+screen; the host shares a fake screen of 3600x2338 (a Retina laptop) before the take and for all of it; the take runs `E2E_LOAD_MINUTES`
+minutes (use 10 or more for a real run, 1 is a smoke test); then everything uploads, the session ends, the recordings are checked, and the
+project's conform runs. It measures:
+
+1. **CPU**: `SystemInfo.getProcessInfo` of the browser at the start of the take, every 30 s, at the stop and after the drain: CPU seconds and
+   average cores per process type (`browser`, `renderer`, `GPU`, services) over the take, next to the same for the call alone and for the drain,
+   the main-thread time of each page, the busy cores of the whole machine and its load average. The call's encoders (`getStats`: implementation,
+   resolution, rate, `qualityLimitationReason`, encode time) and the settings of the camera and screen capture are listed with it.
+2. **Uploads**: every upload `PUT` of each page (count, size minimum, median and maximum, bytes per second over 10 s windows, the highest
+   second, the most requests at once), and after the stop the time until the last one ended and until the recording panel shows everything
+   uploaded.
+3. **Preview continuity**: a `requestVideoFrameCallback` loop on the page's own camera preview and on the other participant's camera (the shared
+   screen on the guest's page): frames, the longest gap between two shown frames, the gaps over 1 s and over 0.5 s with their place in the take.
+4. **Integrity**: after the end of the session every manifest track is `ok` with a file, `ffprobe` of each (container, codec, size, duration,
+   frame intervals), the project is created, and the conform job must end `done` with all its duration checks in tolerance.
+
+It prints a table and writes one JSON file (`E2E_LOAD_OUT`). To compare two commits, run the same command in a checkout of each (built), on the
+same machine, with the browser started the same way, and compare the two files. The host is not quiet, so read `loadAtStart`, `loadAtEnd` and
+`cpu.every30s[].hostCores` of each file before the numbers.
+
+The browser needs a camera that records at a realistic rate: Chrome's own test pattern encodes to about 55 KiB/s, below the 96 KiB/s that the
+upload policy lets a track send during a take, so it would never show a backlog or a burst. The clip below is a 720p30 picture with motion
+and noise that VP9 records at roughly 1 Mbit/s or more (the recorded rate is in `tracks[].bitrate`).
+
+```sh
+npm run build                                  # the run starts the built collector from dist/
+ffmpeg -y -f lavfi -i "testsrc2=size=1280x720:rate=30" -vf "noise=alls=6:allf=t+u,format=yuvj420p" \
+  -t 4 -c:v mjpeg -q:v 4 -f mjpeg camera-720p30.mjpeg
+google-chrome --headless=new --remote-debugging-port=9222 --user-data-dir="$(mktemp -d)" \
+  --use-fake-device-for-media-stream --use-fake-ui-for-media-stream --use-file-for-fake-video-capture="$PWD/camera-720p30.mjpeg" \
+  --auto-select-desktop-capture-source="Entire screen" --autoplay-policy=no-user-gesture-required \
+  --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows &
+E2E_CDP_URL=http://127.0.0.1:9222 E2E_LOAD_MINUTES=10 E2E_LOAD_OUT=load-before.json \
+  E2E_PORT=18950 LIVEKIT_E2E_PORT=17980 E2E_DATA_DIR=/tmp/syncrecord-load \
+  npx playwright test tests/e2e/participant-load.spec.ts --workers=1
+```
+
+| Variable | Meaning |
+|---|---|
+| `E2E_LOAD_MINUTES` | Length of the take in minutes; the spec is skipped without it. The test's timeout is this plus 30 minutes. |
+| `E2E_LOAD_OUT` | Where the JSON summary goes (default: the test's output folder). |
+| `E2E_LOAD_SCREEN` | `off`: the host shares no screen (default: shared for the whole take). |
+| `E2E_LOAD_SCREEN_SIZE` | `WIDTHxHEIGHT` of the host's fake screen (default `3600x2338`, the screen of the case that this measures). The browser's headless window keeps its size; only the screen that is captured changes. |
+| `E2E_LOAD_STUDIO` | `on`: the studio look is on for both participants (default: off). On a busy machine the studio falls back to the plain call within seconds, see `cpu.studioLevels` in the JSON; it is a measurement for a machine with room to spare. |
+
+The two participants share one browser, as in every spec, so the CPU figures are those of both together (`cpu.perPage` tells the pages
+apart by their main threads); the harness's screenshot trace is switched off for this spec because its screencast would be part of the load.
+The JSON file records the control groups that hold the browser's processes (`cgroups`): their CPU quotas, how many of the quota's enforcement
+periods during the take ended throttled (`throttledDuringTake[].throttledShare`), and their memory and swap. Read it before the CPU numbers: a
+browser that is started as a task runner's service runs its renderers and GPU process under the service's CPU quota (2 cores on the node this was
+written on; Chrome moves only its own browser process into a scope of its own), and a call with a screen share asks for more than that, so the
+quota holds the browser back for most of the take. The CPU totals of such a run measure the quota (about 2 cores for any code); what the code
+changes shows in what the browser could not do (`rtc[].limitedSec` of the encoders, the frame gaps, the uploads). The table prints a
+`WARNING` line when a quota throttled 10% or more of the periods; compare CPU only between runs of a browser that no quota binds.
+
 ## Limits and honest notes
 
 - Recording works in Chromium-based browsers only (Chrome, Edge, Brave). Safari and Firefox (and phones) can join the conversation as call only, without a recording.
