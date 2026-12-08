@@ -6,6 +6,8 @@ import { api, hasFfmpeg, SECRET, startServer, type TestServer } from "./helpers.
 import { makeSyntheticSession } from "../support/synthetic.js";
 
 const SID = "auto-prepare-0001";
+const STALLED = "auto-prepare-0002";
+const CANCELED = "auto-prepare-0003";
 
 /** Answers every chunk with two words, at once. */
 class QuickEngine implements AsrEngine {
@@ -23,22 +25,25 @@ class QuickEngine implements AsrEngine {
 describe.runIf(hasFfmpeg())("the server prepares an ended session by itself", () => {
   let server: TestServer;
   let token: string;
-  const url = (route: string) => `/api/sessions/${SID}/project${route}`;
+  const url = (route: string, sid = SID) => `/api/sessions/${sid}/project${route}`;
+  const hostToken = (sid: string): string => issueToken(SECRET, { sid, role: "participant", pid: "p1-anna", host: true, exp: Date.now() + 3_600_000 });
 
   beforeAll(async () => {
-    server = await startServer({ POST_MIN_FREE_GB: "0", POST_AUTO_PREPARE: "on" }, new QuickEngine());
-    await makeSyntheticSession({
-      sessionId: SID,
-      storageDir: server.dir,
-      durationSec: 40,
-      eventsMs: [],
-      participants: [
-        { name: "Anna", startOffsetMs: 0, audioPpm: 0, clientClockPpm: 0, camera: true },
-        { name: "Bartek", startOffsetMs: 3200, audioPpm: 0, clientClockPpm: 0, camera: false },
-      ],
-    });
-    token = issueToken(SECRET, { sid: SID, role: "participant", pid: "p1-anna", host: true, exp: Date.now() + 3_600_000 });
-  }, 120_000);
+    server = await startServer({ POST_MIN_FREE_GB: "0", POST_AUTO_PREPARE: "on", POST_TRANSCRIPT_LANG: "pl" }, new QuickEngine());
+    for (const sessionId of [SID, STALLED, CANCELED]) {
+      await makeSyntheticSession({
+        sessionId,
+        storageDir: server.dir,
+        durationSec: 40,
+        eventsMs: [],
+        participants: [
+          { name: "Anna", startOffsetMs: 0, audioPpm: 0, clientClockPpm: 0, camera: true },
+          { name: "Bartek", startOffsetMs: 3200, audioPpm: 0, clientClockPpm: 0, camera: false },
+        ],
+      });
+    }
+    token = hostToken(SID);
+  }, 180_000);
 
   afterAll(async () => {
     await server.close();
@@ -49,7 +54,7 @@ describe.runIf(hasFfmpeg())("the server prepares an ended session by itself", ()
     await Promise.all([server.app.post.autoPrepare(SID), server.app.post.autoPrepare(SID), api(server, "POST", url(""), { token })]);
     const queued = server.app.post.jobs.list(SID);
     expect(queued.map((job) => job.kind)).toEqual(["conform"]);
-    expect(queued[0]?.params).toEqual({ chain: true });
+    expect(queued[0]?.params).toEqual({ chain: true, lang: "pl" });
 
     await server.app.post.idle();
     const state = (await api(server, "GET", url(""), { token })).body as { project: ProjectFile; jobs: JobRecord[] };
@@ -58,7 +63,7 @@ describe.runIf(hasFfmpeg())("the server prepares an ended session by itself", ()
     expect(state.project.proxies?.status).toBe("done");
     const byKind = new Map(state.jobs.map((job) => [job.kind, job]));
     expect([...byKind.keys()].sort()).toEqual(["conform", "proxies", "transcribe"]);
-    expect(byKind.get("transcribe")?.params).toEqual({ lang: "auto" });
+    expect(byKind.get("transcribe")?.params).toEqual({ lang: "pl" });
     // the transcript and the proxies were queued when the audio stage ended, not before
     const conformEnd = byKind.get("conform")?.endedAtMs ?? Number.POSITIVE_INFINITY;
     expect(byKind.get("transcribe")?.createdAtMs).toBeGreaterThanOrEqual(conformEnd - 50);
@@ -71,6 +76,30 @@ describe.runIf(hasFfmpeg())("the server prepares an ended session by itself", ()
     await server.app.post.autoPrepare(SID);
     expect(server.app.post.jobs.list(SID)).toHaveLength(before);
   });
+
+  it("starts the transcript of a project whose audio is ready but whose transcript never started, when its page asks", async () => {
+    // the old page-driven chain stopped here when the page was closed between the stages
+    await server.app.post.store.create(STALLED);
+    await server.app.post.jobs.enqueue(STALLED, "conform", {});
+    await server.app.post.idle();
+    const stalled = hostToken(STALLED);
+    expect(((await api(server, "GET", url("", STALLED), { token: stalled })).body as { project: ProjectFile }).project.transcript.status).toBe("none");
+    expect(server.app.post.jobs.list(STALLED).filter((job) => job.kind === "transcribe").map((job) => job.params)).toEqual([{ lang: "pl" }]);
+    await server.app.post.idle();
+    expect(((await api(server, "GET", url("", STALLED), { token: stalled })).body as { project: ProjectFile }).project.transcript.status).toBe("done");
+  }, 240_000);
+
+  it("does not start again a preparation the host canceled", async () => {
+    const canceled = hostToken(CANCELED);
+    await api(server, "POST", url("", CANCELED), { token: canceled });
+    const [conform] = server.app.post.jobs.list(CANCELED);
+    expect(conform?.kind).toBe("conform");
+    await api(server, "POST", url(`/jobs/${conform?.id ?? ""}/cancel`, CANCELED), { token: canceled });
+    await server.app.post.idle();
+    await api(server, "GET", url("", CANCELED), { token: canceled });
+    await server.app.post.autoPrepare(CANCELED);
+    expect(server.app.post.jobs.list(CANCELED).map((job) => `${job.kind}:${job.status}`)).toEqual(["conform:canceled"]);
+  }, 120_000);
 
   it("sends a large JSON answer gzipped to a client that takes it, and plain to one that does not", async () => {
     const zipped = await fetch(`${server.base}${url("")}`, { headers: { authorization: `Bearer ${token}`, "accept-encoding": "gzip" } });

@@ -178,7 +178,8 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     if (disposed) return;
     render();
     if (state) openStream();
-    if (state?.jobs.some((job) => ACTIVE.has(job.status))) timer = window.setTimeout(() => void refresh(), stream ? POLL_STREAMING_MS : POLL_MS);
+    // a project the server has not made yet (tracks still arriving) appears by itself: the page looks again until it is there
+    if (missing || state?.jobs.some((job) => ACTIVE.has(job.status))) timer = window.setTimeout(() => void refresh(), stream ? POLL_STREAMING_MS : POLL_MS);
   }
 
   // ---- the server's job stream: progress without asking ------------------------------------------------------------------
@@ -631,7 +632,8 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
 
   function syncLayout(project: ProjectFile): void {
     // the pictures come from the prepared media: the preview is rebuilt when those are made again or removed
-    const key = stg && hasPictures(project) ? `${stgKey}|${project.conform.atMs}|${proxiesPending(project) ? "wait" : project.proxies?.atMs ?? ""}|${project.sources.map((source) => (source.video ? 1 : 0)).join("")}` : "";
+    const picturesComing = proxiesPending(project, state?.jobs ?? []);
+    const key = stg && hasPictures(project) ? `${stgKey}|${project.conform.atMs}|${picturesComing ? "wait" : project.proxies?.atMs ?? ""}|${project.sources.map((source) => (source.video ? 1 : 0)).join("")}` : "";
     laySection.hidden = key === "";
     if (key === layKey) return;
     layKey = key;
@@ -654,7 +656,7 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
         const file = await api.scenes();
         if (disposed || layKey !== key || stg !== mine || !state) return;
         const scenes = new SceneState(api, file);
-        const panel = layoutPanel(api, mine, state.project, scenes, state.settings);
+        const panel = layoutPanel(api, mine, state.project, scenes, state.settings, picturesComing);
         const board: LayoutBoard = { state: scenes, panel, timeline: null };
         board.timeline = episodeTimeline(api, mine, state.project, { state: scenes, sources: sceneSources(api, state.project, scenes.sources) });
         board.timeline.setWords(transcriptWords);
@@ -789,7 +791,9 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
     } else if (ready.missing.length > 0) {
       // both jobs ended, but the server did not find what they should have made: not "ready", and nothing starts by itself
       const what = ready.missing.map((output) => t(`flow.prep.missing.${output}`)).join(t("flow.prep.missing.and"));
-      action = banner("warn", t("flow.prep.outputsMissing", { what }), "pj-outputs-missing");
+      // only the transcript is gone: writing it again is the fix, not preparing the recordings again
+      const text = ready.missing.length === 1 && ready.missing[0] === "transcript" ? t("flow.prep.outputsMissingTranscript") : t("flow.prep.outputsMissing", { what });
+      action = banner("warn", text, "pj-outputs-missing");
     } else if (ready.ready) {
       action = h("div", { class: "stack" }, banner("ok", t("flow.prep.doneTitle"), "pj-prepare-done"), h("div", { class: "row" }, h("button", { type: "button", class: "btn btn-primary btn-large", "data-testid": "pj-prepare-next", onclick: () => go("episode") }, t("flow.prep.next"))));
     } else {
@@ -1008,7 +1012,9 @@ export function projectView(api: ProjectApi): { el: HTMLElement; dispose: () => 
       : editable
       ? project.transcript.status === "failed"
         ? "flow.lead.trFailed"
-        : "flow.lead.transcribing"
+        : project.transcript.status === "running" || state.jobs.some((job) => (job.kind === "transcribe" || job.kind === "conform") && ACTIVE.has(job.status))
+        ? "flow.lead.transcribing"
+        : "flow.lead.trNotStarted"
       : "flow.lead.prepare";
     lead.textContent = t(leadKey);
     // until the user picks a step, the page shows the first one that is not done: the editor as soon as the recordings are ready

@@ -14,7 +14,6 @@ import { banner } from "./layout.js";
 import { layoutPreview } from "./layout-preview.js";
 import { sceneSources, studioSources } from "./scene-sources.js";
 import { clipOverlay } from "./caption-overlay.js";
-import { proxiesPending } from "../lib/proxies-pending.js";
 import { lookNoticeLines, projectHasStudio } from "../lib/look-notice.js";
 import { SCENE_LOOKS, type SceneLook } from "../../shared/studio-scene.js";
 import type { Stage } from "./stage.js";
@@ -59,7 +58,7 @@ const option = (value: string, label: string, selected: boolean): HTMLOptionElem
  * automatic scenes, a list of the scenes with a manual override per scene, and the live preview that goes into the
  * player above. The scene plan has its own undo history and its own save, like the cut list.
  */
-export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, state: SceneState, settings: ProjectState["settings"]): LayoutPanel {
+export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, state: SceneState, settings: ProjectState["settings"], picturesComing: boolean): LayoutPanel {
   // ---- the preview, above the player ---------------------------------------------------------------------------------
   const sources = sceneSources(api, project, state.sources);
   const withStudio = projectHasStudio(project);
@@ -67,7 +66,7 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
   const previewLabel = h("p", { class: "hint", "data-testid": "pj-lay-preview-label" }, t("pj.lay.preview"));
   // a picture that is not made yet is on its way (the proxies are a stage of their own after the audio); one that is gone was removed or failed
   const needsProxies = sources.some((source) => source.video === null && source.card === undefined);
-  const proxiesComing = needsProxies && proxiesPending(project);
+  const proxiesComing = needsProxies && picturesComing;
   stg.previewSlot.replaceChildren(previewLabel, ...(proxiesComing ? [h("p", { class: "hint", role: "status", "data-testid": "pj-lay-proxies-pending" }, t("pj.lay.proxiesPending"))] : []), preview.el);
   // the captions and the hook card of a short that plays are drawn over the picture, from the same layout the render burns in
   const overlay = clipOverlay(preview.el);

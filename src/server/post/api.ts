@@ -146,9 +146,16 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
     return true;
   }
   if (rest.length === 0 && method === "GET") {
-    const stored = await post.store.require(sid);
-    // a project made before a restart that cut off its automatic preparation is picked up here (no-op once anything was queued)
-    if (stored.conform.status === "none" && stored.transcript.status === "none") await post.autoPrepare(sid).catch((error: unknown) => console.error(`project ${sid}: not prepared by the server: ${error instanceof Error ? error.message : String(error)}`));
+    const prepare = (): Promise<void> => post.autoPrepare(sid).catch((error: unknown) => console.error(`project ${sid}: not prepared by the server: ${error instanceof Error ? error.message : String(error)}`));
+    // a preparation that never started or stopped between the stages (a restart, a full disk) is picked up when the page asks; so is a
+    // project the server has not made yet because the call that should have made it was cut off (no-op once anything was queued)
+    let stored = await post.store.get(sid);
+    if (!stored) {
+      await prepare();
+      stored = await post.store.require(sid);
+    } else if (stored.transcript.status === "none" && (stored.conform.status === "none" || stored.conform.status === "done")) {
+      await prepare();
+    }
     const project = { ...stored, startNotes: await post.store.startNotes(stored) };
     const free = await freeBytes(post.config.post.dir).catch(() => null);
     const mixStale = await mixIsStale(project, post.store.dir(sid)).catch(() => false);

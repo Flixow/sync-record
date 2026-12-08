@@ -92,9 +92,10 @@ export class PostProduction {
 
   /**
    * The preparation of an ended session, started by the server (`POST_AUTO_PREPARE`, S-1160): once no track of the session is pending, the
-   * project is made and its audio stage queued with `chain`, which goes on to the transcript and the video proxies. Called after every remux
-   * of a track of an ended session, and when a project is made or read, so a restart between the last remux and this call loses nothing. A
-   * project that was prepared, is being prepared or failed is left alone: a failed stage waits for the person's retry.
+   * project is made and its audio stage queued with `chain`, which goes on to the transcript (in `POST_TRANSCRIPT_LANG`) and the video
+   * proxies. Called after every remux of a track of an ended session, and when a project is made or read, so a restart between the last
+   * remux and this call loses nothing. A project stopped between the stages (audio done, no transcript ever started) gets its transcript.
+   * A stage that failed, or a preparation a person canceled, is left alone: it waits for the person.
    */
   async autoPrepare(sid: string): Promise<void> {
     if (!this.config.post.autoPrepare) return;
@@ -115,10 +116,23 @@ export class PostProduction {
       if (error instanceof HttpError && error.status === 409) return null;
       throw error;
     });
-    if (!project || project.sources.length === 0 || project.conform.status !== "none" || project.transcript.status !== "none") return;
-    if (this.jobs.list(sid).some((job) => job.status === "queued" || job.status === "running" || (job.kind === "conform" && job.status !== "canceled"))) return;
-    await this.jobs.enqueue(sid, "conform", { chain: true }, estimateConformMs(project.durationMs));
-    console.info(JSON.stringify({ event: "prepare_auto", sid, sources: project.sources.length, durationMs: project.durationMs }));
+    if (!project || project.sources.length === 0) return;
+    const jobs = this.jobs.list(sid);
+    if (jobs.some((job) => job.status === "queued" || job.status === "running")) return;
+    const lang = this.config.post.transcriptLang;
+    if (project.conform.status === "none" && project.transcript.status === "none") {
+      // any earlier audio stage, a canceled one too, means it was started before: a cancel stays a cancel
+      if (jobs.some((job) => job.kind === "conform")) return;
+      await this.jobs.enqueue(sid, "conform", { chain: true, lang }, estimateConformMs(project.durationMs));
+      console.info(JSON.stringify({ event: "prepare_auto", sid, stage: "conform", sources: project.sources.length, durationMs: project.durationMs }));
+      return;
+    }
+    // the audio is ready but no transcript was ever started (a restart or a full disk at the hand-over, or the page closed before it under the
+    // old page-driven chain): the server starts it
+    if (project.conform.status !== "done" || project.transcript.status !== "none" || !project.sources.some((source) => source.audio !== null)) return;
+    if (jobs.some((job) => job.kind === "transcribe")) return;
+    await this.jobs.enqueue(sid, "transcribe", { lang });
+    console.info(JSON.stringify({ event: "prepare_auto", sid, stage: "transcribe", durationMs: project.durationMs }));
   }
 
   /**
@@ -131,7 +145,7 @@ export class PostProduction {
       const project = await this.store.require(job.sid);
       const next: { kind: string; params: Record<string, unknown> }[] = [];
       if (project.sources.some((source) => source.hasVideo)) next.push({ kind: "proxies", params: {} });
-      if (job.params.chain === true && project.transcript.status !== "done" && project.sources.some((source) => source.audio !== null)) next.push({ kind: "transcribe", params: { lang: typeof job.params.lang === "string" ? job.params.lang : "auto" } });
+      if (job.params.chain === true && project.transcript.status !== "done" && project.sources.some((source) => source.audio !== null)) next.push({ kind: "transcribe", params: { lang: typeof job.params.lang === "string" ? job.params.lang : this.config.post.transcriptLang } });
       for (const step of next) {
         await this.jobs.enqueue(job.sid, step.kind, step.params).catch((error: unknown) => console.error(`project ${job.sid}: ${step.kind} not queued after the audio stage: ${error instanceof Error ? error.message : String(error)}`));
       }
