@@ -28,9 +28,13 @@ import type { AsrEngine } from "./post/asr.js";
 import { PostProduction } from "./post/index.js";
 import { clientAddress, createRateLimits, enforce } from "./rate-limit.js";
 import type { Storage } from "./storage/index.js";
+import { logLine } from "./post/jobs.js";
 import { createTelemetry } from "./telemetry.js";
 import { verifyToken, type TokenClaims } from "./tokens.js";
 import * as v from "./validate.js";
+
+/** An API request that takes this long to answer is logged (S-1160: requests stalled for tens of seconds and nothing recorded it). */
+const SLOW_REQUEST_MS = 1000;
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -498,7 +502,14 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
     res.setHeader("permissions-policy", "microphone=(self), camera=(self), display-capture=(self)");
     res.setHeader("x-robots-tag", "noindex, nofollow");
     if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
-      await api(req, res, url);
+      const startedAt = performance.now();
+      try {
+        await api(req, res, url);
+      } finally {
+        // the time to the answer (a stream that follows, an event stream or a media file, is not counted); the path only, never the query (tokens)
+        const ms = Math.round(performance.now() - startedAt);
+        if (ms >= SLOW_REQUEST_MS) logLine({ event: "slow_request", method: req.method, path: url.pathname, status: res.statusCode, ms });
+      }
       return;
     }
     await serveStatic(req, res, url);

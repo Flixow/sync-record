@@ -398,6 +398,7 @@ export class JobRunner {
     };
     const done = (async () => {
       await this.persist(job);
+      logLine({ event: "job_start", job: job.id, sid: job.sid, kind: job.kind, attempt: job.attempts, waitedMs: (job.startedAtMs ?? Date.now()) - job.createdAtMs, nice: ctx.nice, threads: ctx.threads });
       try {
         await this.preflight();
         if (!handler) throw new Error(`no handler for ${job.kind}`);
@@ -428,6 +429,7 @@ export class JobRunner {
       }
       job.pid = null;
       if (job.status !== "queued") job.endedAtMs = Date.now();
+      logLine({ event: "job_end", job: job.id, sid: job.sid, kind: job.kind, status: job.status, wallMs: Date.now() - (job.startedAtMs ?? Date.now()), stageMs: job.stageMs, ...(job.error ? { error: job.error.slice(0, 200) } : {}) });
       await this.persist(job);
     })().finally(() => {
       this.running.delete(job.id);
@@ -462,4 +464,9 @@ export class JobRunner {
     this.writes.set(job.id, next);
     return next;
   }
+}
+
+/** One JSON line on stdout per event (job start and end, slow requests, a stalled event loop): the container log keeps it with its timestamp. */
+export function logLine(fields: Record<string, unknown>): void {
+  console.info(JSON.stringify({ at: new Date().toISOString(), ...fields }));
 }

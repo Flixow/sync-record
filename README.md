@@ -90,6 +90,21 @@ run `docker compose up --build`. The image listens on 8080, runs as the unprivil
 the `/data` volume (a bind mount must be writable by uid 1000). The Dockerfile builds with the classic builder as well as
 BuildKit. The compose example sets no resource limits; add `mem_limit` (and `memswap_limit`) to the service if the host is shared.
 
+**Logs that survive a recreate.** The server writes one JSON line per post-production job start and end (`job_start`,
+`job_end` with the wall time and the time of each stage), per API request that took a second or more to answer
+(`slow_request`) and per 10 s window in which the event loop stalled for 200 ms or more (`event_loop_lag`). Docker's
+default `json-file` log lives inside the container and is deleted with it, so `docker compose up --build` after an
+upgrade loses the history of the run before. The compose example therefore sends the log to the host's journal
+(`logging: driver: journald`, tagged `syncrecord`), where it outlives the container:
+
+```sh
+journalctl -t syncrecord --since "2 days ago"                       # everything, across recreates
+journalctl -t syncrecord -o cat | grep '"event":"job_end"'          # the job timings
+```
+
+`docker compose logs` keeps working with the journald driver. On a host without systemd-journald use the `local` driver with
+a size cap and save the log before a recreate (`docker compose logs --no-color > collector-$(date +%F).log`).
+
 The image also carries the speech engine for **Transcribe**: `python3` and `faster-whisper` (CPU wheels only, in a
 virtualenv on `PATH`). The model is **not** in the image (about 1.6 GB): it downloads into `MODELS_DIR` (`/models`, a
 volume, so it survives container and image upgrades) on the first transcript job, which needs outbound access to
