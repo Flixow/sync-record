@@ -8,6 +8,15 @@ import type { Storage } from "./storage/index.js";
 const run = promisify(execFile);
 const REMUX_TIMEOUT_MS = 30 * 60_000;
 
+/**
+ * Chrome's Matroska muxer writes no frame durations. For VP8 and VP9 FFmpeg then assumes 30 fps, for H.264 it gives every
+ * frame 1 ms: the file's duration ends 1 ms after the last frame starts, and the frame rate conversion of the conform holds
+ * that frame two slots too long, which failed its duration check (S-1160). Each H.264 frame therefore gets the time until
+ * the next one (the last the duration of the one before), so the file ends where its last frame does. Chrome's H.264 has no
+ * reordered frames, so the next packet is the next picture. The `setts` of FFmpeg 5.1 (the one in the image) has these variables.
+ */
+const FRAME_DURATIONS_BSF = String.raw`setts=duration=if(eq(NEXT_PTS\,NOPTS)\,PREV_OUTDURATION\,NEXT_PTS-PTS)`;
+
 export interface RemuxResult {
   bytes: number;
   durationSec: number | null;
@@ -50,7 +59,9 @@ export async function remuxTrack(
 
     // Chunked MediaRecorder output has no Duration and no Cues; rewriting the
     // container fixes both without touching the encoded frames.
-    await run(options.ffmpegPath, ["-y", "-v", "error", "-protocol_whitelist", "file", "-f", "matroska", "-i", joined, "-c", "copy", "-cues_to_front", "1", output], {
+    // An .mkv output is an H.264 recording (see `recordingExtension`).
+    const durations = path.extname(outputKey) === ".mkv" ? ["-bsf:v", FRAME_DURATIONS_BSF] : [];
+    await run(options.ffmpegPath, ["-y", "-v", "error", "-protocol_whitelist", "file", "-f", "matroska", "-i", joined, "-c", "copy", ...durations, "-cues_to_front", "1", output], {
       timeout: REMUX_TIMEOUT_MS,
     });
 

@@ -60,6 +60,22 @@ describe.runIf(hasFfmpeg())("remux of a recorded video track", () => {
     expect(Number(stdout.trim())).toBeGreaterThan(170); // 6 s at 30 fps
   }, SLOW_MS);
 
+  it("gives Chrome's H.264 frames their real length, so the file ends where its last frame does (FFmpeg reads them as 1 ms)", async () => {
+    // 1.5 s of Chrome 156's fake camera (a test pattern) recorded as video/x-matroska;codecs=avc1: the last frame starts at 1.497 s,
+    // frames are ~67 ms apart. Named .matroska because recordings (*.mkv) are kept out of the repository.
+    const media = await readFile(path.resolve("tests/fixtures/chrome-h264-camera.matroska"));
+    const key = "parts/chrome-h264/000000000000";
+    await storage.put(key, media);
+    const result = await remuxTrack(storage, [key], "session/s/p/camera-3.mkv", options);
+    const stored = storage.localPath("session/s/p/camera-3.mkv");
+    const { stdout } = await run("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", stored]);
+    const packets = stdout.trim().split("\n").map((line) => line.split(",").map(Number));
+    const [lastPts = 0, lastDuration = 0] = packets.at(-1) ?? [];
+    const [previousPts = 0] = packets.at(-2) ?? [];
+    expect(lastDuration).toBeCloseTo(lastPts - previousPts, 3);
+    expect(result.durationSec).toBeCloseTo(lastPts + lastDuration, 2);
+  }, SLOW_MS);
+
   it("remuxes VP8 WebM parts into a .webm", async () => {
     const keys = await recordInParts("vp8", ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "1M"], "webm");
     const result = await remuxTrack(storage, keys, "session/s/p/camera-2.webm", options);
