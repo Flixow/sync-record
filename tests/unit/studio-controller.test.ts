@@ -63,14 +63,14 @@ describe("StudioController", () => {
     expect(controller.fallback).toBeNull();
   });
 
-  it("keeps the pipeline and the model when the camera comes back, and hands it the new camera", () => {
+  it("keeps the pipeline, the model and the source when the camera comes back, and hands it the new camera", () => {
     const { controller, made } = setup();
     controller.update(on(fakeTrack("cam-1")));
     const key = controller.callWish()?.key;
     controller.update(on(null));
     controller.update(on(fakeTrack("cam-2")));
     expect(made).toHaveLength(1);
-    expect(made[0]!.sources).toEqual(["cam-1", null, "cam-2"]);
+    expect(made[0]!.sources).toEqual(["cam-1", "cam-2"]); // the source is not cleared in the gap: the pipeline decides whether the new camera is the same one
     expect(controller.callWish()?.key).toBe(key);
   });
 

@@ -20,10 +20,12 @@ export interface RemuxOptions {
 
 /**
  * Concatenates the raw parts of one track in offset order, remuxes them with
- * `ffmpeg -c copy` (no re-encode) into a seekable WebM and stores the result.
+ * `ffmpeg -c copy` (no re-encode) into a seekable file and stores the result.
+ * The container follows the extension of `outputKey` (see `recordingExtension`).
  *
- * MediaRecorder chunks are not standalone: only the first part carries the WebM
- * header, so the parts must be joined in order before ffmpeg sees them.
+ * MediaRecorder chunks are not standalone: only the first part carries the EBML
+ * header (Chrome writes Matroska for both WebM and Matroska output), so the
+ * parts must be joined in order before ffmpeg sees them.
  */
 export async function remuxTrack(
   storage: Storage,
@@ -34,8 +36,8 @@ export async function remuxTrack(
   if (partKeys.length === 0) throw new Error("track has no data");
   const dir = await mkdtemp(path.join(tmpdir(), "syncrecord-remux-"));
   try {
-    const joined = path.join(dir, "joined.webm");
-    const output = path.join(dir, "output.webm");
+    const joined = path.join(dir, "joined.bin");
+    const output = path.join(dir, `output${path.extname(outputKey)}`);
 
     const file = await open(joined, "w");
     try {

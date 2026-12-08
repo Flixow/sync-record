@@ -410,7 +410,7 @@ export const en = {
   "res.refresh": "Refresh",
 
   "err.generic": "Something went wrong: {message}",
-  "err.codec": "This browser cannot record WebM for {kind}. Use a recent Chrome, Edge or Brave.",
+  "err.codec": "This browser cannot record {kind} in a format SyncRecord takes. Use a recent Chrome, Edge or Brave.",
   "err.start": "Recording could not start: {message}",
   "err.recorder": "The recorder stopped: {message}. What was recorded so far is saved.",
   "err.disk": "{kind}: recording stopped. The storage limit this browser gives SyncRecord is reached and the upload is not keeping up. Everything recorded so far is kept and uploads; keep this tab open until it is uploaded.",

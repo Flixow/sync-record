@@ -10,6 +10,7 @@ interface ManifestTrack {
   kind: string;
   segment: number;
   file: string | null;
+  mime: string;
   status: string;
   endReason: string | null;
   durationSec: number | null;
@@ -214,7 +215,9 @@ test("two participants record, one tab is killed and resumes, the collector outp
   for (const participant of manifest.participants) {
     for (const track of participant.tracks) {
       expect(track.status, `${participant.displayName} ${track.kind}`).toBe("ok");
-      expect(track.file).toMatch(/^(audio|camera|screen)(-\d+)?\.webm$/);
+      // H.264 (Chrome with a hardware or OpenH264 encoder) is kept in Matroska, VP8 (a Chromium without H.264) and Opus in WebM
+      const h264 = /avc1/.test(track.mime);
+      expect(track.file).toMatch(h264 ? /^(camera|screen)(-\d+)?\.mkv$/ : /^(audio|camera|screen)(-\d+)?\.webm$/);
       expect(track.bytesReceived).toBeGreaterThan(0);
       expect(track.clock.samples.length).toBeGreaterThan(0);
       // the start beep is played once, when the take starts: a share is started by its own click, after that, and never heard it
@@ -227,7 +230,7 @@ test("two participants record, one tab is killed and resumes, the collector outp
       const file = path.join(sessionDir, participant.participantId, track.file ?? "missing");
       const probe = ffprobe(file);
       expect(probe.duration, file).toBeGreaterThan(1.5);
-      expect(probe.codecs).toContain(track.kind === "audio" ? "opus" : "vp9");
+      expect(probe.codecs).toContain(track.kind === "audio" ? "opus" : h264 ? "h264" : "vp8");
       expect(await cuesBeforeClusters(file), `${file} has Cues before the first Cluster`).toBe(true);
       // seeking into the middle decodes: a file without an index would fail or restart
       execFileSync("ffmpeg", ["-v", "error", "-ss", String(Math.max(0.5, probe.duration / 2)), "-i", file, "-t", "0.5", "-f", "null", "-"]);

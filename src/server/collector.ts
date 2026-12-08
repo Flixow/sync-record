@@ -37,6 +37,7 @@ import type { CallAdmin } from "./livekit-admin.js";
 import { callRoomName } from "./livekit.js";
 import { buildManifest } from "./manifest.js";
 import { normalizeSession, type InviteRecord, type ParticipantRecord, type SessionRecord, type TrackRecord } from "./model.js";
+import { recordingExtension } from "../shared/recording-format.js";
 import { remuxTrack } from "./remux.js";
 import { chooseStudioSeat, decideJoin, hasFreeSeat, isAbandoned, nextStudioSeat, seatsUsed } from "./seats.js";
 import type { Storage } from "./storage/index.js";
@@ -1070,7 +1071,8 @@ export class Collector {
 
   private async remuxOne(runtime: SessionRuntime, track: TrackRecord): Promise<void> {
     const sid = runtime.record.id;
-    const file = track.segment === 1 ? `${track.kind}.webm` : `${track.kind}-${track.segment}.webm`;
+    const extension = recordingExtension(track.mime);
+    const file = track.segment === 1 ? `${track.kind}.${extension}` : `${track.kind}-${track.segment}.${extension}`;
     try {
       const listed = await this.storage.list(partPrefix(sid, track.pid, track.id));
       const keys: string[] = [];

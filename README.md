@@ -25,7 +25,7 @@ directory or any S3-compatible bucket you choose.
   is not recorded.
 - Separate tracks per participant and kind: microphone audio, camera video, optional screen share (started with the take or
   with "Share screen" at any moment of it, and stopped and started again as often as needed). Recorded with
-  `MediaRecorder` in 1 s slices as WebM (VP9 video, Opus audio), each kind in its own recorder so one failure never
+  `MediaRecorder` in 1 s slices (video as H.264 in Matroska, or VP8 in WebM where the browser has no H.264 encoder; audio as Opus in WebM), each kind in its own recorder so one failure never
   takes down the others.
 - Chunks are written to the browser's private storage (OPFS) first and uploaded in the background with resume. What the
   collector has confirmed leaves the browser storage at once, so the local store holds only what has not uploaded yet.
@@ -159,13 +159,16 @@ For a session with id `<id>` the storage holds:
 ```
 session/<id>/manifest.json
 session/<id>/<participant>/audio.webm
-session/<id>/<participant>/camera.webm
-session/<id>/<participant>/screen.webm
-session/<id>/<participant>/studio.webm     (only while the host has a studio on; studio-2.webm, ... for further segments)
+session/<id>/<participant>/camera.mkv
+session/<id>/<participant>/screen.mkv
+session/<id>/<participant>/studio.mkv      (only while the host has a studio on; studio-2.mkv, ... for further segments)
 ```
 
+A video track is `.mkv` when it was recorded as H.264 (Matroska) and `.webm` when it was recorded as VP8 or VP9 (WebM); the
+extension follows the mime the browser declared for the track, and the manifest `file` field names the actual file.
+
 `<participant>` is `p1-<name>`, `p2-<name>` and so on (the host is `p1`). When someone records more than once (for
-example after a crash) the later recordings are `audio-2.webm`, `camera-2.webm` and so on, and the manifest lists every
+example after a crash) the later recordings are `audio-2.webm`, `camera-2.mkv` and so on, and the manifest lists every
 segment with its own start time. Raw uploaded parts stay under `session/<id>/raw/` so a failed remux can be retried
 (`POST /api/sessions/<id>/end` is repeatable).
 
@@ -640,7 +643,7 @@ The conversation is a second consumer of the same devices, never a second captur
 | --- | --- | --- |
 | Source | The microphone, camera and screen the browser opened (`getUserMedia`, `getDisplayMedia`) | A **clone** (`MediaStreamTrack.clone()`) of exactly those tracks: same device, same raw settings, no second picker, no second permission |
 | Where it goes | `MediaRecorder` to OPFS, uploaded to the collector | LiveKit, live only |
-| Quality | Full quality, independent of the network | Simulcast, adapts to the network |
+| Quality | Full quality, independent of the network (camera 1280x720, a screen at most 1920x1080 at 15 fps) | One layer per picture, no simulcast: the camera scaled to 960x540 at 25 fps (800 kbit/s), a screen at 15 fps (2.5 Mbit/s); the bitrate adapts to the network |
 | Mute / camera off / leave | Never affects it | Changes only the clone (`enabled` flag of the clone) |
 | Failure (token, LiveKit down, network) | Keeps recording | A message on the Conversation card; nothing else changes |
 | Stored? | Yes, per participant, in the manifest | No. LiveKit does not record: no egress, no composite |
@@ -663,7 +666,7 @@ Consequences you can rely on:
 
 ### Shared virtual studio (optional)
 
-The host can pick one of five studios as a session setting (the Studio button in the call toolbar); everybody picks one of five seats, and the collector keeps two people off one seat. Each person is cut out of their camera by a local model in the browser (MediaPipe selfie segmentation, WebAssembly, no network call, served from this origin) and shown over the picture of their seat, in the call and in the pre-join preview. While a studio is on, a second recording `studio.webm` (VFR, 1280 x 720) is made beside the raw `camera.webm`; the raw file is made exactly as without a studio. The manifest names the studio track with `studio: { id, seat }`. If the machine cannot keep up, the studio recording lowers its frame rate, then stops, then the studio in the call turns off for that person; the raw recording is never touched. Decision, policy change and fallback details: `docs/adr/0001-conversation-layer.md` (D17).
+The host can pick one of five studios as a session setting (the Studio button in the call toolbar); everybody picks one of five seats, and the collector keeps two people off one seat. Each person is cut out of their camera by a local model in the browser (MediaPipe selfie segmentation, WebAssembly, no network call, served from this origin) and shown over the picture of their seat, in the call and in the pre-join preview. While a studio is on, a second recording `studio.mkv` (or `studio.webm`; VFR, 1280 x 720) is made beside the raw `camera.mkv` (or `camera.webm`); the raw file is made exactly as without a studio. The manifest names the studio track with `studio: { id, seat }`. If the machine cannot keep up, the studio recording lowers its frame rate, then stops, then the studio in the call turns off for that person; the raw recording is never touched. Decision, policy change and fallback details: `docs/adr/0001-conversation-layer.md` (D17).
 
 **In the editor** a project made from a session with studio recordings shows the studio as a scene of the episode: each person as recorded in the studio, over their seat. It is the default look of such a project; "Studio" and "Plain tiles" switch the whole episode, a fragment (the scene list, the timeline selection or its context menu) or back, with undo. Where a person's studio recording is missing for part of a take (it started late, stepped down to off, changed studio or seat, or the person had none), the camera shows there and the fragment says so. The export uses the studio files where they exist and the camera everywhere else; the camera and studio recordings themselves are never changed. See ADR 0001, D18.
 
@@ -707,11 +710,11 @@ flowchart LR
   UP -- "PUT bytes at offset, SHA-256" --> COL[Collector]
   browser -- "clock handshake, presence (SSE)" --> COL
   COL --> ST[(Local disk or S3-compatible)]
-  COL -- "after session end: ffmpeg -c copy" --> OUT[audio / camera / screen .webm + manifest.json]
+  COL -- "after session end: ffmpeg -c copy" --> OUT[audio .webm / camera, screen .mkv or .webm + manifest.json]
 ```
 
 **Chunks are not standalone.** `MediaRecorder` slices of one recording only make sense in order and only the first one
-carries the WebM header; losing it loses the track. So each recording is treated as one append-only byte stream:
+carries the container header (EBML, for WebM and Matroska alike); losing it loses the track. So each recording is treated as one append-only byte stream:
 
 - Locally, every chunk is a separate OPFS file that is written whole and closed before the next one, so a killed tab
   loses at most the chunk in flight. A chunk file is named by its index and the byte offset it starts at
@@ -719,7 +722,7 @@ carries the WebM header; losing it loses the track. So each recording is treated
   unbroken run of them counts. A chunk the storage refuses is held in memory (up to 256 MiB per recording, then that
   recorder stops and says so): it uploads from there and is written when room returns, but it is lost if the tab is
   closed before it uploads.
-- What the collector confirmed (stored, checksum verified) is removed from OPFS after every upload batch; a finished
+- What the collector confirmed (stored, checksum verified) is removed from OPFS after every upload request; a finished
   upload keeps only the recording's metadata, for a week, so the session page still lists it. Opening a session frees the
   same way what earlier versions kept of uploaded recordings in every session. `navigator.storage.persist()` is asked
   for when a recording starts; Chrome answers it by itself from how the site is used.
@@ -728,6 +731,12 @@ carries the WebM header; losing it loses the track. So each recording is treated
   corrupted body is refused. The uploader therefore always asks the collector how many bytes it holds and continues from
   exactly there, which is also how recovery after a crash works. The collector rebuilds the byte count from the stored
   parts after a restart.
+- Requests are 1 MiB at full speed. While a take runs and the call is connected, all recordings of a participant share one
+  upload budget (ADR 0001, D10): 256 KiB requests, sent one after another as the budget allows, so the uplink sees short,
+  evenly spaced requests instead of bursts. The budget starts at 96 KiB/s, grows by 16 KiB/s every 2 s up to 192 KiB/s
+  while the uplink is free, and halves (down to 32 KiB/s) when the call's own video is held back by the bandwidth estimate
+  or its round trip rises 100 ms above the lowest of the last minute. A poor or lost call pauses the upload; the end of the
+  take sends the rest at full speed. Nothing leaves the device before the collector confirmed it.
 - After the session ends the parts of each track are joined in order and remuxed with
   `ffmpeg -c copy -cues_to_front 1`. Chunked `MediaRecorder` output has no duration and no seek index; this adds both
   without re-encoding.
@@ -807,7 +816,7 @@ above with one more flag and set the variable:
   (the sentence of `tests/smoke/polish.flac`) peaking at -52 dBFS (too quiet for the recording) and at -36 dBFS (a built-in laptop
   microphone at a normal distance, which must not be flagged), and digital silence. The mic warning is about a person speaking,
   so these are voices: the call's noise suppression removes a steady tone.
-- `E2E_BUSY_CDP_URL` (`call-upload-policy.spec.ts`): a camera that records faster than the trickle rate (about 170 KiB/s against 96 KiB/s),
+- `E2E_BUSY_CDP_URL` (`call-upload-policy.spec.ts`): a camera that records with real data rates (about 170 KiB/s of VP9 before S-1160),
   `--use-file-for-fake-video-capture=<y4m>` with video noise. Chrome's own test pattern uploads at about 55 KiB/s and would prove nothing.
 
 Everything runs with one worker because the participants share the machine, and without retries: a test that needs a retry
@@ -841,8 +850,8 @@ What runs (`tests/e2e/`):
 - `call-audio.spec.ts`: the call's processed microphone next to the raw recorded one; the quiet-microphone warning and its dismissal.
 - `quiet-mic.spec.ts`: without headphones, a voice at the raw level of a built-in laptop microphone is not called quiet while the
   call carries it at a normal level; a voice far too quiet for the recording is, and a microphone of digital silence gets "we hear nothing".
-- `call-upload-policy.spec.ts`: during a take with the call connected the upload trickles (bounded by the policy's rate plus one batch);
-  after the stop everything uploads.
+- `call-upload-policy.spec.ts`: during a take with the call connected the upload stays within the shared budget (its ceiling plus one
+  request) in requests of at most 256 KiB; after the stop everything uploads.
 - the post-production specs (`editor`, `export`, `layout`, `clips`, `timeline`, ...) below, which start from a synthetic session.
 
 Writing a new spec with several browsers: `tests/support/room-e2e.ts` has the building blocks (create a session, join N guests in
@@ -962,7 +971,7 @@ card (`ANGLE (Apple, ANGLE Metal Renderer ...)`, `NVIDIA`) or with the processor
 - Captions are placed for the whole canvas, not per scene: in the 16:9 screen layout the lower caption line can run under
   the small camera picture in the corner. Where two people speak at once the transcript interleaves their words by time, so
   a caption line can mix both voices; check the captions of such stretches before burning them in.
-- Every screen share is its own screen track (`screen.webm`, `screen-2.webm`, ...) and is featured for the stretch in
+- Every screen share is its own screen track (`screen.mkv`, `screen-2.mkv`, ..., or `.webm` for a VP8 recording) and is featured for the stretch in
   which it was recorded: the layout there is the screen with the speaker's camera in the corner (on 16:9) and the cameras
   follow the speaker between shares. Where shares overlap, the one that started last is shown; a gap of a second or less
   between two shares is held by the earlier one. The share bar's "share this tab instead" switch is turned off in the

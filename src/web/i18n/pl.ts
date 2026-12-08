@@ -243,7 +243,7 @@ export const pl: Record<MessageKey, string> = {
   "res.refresh": "Odśwież",
 
   "err.generic": "Coś poszło nie tak: {message}",
-  "err.codec": "Ta przeglądarka nie nagra WebM dla „{kind}”. Użyj aktualnego Chrome, Edge lub Brave.",
+  "err.codec": "Ta przeglądarka nie nagra „{kind}” w formacie, który przyjmuje SyncRecord. Użyj aktualnego Chrome, Edge lub Brave.",
   "err.start": "Nie udało się uruchomić nagrywania: {message}",
   "err.recorder": "Nagrywanie zatrzymało się: {message}. To, co zdążyło się nagrać, jest zapisane.",
   "err.disk": "{kind}: nagrywanie zatrzymane. Wyczerpał się limit miejsca, który ta przeglądarka daje SyncRecord, a wysyłanie nie nadąża. Wszystko, co zostało nagrane, jest zachowane i zostanie wysłane; nie zamykaj tej karty, dopóki nagranie się nie wyśle.",

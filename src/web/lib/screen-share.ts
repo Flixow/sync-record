@@ -30,12 +30,24 @@ export function screenControls(inConversation: boolean, sharing: boolean, busy: 
 export const takeContinues = (recorders: readonly RecorderState[]): boolean => recorders.some((recorder) => recorder.active);
 
 /**
+ * The largest screen picture captured: it fits in 1920x1080 (the browser scales a bigger screen down and keeps its shape, so a
+ * 3600x2338 Retina screen comes as 1663x1080) at 15 frames a second. One capture feeds the screen recorder and the call, and a full
+ * Retina screen at 30 fps made both encoders the heaviest work on the sharer's machine (S-1160); 1080p keeps text readable, and
+ * 15 fps is what the call sends of a screen anyway (`SCREEN_ENCODING` in call.ts).
+ */
+export const SCREEN_CAPTURE = { maxWidth: 1920, maxHeight: 1080, fps: 15 } as const;
+
+/**
  * Options of the screen picker. "exclude" removes the browser's "share this tab instead" switch from the sharing bar, so
  * a change of window is a Stop and a new Share: a new, visible segment (the recording of one share cannot change what it
  * shows without leaving a trace). Browsers that do not know the option ignore it.
  */
 export function displayCaptureOptions(): DisplayMediaStreamOptions {
-  return { video: { frameRate: { ideal: 30 } }, audio: false, surfaceSwitching: "exclude" } as DisplayMediaStreamOptions;
+  return {
+    video: { width: { max: SCREEN_CAPTURE.maxWidth }, height: { max: SCREEN_CAPTURE.maxHeight }, frameRate: { ideal: SCREEN_CAPTURE.fps, max: SCREEN_CAPTURE.fps } },
+    audio: false,
+    surfaceSwitching: "exclude",
+  } as DisplayMediaStreamOptions;
 }
 
 /** Position (1-based) of a recorder among the recorders of its kind in this take: "Screen 2" is the second share. */

@@ -58,12 +58,20 @@ export function studioSupported(): boolean {
 const ARM_DRAIN_MS = 250;
 const FIRST_FRAME_WAIT_MS = 3000;
 
+/** True when both tracks come from the same camera device (a track that does not name its device is never taken for the same one). */
+function sameDevice(a: MediaStreamTrack, b: MediaStreamTrack): boolean {
+  const id = a.getSettings().deviceId;
+  return id !== undefined && id !== "" && id === b.getSettings().deviceId;
+}
+
 export class StudioPipeline implements StudioEngine {
   ready = false;
   readonly callTrack: TrackGenerator;
   private readonly api: InsertableStreams;
   private readonly worker: Worker;
   private clone: MediaStreamTrack | null = null;
+  /** The camera track last handed to `setSource`: the clone stands for it, and for any later track of the same device. */
+  private source: MediaStreamTrack | null = null;
   private recording: TrackGenerator | null = null;
   private disposed = false;
   /** Resolves the `beginRecording` that waits for the first frame of the recording output. */
@@ -120,8 +128,17 @@ export class StudioPipeline implements StudioEngine {
   }
 
   setSource(track: MediaStreamTrack | null): void {
+    if (track === this.source) return;
+    // A take ends by stopping the camera track the recorder held, and the room opens the camera again for the next one: a new track on the same device.
+    // The clone is a track of its own and keeps delivering through that, so it is kept: the worker goes on with the same stream, the same capture clock
+    // and the same smoothed mask instead of starting over. Another device, or a clone that has ended, is a new source.
+    if (track && this.clone?.readyState === "live" && sameDevice(this.clone, track)) {
+      this.source = track;
+      return;
+    }
     this.clone?.stop();
     this.clone = null;
+    this.source = track;
     if (!track) {
       this.send({ type: "clearSource" });
       return;

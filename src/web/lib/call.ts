@@ -6,7 +6,7 @@ import { browserStorage, clampVolumePercent, effectiveVolume, loadPrefs, savePre
 import type { CallMember } from "./call-model.js";
 import { MIC_REPORT_STALE_MS, MIC_REPORT_TOPIC, MicReports, encodeMicReport, parseMicReport, type MicReport, type SourceLevel } from "./mic-report.js";
 import { TrackMeters } from "./track-meters.js";
-import { normalizeQuality, type CallQuality } from "./upload-policy.js";
+import { normalizeQuality, type CallQuality, type UplinkSample } from "./upload-policy.js";
 
 import type * as LiveKit from "livekit-client";
 
@@ -71,6 +71,16 @@ function errorText(error: unknown): string {
   }
   return t("call.err.generic", { message: error instanceof Error ? error.message : String(error) });
 }
+
+/**
+ * What the call sends of a camera: LiveKit's h540 preset (960x540 at 25 fps, 800 kbit/s) as one layer, no simulcast. A session has at
+ * most four people and usually two, so one receiver per picture and nobody needs a smaller copy: simulcast cost the sender up to three
+ * extra software encodes of the same camera (S-1160). The recording keeps its own 720p capture; only the call's clone is scaled down.
+ */
+export const CAMERA_ENCODING = { maxBitrate: 800_000, maxFramerate: 25 } as const;
+export const CAMERA_CALL_CONSTRAINTS: MediaTrackConstraints = { width: { max: 960 }, height: { max: 540 }, frameRate: { max: 25 } };
+/** What the call sends of a screen: LiveKit's h1080fps15 preset. Without it LiveKit picks its `original` preset (7 Mbit/s, 30 fps) for a screen wider than 1920. */
+export const SCREEN_ENCODING = { maxBitrate: 2_500_000, maxFramerate: 15 } as const;
 
 /**
  * The conversation of one participant: a LiveKit room per session, joined with a token from the collector. It is deliberately
@@ -264,6 +274,29 @@ export class Call {
     return this.published.has("camera");
   }
 
+  /**
+   * How the uplink is doing, read from the WebRTC statistics of what this participant sends: whether the bandwidth estimate holds a
+   * video sender back, and the round trip time of the selected connection to the media server. Null outside a call or when nothing is
+   * published yet (there is no sender to ask).
+   */
+  async uplinkSample(): Promise<UplinkSample | null> {
+    if (!this.connected) return null;
+    const senders = [...this.published.values()].flatMap(({ publication }) => (publication.track?.sender ? [publication.track.sender] : []));
+    if (senders.length === 0) return null;
+    let bandwidthLimited = false;
+    let rttMs: number | null = null;
+    for (const sender of senders) {
+      const report = await sender.getStats().catch(() => null);
+      report?.forEach((stat: { type?: string; kind?: string; qualityLimitationReason?: string; nominated?: boolean; state?: string; currentRoundTripTime?: number }) => {
+        if (stat.type === "outbound-rtp" && stat.kind === "video" && stat.qualityLimitationReason === "bandwidth") bandwidthLimited = true;
+        if (stat.type === "candidate-pair" && stat.nominated === true && stat.state === "succeeded" && typeof stat.currentRoundTripTime === "number") {
+          rttMs = Math.max(rttMs ?? 0, stat.currentRoundTripTime * 1000);
+        }
+      });
+    }
+    return { bandwidthLimited, rttMs };
+  }
+
   async join(): Promise<void> {
     if (this.state !== "off") return;
     const epoch = ++this.epoch;
@@ -279,7 +312,13 @@ export class Call {
       const [lk, credentials] = await Promise.all([load(), this.deps.token()]);
       if (epoch !== this.epoch) return;
       // Web Audio mixing is what lets a participant's volume go above 100 %: an element's own `volume` stops at 1.
-      const room = new lk.Room({ adaptiveStream: true, dynacast: true, webAudioMix: true });
+      // One layer per picture (no simulcast) at fixed presets: see CAMERA_ENCODING and SCREEN_ENCODING.
+      const room = new lk.Room({
+        adaptiveStream: true,
+        dynacast: true,
+        webAudioMix: true,
+        publishDefaults: { simulcast: false, videoEncoding: CAMERA_ENCODING, screenShareEncoding: SCREEN_ENCODING },
+      });
       this.lk = lk;
       this.room = room;
       this.micMuted = this.deps.joinMuted();
@@ -415,6 +454,9 @@ export class Call {
   private async publish(room: LiveKit.Room, source: CallSource, wish: CallTrackWish): Promise<void> {
     const clone = wish.track.clone();
     if (source === "screen") clone.contentHint = "detail";
+    // The call's copy of the camera is scaled down by the browser before it reaches the encoder; a track that cannot be (some
+    // generated pictures) is sent as it is, LiveKit's bitrate cap still applies.
+    if (source === "camera") await clone.applyConstraints?.(CAMERA_CALL_CONSTRAINTS).catch(() => undefined);
     const mutable = source !== "screen";
     // The publication is created unmuted: until the current mute state is applied, it must not be read back as "the host unmuted".
     if (mutable) this.muteBusy[source]++;
