@@ -53,8 +53,8 @@ describe("conform filters", () => {
   });
 
   it("places a track that starts late on a window of the timeline, and reads a track of an older conform as it is", () => {
-    expect(timelineAudio({ startMs: 1500 }, 0, 480_000)).toEqual({ seekSec: 0, filter: "adelay=1500.000ms:all=1,apad=whole_len=480000,atrim=end_sample=480000" });
-    expect(timelineAudio({ startMs: 1500 }, 4000, 48_000)).toEqual({ seekSec: 2.5, filter: "apad=whole_len=48000,atrim=end_sample=48000" });
+    expect(timelineAudio({ startMs: 1500 }, 0, 480_000)).toEqual({ seekSec: 0, filter: "aformat=sample_rates=48000,adelay=1500.000ms:all=1,apad=whole_len=480000,atrim=end_sample=480000" });
+    expect(timelineAudio({ startMs: 1500 }, 4000, 48_000)).toEqual({ seekSec: 2.5, filter: "aformat=sample_rates=48000,apad=whole_len=48000,atrim=end_sample=48000" });
     expect(timelineAudio({}, 4000, 48_000)).toEqual({ seekSec: 4, filter: null });
   });
 

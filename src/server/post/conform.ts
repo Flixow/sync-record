@@ -65,14 +65,16 @@ export function audioConformFilter(source: Pick<ProjectSource, "rate" | "driftAp
  * The filter that turns a conformed track back into the whole project timeline in a graph: delayed to its start and
  * padded to `samples` (the project length, or the length of a window). Null for a file made before the conform stopped
  * padding (`startMs` absent): that file already is the whole timeline. `fromMs` is the project time the read starts at
- * (a window opened with `-ss`); `seekSec` says where to open the file for it.
+ * (a window opened with `-ss`); `seekSec` says where to open the file for it. The rate is pinned first: `apad` and `atrim`
+ * count samples, and a filter downstream that asks for another rate (`loudnorm` works at 192 kHz) could otherwise move
+ * the resampler in front of them and change what they cut (seen as a lost excerpt in an export with crossfades).
  */
 export function timelineAudio(audio: Pick<SourceAudio, "startMs">, fromMs: number, samples: number): { seekSec: number; filter: string | null } {
   if (audio.startMs === undefined) return { seekSec: fromMs / 1000, filter: null };
   const delayMs = Math.max(0, audio.startMs - fromMs);
   return {
     seekSec: Math.max(0, fromMs - audio.startMs) / 1000,
-    filter: `${delayMs > 0 ? `adelay=${delayMs.toFixed(3)}ms:all=1,` : ""}apad=whole_len=${samples},atrim=end_sample=${samples}`,
+    filter: `aformat=sample_rates=${CONFORM_SAMPLE_RATE},${delayMs > 0 ? `adelay=${delayMs.toFixed(3)}ms:all=1,` : ""}apad=whole_len=${samples},atrim=end_sample=${samples}`,
   };
 }
 
@@ -282,7 +284,8 @@ export function conformHandler(deps: ConformDeps) {
         if (!padded && !(await keepExisting(absolute, () => durationOf(deps.config.ffprobePath, absolute), expectedSec, audioEndToleranceSec(project.fps)))) {
           rebuilt = true;
           await mkdir(path.dirname(absolute), { recursive: true });
-          const temp = path.join(dir, "conformed", `${source.id}.part.flac`);
+          // a name of this process: an ffmpeg of a killed collector may still be writing the previous attempt's file for a moment
+          const temp = path.join(dir, "conformed", `${source.id}.part-${process.pid}.flac`);
           await ffmpeg(
             ctx,
             { ffmpegPath: deps.config.ffmpegPath, threads: ctx.threads, expectedSec: source.mediaDurationSec, onProgress: (fraction) => ctx.progress((doneWeight + fraction * source.mediaDurationSec) / total, `${source.participantName} ${source.kind}`) },
@@ -368,7 +371,7 @@ export function proxiesHandler(deps: ConformDeps) {
         const expected = end - startMs / 1000;
         if (!keptLegacy && !(await keepExisting(absolute, () => timelineEndOf(deps.config.ffprobePath, absolute), expected, videoEndToleranceSec(fps)))) {
           await mkdir(path.dirname(absolute), { recursive: true });
-          const temp = path.join(dir, "proxies", `${source.id}.part.mp4`);
+          const temp = path.join(dir, "proxies", `${source.id}.part-${process.pid}.mp4`);
           await ffmpeg(
             ctx,
             { ffmpegPath: deps.config.ffmpegPath, threads: ctx.threads, expectedSec: source.mediaDurationSec, onProgress: (fraction) => ctx.progress((doneWeight + fraction * source.mediaDurationSec) / total, `${source.participantName} ${source.kind}`) },
@@ -464,7 +467,7 @@ async function buildMix(ctx: JobContext, deps: ConformDeps, project: ProjectFile
   if ((await readFile(signatureFile, "utf8").catch(() => null)) !== signature) await rm(absolute, { force: true });
   if (!(await keepExisting(absolute, () => durationOf(deps.config.ffprobePath, absolute), projectSec, tolerance))) {
     await mkdir(path.dirname(absolute), { recursive: true });
-    const temp = path.join(dir, "proxies", "mix.part.m4a");
+    const temp = path.join(dir, "proxies", `mix.part-${process.pid}.m4a`);
     const args: string[] = [];
     for (const source of inputs) args.push("-i", path.join(dir, source.audio?.file ?? ""));
     const mix = mixGraph(inputs, boostOf, conformSamples(project.durationMs));
