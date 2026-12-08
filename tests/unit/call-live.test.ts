@@ -941,3 +941,27 @@ describe("Call: volume of what is heard", () => {
     expect(next.call.masterVolumePercent).toBe(0);
   });
 });
+
+describe("Call: the uplink as the upload budget reads it", () => {
+  type Stat = { type: string; kind?: string; qualityLimitationReason?: string; nominated?: boolean; state?: string; currentRoundTripTime?: number };
+  /** Gives a published clone a sender whose statistics are `stats` (LiveKit's LocalTrack carries its RTCRtpSender). */
+  const giveSender = (track: FakeMediaTrack, stats: Stat[]): void => {
+    Object.assign(track, { sender: { getStats: async () => new Map(stats.map((stat, index) => [String(index), stat])) } });
+  };
+
+  it("reports a video sender held back by bandwidth and the round trip of the selected candidate pair; other limits and pairs do not count", async () => {
+    const h = setup({ microphone: wish("mic:a:raw", new FakeMediaTrack("mic-1")), camera: wish("cam:b", new FakeMediaTrack("cam-1", "video")) });
+    expect(await h.call.uplinkSample()).toBeNull(); // not in a call
+    await h.call.join();
+    giveSender(h.publication("microphone").track, [{ type: "candidate-pair", nominated: true, state: "succeeded", currentRoundTripTime: 0.08 }]);
+    giveSender(h.publication("camera").track, [
+      { type: "outbound-rtp", kind: "video", qualityLimitationReason: "cpu" },
+      { type: "candidate-pair", nominated: false, state: "succeeded", currentRoundTripTime: 2 }, // a pair that is not in use
+      { type: "candidate-pair", nominated: true, state: "succeeded", currentRoundTripTime: 0.12 },
+    ]);
+    expect(await h.call.uplinkSample()).toEqual({ bandwidthLimited: false, rttMs: 120 });
+
+    giveSender(h.publication("camera").track, [{ type: "outbound-rtp", kind: "video", qualityLimitationReason: "bandwidth" }]);
+    expect(await h.call.uplinkSample()).toEqual({ bandwidthLimited: true, rttMs: 80 });
+  });
+});

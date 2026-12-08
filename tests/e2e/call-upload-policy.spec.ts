@@ -2,8 +2,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Browser, expect, test } from "@playwright/test";
-import { BATCH_BYTES } from "../../src/web/lib/uploader.js";
-import { TRICKLE_BYTES_PER_SECOND } from "../../src/web/lib/upload-policy.js";
+import { TRICKLE_REQUEST_BYTES } from "../../src/web/lib/uploader.js";
+import { TRICKLE_MAX } from "../../src/web/lib/upload-policy.js";
 import {
   RoomHarness,
   endSession,
@@ -23,8 +23,9 @@ import {
   stopTake,
 } from "../support/room-e2e.js";
 
-// While a take runs and the call is connected, the call has the bandwidth: recordings upload slowly (ADR 0001, D11, upload-policy.ts)
-// and catch up when the take stops. The cameras here are noise, because Chrome's test pattern encodes below the trickle rate.
+// While a take runs and the call is connected, the call has the bandwidth: recordings upload within one shared budget in small, evenly
+// spaced requests (ADR 0001, D10, upload-policy.ts) and catch up when the take stops. The cameras here are noise, because Chrome's test
+// pattern encodes below the trickle rate.
 
 let browser: Browser;
 let busyBrowser: Browser;
@@ -56,7 +57,7 @@ test.afterEach(async () => {
 
 const MEASURE_AFTER_SEC = 40;
 
-test("during a take with the call connected the upload trickles below the recording; after the stop everything uploads", async () => {
+test("during a take with the call connected the upload trickles within the budget in small requests; after the stop everything uploads", async () => {
   const hostSeat = await rooms.createSession("Hanna");
   const { sessionId, page: host } = hostSeat;
   const { page: bartek } = await rooms.joinAsGuest(hostSeat.invite, "Bartek", "en", { browser: busyBrowser });
@@ -79,32 +80,31 @@ test("during a take with the call connected the upload trickles below the record
   await expect(uploadLine(bartek)).toHaveAttribute("data-mode", "trickle");
   await expect(uploadLine(celina), "outside the call there is nothing to protect").toBeHidden();
 
-  // ---- sample what the collector has received, against the age of the recording ----
+  // ---- the size of every data request of the trickling participant, and what the collector has received against the age of the recording ----
+  const requestSizes: number[] = [];
+  bartek.on("request", (request) => {
+    if (request.method() === "PUT" && /\/tracks\/[^/]+\/data\?offset=/.test(request.url())) requestSizes.push(request.postDataBuffer()?.length ?? 0);
+  });
   const received = async (name: string): Promise<{ bytes: number; ageSec: number }> => {
     const manifest = await liveManifest(host, sessionId);
     const camera = participantByName(manifest, name).tracks.find((track) => track.kind === "camera");
     if (!camera) throw new Error(`no camera track of ${name} in the live manifest`);
     return { bytes: camera.bytesReceived, ageSec: (Date.now() - camera.startServerMsEstimated) / 1000 };
   };
-  const bound = (ageSec: number): number => TRICKLE_BYTES_PER_SECOND * ageSec + BATCH_BYTES;
   const samples: string[] = [];
   let last = { trickling: { bytes: 0, ageSec: 0 }, control: { bytes: 0, ageSec: 0 } };
-  let waits = 0; // sample intervals in which the trickling upload sent nothing while the control's went on
   while (last.trickling.ageSec < MEASURE_AFTER_SEC) {
     await bartek.waitForTimeout(5000);
-    const before = last;
     last = { trickling: await received("Bartek"), control: await received("Celina") };
-    if (before.trickling.bytes > 0 && last.trickling.bytes === before.trickling.bytes && last.control.bytes - before.control.bytes > 200 * 1024) waits += 1;
     samples.push(`${last.trickling.ageSec.toFixed(0)} s: in call ${(last.trickling.bytes / 1024).toFixed(0)} KiB, outside ${(last.control.bytes / 1024).toFixed(0)} KiB`);
-    // one second of slack: the start of the track is an estimate on the server's clock
-    expect(last.trickling.bytes, `the trickling upload stays within ${TRICKLE_BYTES_PER_SECOND} B/s + one batch (${samples.join("; ")})`).toBeLessThanOrEqual(bound(last.trickling.ageSec + 1));
+    // The budget is shared by all of Bartek's tracks and never above TRICKLE_MAX; one request may go ahead of it. One second of
+    // slack: the start of the track is an estimate on the server's clock.
+    expect(last.trickling.bytes, `the trickling upload stays within ${TRICKLE_MAX} B/s + one request (${samples.join("; ")})`).toBeLessThanOrEqual(TRICKLE_MAX * (last.trickling.ageSec + 1) + TRICKLE_REQUEST_BYTES);
   }
-  // The control records faster than a trickle and uploads at the speed of the recording. The trickle sends in batches with pauses between
-  // them, so its total is lumpy (a ratio of the two totals depends on where the last batch fell): what shows the limit is that it paused
-  // while the control went on, and that it is behind the control at the end.
-  expect(last.control.bytes, `the control's recording is faster than a trickle and its upload is not limited (${samples.join("; ")})`).toBeGreaterThan(TRICKLE_BYTES_PER_SECOND * last.control.ageSec * 1.3);
-  expect(waits, `the trickling upload paused between batches while the control's went on (${samples.join("; ")})`).toBeGreaterThanOrEqual(1);
-  expect(last.trickling.bytes, `the call participant's upload is behind the control's (${samples.join("; ")})`).toBeLessThan(last.control.bytes);
+  // The control (outside the call) uploads at the speed of its recording; it is kept in the samples to compare by eye. Whether the
+  // trickle falls behind it depends on how fast the noise encodes against the budget, so only the bound and the request sizes are asserted.
+  expect(requestSizes.length, "the trickle keeps sending while the take runs").toBeGreaterThan(MEASURE_AFTER_SEC / 4);
+  expect(Math.max(...requestSizes), `every request during the take is at most ${TRICKLE_REQUEST_BYTES} bytes`).toBeLessThanOrEqual(TRICKLE_REQUEST_BYTES);
   await expect(uploadLine(bartek)).toHaveAttribute("data-mode", "trickle");
   test.info().annotations.push({ type: "upload samples", description: samples.join("; ") });
 

@@ -109,11 +109,9 @@ export class StudioController {
     }
     if (input.camera === null) {
       // The camera is gone for a moment (a take ended and the devices reopen): the studio stays wanted, so the fallback level and the
-      // loaded model stay, and the pipeline just has no picture until the camera is back.
-      if (this.engine && this.sourceId !== "") {
-        this.sourceId = "";
-        this.engine.setSource(null);
-      }
+      // loaded model stay. The source stays too: the pipeline's clone of the camera goes on delivering, so the picture does not stop between
+      // takes, and a new track of the same camera joins it when it comes back instead of restarting the source (`StudioPipeline.setSource`).
+      // A camera that is really gone ends the clone, and the worker stops reading it by itself.
       return;
     }
     if (!this.engine) this.start();

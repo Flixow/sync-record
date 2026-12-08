@@ -19,6 +19,7 @@ import {
   type TakeView,
   type TrackKind,
 } from "../../shared/protocol.js";
+import { recordingExtension } from "../../shared/recording-format.js";
 import { ApiError, SessionApi, publicApi, saveCredentials, type MembershipCode, type StoredCredentials } from "./api.js";
 import { describeError } from "./api-errors.js";
 import { Call, type CallSource, type CallTrackWish } from "./call.js";
@@ -41,7 +42,7 @@ import { muteAllNotice, muteNotice } from "./mute-notice.js";
 import { liveStorageLevel, minutesAt, recordingRate, type StorageLevel } from "./storage-math.js";
 import { decideCaptureMode } from "./support.js";
 import { TakeController, autoTakeDue, sameTake, takeNotice, type TakeFacts, type TakeNotice } from "./take-controller.js";
-import { uploadMode, type UploadMode } from "./upload-policy.js";
+import { UPLINK_SAMPLE_MS, UploadBudget, uploadMode, type UploadMode } from "./upload-policy.js";
 import { uploadsFromManifest, type ParticipantUpload } from "./upload-view-model.js";
 import { Uploader } from "./uploader.js";
 import { t } from "../i18n/index.js";
@@ -92,6 +93,11 @@ export type MicWarning = Exclude<LevelState, "ok">;
 
 /** Round trip recorded when the clock handshake could not run; the manifest treats it as "offset unknown". */
 export const UNKNOWN_RTT_MS = 1e9;
+/**
+ * Recording and upload progress changes with every chunk of every recorder and every upload request: the page shows it at most this
+ * often (ms) instead of running the whole `notify` (every listener and every sync) for each change (S-1160).
+ */
+export const PROGRESS_NOTIFY_MS = 1000;
 const LOCK_PREFIX = "syncrecord:session:";
 const IDLE_TAKE: TakeView = { number: 0, state: "idle", takeId: null, startedAtServerMs: null, endedAtServerMs: null };
 
@@ -217,6 +223,12 @@ export class Room implements DeviceSource {
   /** The recorded microphone turned out processed while the call capture was open: the call stays muted until headphones. */
   private processedLatch = false;
   private lastUploadMode: UploadMode = "full";
+  /** The shared trickle budget of every recording of this participant, fed by `sampleUplink` while trickling. */
+  private readonly uploadBudget = new UploadBudget();
+  private uplinkTimer: number | null = null;
+  private uplinkSampling = false;
+  /** A `notify` asked for by recording or upload progress, run once `PROGRESS_NOTIFY_MS` after the first such change (see `notifyProgress`). */
+  private progressTimer: number | null = null;
   private readonly studio: StudioController;
   private readonly mainMeter: MainThreadMeter | null;
   /** The studio recording that runs, if any: a recorder of its own, kept out of `recorders` so that nothing counts it as the take (ADR 0001, D17). */
@@ -261,7 +273,7 @@ export class Room implements DeviceSource {
     this.missingFeatures = this.mode === "unsupported" ? [...new Set([...missingForRecording, ...missingForCall])] : [];
     this.session.you = { participantId: creds.participantId, host: creds.host };
     this.api = new SessionApi(sid, creds.participantToken, (code) => this.onMembership(code));
-    this.uploader = new Uploader(this.api, { mode: () => this.uploadMode });
+    this.uploader = new Uploader(this.api, { mode: () => this.uploadMode, budget: () => this.uploadBudget.bytesPerSecond });
     this.clock = new ClockSync(() => this.api.clock());
     // Samples taken while recording go into every active recording, so a crash keeps them.
     this.clock.onSample = (sample) => {
@@ -289,7 +301,7 @@ export class Room implements DeviceSource {
       },
       onPeak: (peakDb, state) => this.onMicPeak(peakDb, state),
     });
-    this.uploader.subscribe(() => this.notify());
+    this.uploader.subscribe(() => this.notifyProgress());
     window.addEventListener("beforeunload", this.onBeforeUnload);
     document.addEventListener("visibilitychange", this.onVisibility);
     document.addEventListener("keydown", this.onKeyDown);
@@ -331,6 +343,10 @@ export class Room implements DeviceSource {
 
   notify(): void {
     if (this.disposed) return;
+    if (this.progressTimer !== null) {
+      window.clearTimeout(this.progressTimer); // this run shows the progress too
+      this.progressTimer = null;
+    }
     if (this.firstReadyAtMs === null && this.isHost && this.mode === "recorded" && this.isActive && this.missingToStartKeys.length === 0) this.firstReadyAtMs = this.env.now();
     this.call?.setHostView(this.isHost);
     for (const listener of this.listeners) listener();
@@ -343,6 +359,15 @@ export class Room implements DeviceSource {
     this.syncMicWatchTimer();
     this.syncStudio();
     void this.call?.sync(); // the recording path may have a new track (device change, take started, screen share on or off)
+  }
+
+  /** Progress of a recording or an upload: one `notify` within `PROGRESS_NOTIFY_MS` covers every change until then. */
+  private notifyProgress(): void {
+    if (this.progressTimer !== null || this.disposed) return;
+    this.progressTimer = window.setTimeout(() => {
+      this.progressTimer = null;
+      this.notify();
+    }, PROGRESS_NOTIFY_MS);
   }
 
   get isHost(): boolean {
@@ -752,9 +777,31 @@ export class Room implements DeviceSource {
 
   private syncUploadMode(): void {
     const mode = this.uploadMode;
+    this.syncUplinkSampling(mode === "trickle");
     if (mode === this.lastUploadMode) return;
     this.lastUploadMode = mode;
     this.uploader.refreshPolicy();
+  }
+
+  /** While trickling, the uplink is read every `UPLINK_SAMPLE_MS` and the shared upload budget follows it (upload-policy `UploadBudget`). */
+  private syncUplinkSampling(wanted: boolean): void {
+    if (wanted && this.uplinkTimer === null) {
+      this.uplinkTimer = window.setInterval(() => void this.sampleUplink(), UPLINK_SAMPLE_MS);
+    } else if (!wanted && this.uplinkTimer !== null) {
+      window.clearInterval(this.uplinkTimer);
+      this.uplinkTimer = null;
+    }
+  }
+
+  private async sampleUplink(): Promise<void> {
+    if (this.uplinkSampling || !this.call) return;
+    this.uplinkSampling = true;
+    try {
+      const sample = await this.call.uplinkSample();
+      if (sample && !this.disposed && this.uploadBudget.update(sample)) this.uploader.refreshPolicy();
+    } finally {
+      this.uplinkSampling = false;
+    }
   }
 
   // ---- events ------------------------------------------------------------
@@ -1368,7 +1415,7 @@ export class Room implements DeviceSource {
     if (recorder.kind === "audio" && !this.recovering) this.micLoss = null; // the microphone records again (a start of the take, or the Start button)
     if (recorder.kind === "camera") this.studio.noteCameraStart(recorder.recording.meta.startCallClientMs); // a studio segment is placed beside the frames this recording began with
     this.recordings = [...this.recordings, recorder.recording];
-    recorder.recording.onChange(() => this.notify());
+    recorder.recording.onChange(() => this.notifyProgress());
     this.uploader.add(recorder.recording);
   }
 
@@ -1751,7 +1798,7 @@ export class Room implements DeviceSource {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `${recording.meta.kind}-${new Date(recording.meta.startClientMs).toISOString().replace(/[:.]/g, "-")}.webm`;
+    link.download = `${recording.meta.kind}-${new Date(recording.meta.startClientMs).toISOString().replace(/[:.]/g, "-")}.${recordingExtension(recording.meta.mime)}`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
@@ -2073,7 +2120,7 @@ export class Room implements DeviceSource {
       }
       this.studioRecorder = recorder;
       this.recordings = [...this.recordings, recorder.recording];
-      recorder.recording.onChange(() => this.notify());
+      recorder.recording.onChange(() => this.notifyProgress());
       this.uploader.add(recorder.recording);
       this.notify();
     } catch (error) {
@@ -2143,6 +2190,8 @@ export class Room implements DeviceSource {
     this.offDeviceChange?.();
     void this.call?.leave();
     if (this.storageTimer !== null) window.clearInterval(this.storageTimer);
+    if (this.uplinkTimer !== null) window.clearInterval(this.uplinkTimer);
+    if (this.progressTimer !== null) window.clearTimeout(this.progressTimer);
     if (this.micWatchTimer !== null) window.clearInterval(this.micWatchTimer);
     if (this.resultsTimer !== null) window.clearTimeout(this.resultsTimer);
     if (this.uploadsTimer !== null) window.clearTimeout(this.uploadsTimer);

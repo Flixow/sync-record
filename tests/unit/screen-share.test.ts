@@ -38,4 +38,11 @@ describe("screen share controls", () => {
   it("asks the browser to leave out the in-bar window switch, so a new window is a new segment", () => {
     expect(displayCaptureOptions()).toMatchObject({ audio: false, surfaceSwitching: "exclude" });
   });
+
+  it("caps the capture: a Retina screen is scaled into 1920x1080 and taken at no more than 30 fps", () => {
+    const video = displayCaptureOptions().video as MediaTrackConstraints;
+    expect(video.width).toEqual({ max: 1920 });
+    expect(video.height).toEqual({ max: 1080 });
+    expect((video.frameRate as ConstrainDoubleRange).max).toBeLessThanOrEqual(30);
+  });
 });
