@@ -7,6 +7,7 @@ import type { PostProduction } from "./index.js";
 import { mixIsStale } from "./conform.js";
 import { freeBytes } from "./jobs.js";
 import { TRANSCRIPT_FILE, TRANSCRIPT_PARTIAL_FILE } from "./transcribe.js";
+import { projectOutputs } from "./outputs.js";
 import { layoutSources, resolveScenes } from "./layout-plan.js";
 import { microphoneLevels } from "./mic-levels.js";
 import { parseScenes, readScenes, saveScenes } from "./scenes-store.js";
@@ -133,6 +134,7 @@ export async function postRoutes(post: PostProduction, http: Http, req: Incoming
     http.json(res, 200, {
       project,
       mixStale,
+      outputs: await projectOutputs(project, post.store.dir(sid), post.config.ffprobePath),
       jobs: post.jobs.list(sid).slice(0, 30),
       disk: { freeBytes: free, minFreeBytes: post.config.post.minFreeBytes },
       settings: { renderCalibration: post.jobs.calibration.value(), loudnessLufs: post.config.post.loudnessLufs, truePeakDb: post.config.post.truePeakDb, retention: post.config.post.retention, autoPrepare: post.config.post.autoPrepare, studioRender: post.config.post.studio !== null, llm: post.config.post.llm !== null, llmRemote: post.config.post.llm !== null && llmTransport(post.config.post.llm.url ?? "")?.local !== true },

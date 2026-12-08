@@ -1,4 +1,6 @@
+import { readdir } from "node:fs/promises";
 import { cpus as hostCpus } from "node:os";
+import { EMPTY_TRANSCRIPT, type JobRecord } from "../../shared/project.js";
 import type { Config } from "../config.js";
 import type { Storage } from "../storage/index.js";
 import { FasterWhisperEngine, type AsrEngine } from "./asr.js";
@@ -47,7 +49,40 @@ export class PostProduction {
       transcribe: this.withProposals(transcribeHandler({ config, store: this.store, engine: this.asr, cpus: count })),
     };
     this.jobs = new JobRunner(config.post, handlers, count);
-    this.ready = this.jobs.init();
+    this.jobs.settleFailure = (job) => this.writeFailure(job.sid, job.kind, job.error ?? `${job.kind} failed`);
+    this.ready = this.jobs.init().then(() => this.reconcileStages());
+  }
+
+  /** The stage of project.json a preparation job writes (the page reads the stage, not the job). */
+  private static readonly STAGE_OF: Readonly<Record<string, "conform" | "transcript">> = { conform: "conform", transcribe: "transcript" };
+
+  /**
+   * A preparation job that failed leaves its stage "failed" with the reason, also when the handler could not write it (the disk was full for
+   * a moment) and when a restart gave up on the job: before this, the stage then said "running" for ever and the page waited for nothing.
+   */
+  private async writeFailure(sid: string, kind: string, message: string): Promise<void> {
+    const stage = PostProduction.STAGE_OF[kind];
+    if (!stage) return;
+    const error = message.slice(0, 300);
+    await this.store.update(sid, (project) => {
+      if (project[stage].status !== "running") return;
+      if (stage === "transcript") project.transcript = { ...EMPTY_TRANSCRIPT, status: "failed", atMs: Date.now(), error };
+      else project.conform = { status: "failed", atMs: Date.now(), error, wallMs: null };
+    });
+  }
+
+  /** After a start: a stage that says "running" while no job of it is queued or running was cut off by the restart (its job was lost). */
+  private async reconcileStages(): Promise<void> {
+    const sids = await readdir(this.config.post.dir).catch(() => [] as string[]);
+    for (const sid of sids) {
+      const project = await this.store.get(sid).catch(() => null);
+      if (!project) continue;
+      const active = new Set(this.jobs.list(sid).filter((job) => job.status === "queued" || job.status === "running").map((job) => job.kind));
+      for (const [kind, stage] of Object.entries(PostProduction.STAGE_OF)) {
+        if (project[stage].status !== "running" || active.has(kind)) continue;
+        await this.writeFailure(sid, kind, "interrupted: the server restarted while this step ran").catch((error: unknown) => console.error(`project ${sid}: the interrupted ${kind} could not be marked failed: ${error instanceof Error ? error.message : String(error)}`));
+      }
+    }
   }
 
   /** After a transcript is written the rules propose 2 or 3 shorts at once (pure computation, no model), so the Shorts step opens with cards. */

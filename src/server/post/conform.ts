@@ -304,7 +304,7 @@ export function conformHandler(deps: ConformDeps) {
     } catch (error) {
       await deps.store.update(sid, (draft) => {
         draft.conform = { status: "failed", atMs: Date.now(), error: error instanceof Error ? error.message.slice(0, 300) : "conform failed", wallMs: null };
-      }).catch(() => undefined);
+      }).catch((writeError: unknown) => console.error(`conform of ${sid}: the failure could not be written now (the job queue writes it again): ${writeError instanceof Error ? writeError.message : String(writeError)}`));
       throw error;
     }
   };

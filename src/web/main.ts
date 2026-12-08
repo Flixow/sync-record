@@ -4,6 +4,7 @@ import "./styles-shorts-stage.css";
 import "./styles-shorts-board.css";
 import { ApiError, SessionApi, forgetCredentials, loadCredentials, saveCredentials, type StoredCredentials } from "./lib/api.js";
 import { inviteOpensJoinForm } from "./lib/invite-reentry.js";
+import { MediaTokenKeeper } from "./lib/media-token.js";
 import { LocalRecording } from "./lib/opfs.js";
 import { takeHandedOffChoice } from "./lib/prejoin.js";
 import { ProjectApi } from "./lib/project-api.js";
@@ -82,21 +83,31 @@ async function renderProject(sid: string, ticket: number): Promise<void> {
   }
   // Visiting the page renews the host token (sliding expiry), as the room page does.
   let token = credentials.participantToken;
-  let mediaToken = "";
   try {
     token = (await new SessionApi(sid, token).view()).renewedToken;
     saveCredentials(sid, { ...credentials, participantToken: token });
   } catch {
     // the project calls report an expired token themselves
   }
-  try {
-    mediaToken = (await new SessionApi(sid, token).mediaToken()).mediaToken;
-  } catch {
-    // without it the media URLs are refused; the project calls report the cause
+  // The media token lasts hours and a project page stays open for days: the keeper renews it before it runs out and retries a failed request,
+  // so media URLs built later are valid. A failure of the first request does not block the page: the player shows it and its retry asks again.
+  const api = new SessionApi(sid, token);
+  const mediaTokens = new MediaTokenKeeper(() => api.mediaToken());
+  await mediaTokens.refresh();
+  if (ticket !== rendering) {
+    mediaTokens.dispose();
+    return;
   }
-  if (ticket !== rendering) return;
-  const view = projectView(new ProjectApi(sid, token, mediaToken));
-  disposeProject = view.dispose;
+  const onVisible = (): void => {
+    if (document.visibilityState === "visible") mediaTokens.wake();
+  };
+  document.addEventListener("visibilitychange", onVisible);
+  const view = projectView(new ProjectApi(sid, token, mediaTokens));
+  disposeProject = () => {
+    view.dispose();
+    document.removeEventListener("visibilitychange", onVisible);
+    mediaTokens.dispose();
+  };
   show(view.el);
 }
 

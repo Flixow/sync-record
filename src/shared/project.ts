@@ -127,6 +127,31 @@ export interface ProjectFile {
   startNotes?: StartNote[];
 }
 
+/** Why an output of the preparation is not usable. */
+export type OutputProblem = "not_made" | "missing" | "unreadable" | "wrong_duration" | "empty";
+
+/** What the server found on disk for one output, when the project was served. */
+export interface OutputCheck {
+  ok: boolean;
+  /** Null when `ok`. `not_made`: the stage has not written it yet (no failure). */
+  problem: OutputProblem | null;
+  /** What the file measures (the mix: seconds of audio; the transcript: null). */
+  durationSec: number | null;
+  /** What it should measure (the mix: the project length). */
+  expectedSec: number | null;
+}
+
+/**
+ * The outputs of the preparation as the server verified them on disk (`GET /project`): the preview mix exists and is as long as the project,
+ * the transcript exists and parses with as many words as the project says. `ready` is what the page may call "the episode is ready"; the stage
+ * statuses in project.json only say a job ended.
+ */
+export interface ProjectOutputs {
+  mix: OutputCheck;
+  transcript: OutputCheck & { words: number | null };
+  ready: boolean;
+}
+
 export const EMPTY_TRANSCRIPT: TranscriptState = { status: "none", lang: null, engine: null, model: null, wordCount: 0, atMs: null, wallMs: null, error: null };
 
 export interface JobRecord {

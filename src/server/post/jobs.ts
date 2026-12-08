@@ -89,6 +89,12 @@ export class JobRunner {
   onFailed: ((job: JobRecord) => void) | null = null;
   /** Called once when a job ends as done (the telemetry hook). */
   onDone: ((job: JobRecord) => void) | null = null;
+  /**
+   * Awaited whenever a job ends as failed, before the failure is stored: by a handler's error and by a restart that gives up on a job that
+   * was interrupted too often. The owner writes the failure where the page reads the stage (project.json), so a stage never stays
+   * "running" for a job that is over.
+   */
+  settleFailure: ((job: JobRecord) => Promise<void>) | null = null;
   /** What this server measured of its own renders: the estimate of a render is multiplied by it. */
   readonly calibration: Calibration;
   private readonly listeners = new Map<string, Set<(jobs: JobRecord[]) => void>>();
@@ -143,6 +149,7 @@ export class JobRunner {
         job.status = "failed";
         job.error = `interrupted by a restart of the collector ${job.attempts} times`;
         job.endedAtMs = Date.now();
+        await this.settle(job);
       } else {
         job.status = "queued";
         job.stage = "resumed after a restart";
@@ -400,6 +407,7 @@ export class JobRunner {
           this.endStage(job, Date.now());
           job.error = error instanceof Error ? error.message.slice(0, 500) : "job failed";
           if (error instanceof JobFailure) job.reason = error.reason;
+          await this.settle(job);
           this.onFailed?.(job);
         }
       }
@@ -412,6 +420,15 @@ export class JobRunner {
       this.changed(job.sid, true);
     });
     this.running.set(job.id, { controller, done });
+  }
+
+  /** Runs `settleFailure`; its own failure is logged and never hides the job's. */
+  private async settle(job: JobRecord): Promise<void> {
+    try {
+      await this.settleFailure?.(job);
+    } catch (error) {
+      console.error(`job ${job.id} (${job.kind}) of ${job.sid}: the failure could not be written to the project: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** Adds the time of the stage that ends now to `stageMs`. */

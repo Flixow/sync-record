@@ -225,7 +225,7 @@ export function transcribeHandler(deps: TranscribeDeps) {
       const message = error instanceof Error ? error.message : String(error);
       await deps.store.update(sid, (draft) => {
         draft.transcript = { ...EMPTY_TRANSCRIPT, status: "failed", atMs: Date.now(), error: message };
-      }).catch(() => undefined);
+      }).catch((writeError: unknown) => console.error(`transcript of ${sid}: the failure could not be written now (the job queue writes it again): ${writeError instanceof Error ? writeError.message : String(writeError)}`));
       throw error;
     } finally {
       await session?.close();

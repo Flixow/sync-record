@@ -62,7 +62,7 @@ export function layoutPanel(api: ProjectApi, stg: Stage, project: ProjectFile, s
   // ---- the preview, above the player ---------------------------------------------------------------------------------
   const sources = sceneSources(api, project, state.sources);
   const withStudio = projectHasStudio(project);
-  const preview = layoutPreview(stg, [...sources, ...(withStudio ? studioSources(api, project, sources) : [])], { scenes: state.scenes, aspect: state.aspect, background: state.background });
+  const preview = layoutPreview(stg, [...sources, ...(withStudio ? studioSources(api, project, sources) : [])], { scenes: state.scenes, aspect: state.aspect, background: state.background }, { renewUrl: (url) => api.retryMediaUrl(url) });
   const previewLabel = h("p", { class: "hint", "data-testid": "pj-lay-preview-label" }, t("pj.lay.preview"));
   stg.previewSlot.replaceChildren(previewLabel, preview.el);
   // the captions and the hook card of a short that plays are drawn over the picture, from the same layout the render burns in

@@ -10,6 +10,7 @@ import { EditState } from "../lib/edit-state.js";
 import { FollowSwitch } from "../lib/follow-scroll.js";
 import { jobPercent } from "../lib/jobs-view.js";
 import { historyKey } from "../lib/keys.js";
+import { isBenignPlayError, watchMedia } from "../lib/media-watch.js";
 import type { EdlFile, ProjectApi } from "../lib/project-api.js";
 import { attachSkipPlayer, type SkipPlayer } from "../lib/skip-player.js";
 import { ACTIVE_JOB } from "../lib/shorts-model.js";
@@ -117,7 +118,9 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile, opt
   const edit = new EditState(api, durationMs, saved);
   // the mix is addressed with the time of its last preparation, so that a prepared-again file is not taken from the cache
   const mediaOf = (current: ProjectFile): string | null => (current.mixProxy ? `${api.mediaUrl(current.mixProxy)}&v=${current.conform.atMs ?? 0}` : null);
+  const mediaKey = (current: ProjectFile): string | null => (current.mixProxy ? `${current.mixProxy}|${current.conform.atMs ?? 0}` : null);
   let media = mediaOf(project);
+  let mediaId = mediaKey(project);
   const audio = h("audio", { controls: true, preload: "metadata", "data-testid": "pj-player", src: media ?? undefined });
   const player = attachSkipPlayer(audio, () => edit.edl);
   const listeners = new Set<(ms: number) => void>();
@@ -262,7 +265,8 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile, opt
     clipIndex = 0;
     setClip(mine);
     showPreview();
-    void audio.play().catch(() => {
+    void audio.play().catch((error) => {
+      reportPlayError(error);
       if (clip === mine) holdHere();
     });
   }
@@ -277,7 +281,7 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile, opt
     setClip(null);
     moveTo(0);
     showPreview();
-    void audio.play().catch(() => undefined);
+    void audio.play().catch(reportPlayError);
   }
 
   /** The Shorts step's transport: play the held short from where it stands, from its start when it stands at its end. */
@@ -294,7 +298,10 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile, opt
     clipIndex = start.index;
     setClip({ ...current, held: false });
     moveTo(start.ms);
-    void audio.play().catch(() => holdHere());
+    void audio.play().catch((error) => {
+      reportPlayError(error);
+      holdHere();
+    });
   }
 
   function pauseShort(): void {
@@ -491,6 +498,56 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile, opt
   const previewSlot = h("div", { "data-sp-slot": "" });
   // the box: the layout preview, the frame of the file and its messages, and the render's badge share one place; the view decides which is shown
   const box = h("div", { class: "sp-box" }, previewSlot, sp.frame, sp.badge);
+  // The player says what it is doing: a mix that is still loading or that did not load must not look like an empty recording (0:00 / 0:00).
+  const stateText = h("span", {});
+  const retryButton = h("button", { type: "button", class: "btn btn-small", hidden: true, "data-testid": "pj-player-retry", onclick: () => void retryPlayer() }, t("pj.player.retry"));
+  const playerState = h("div", { class: "media-state", role: "status", "data-state": "ok", "data-testid": "pj-player-state" }, stateText, retryButton);
+  const watch = watchMedia(audio, (state) => {
+    playerState.dataset.state = state;
+    stateText.textContent = state === "loading" ? t("pj.player.loading") : state === "failed" ? t("pj.player.failed") : "";
+    retryButton.hidden = state !== "failed";
+  });
+  if (media !== null) watch.monitor.start();
+
+  /** Loads `url` into the player and puts the playhead back at `at` once the metadata is there. */
+  function loadAudio(url: string, at: number): void {
+    watch.monitor.start();
+    audio.src = url;
+    audio.addEventListener(
+      "loadedmetadata",
+      () => {
+        audio.currentTime = at;
+      },
+      { once: true },
+    );
+    audio.addEventListener("loadedmetadata", syncHeld, { once: true });
+  }
+
+  let retrying = false;
+  /** Loads the mix again, also from the same address: with a renewed media token when the server refused the old one. */
+  async function retryPlayer(): Promise<void> {
+    const current = audio.getAttribute("src");
+    if (!current || retrying) return;
+    retrying = true;
+    const id = mediaId;
+    const at = audio.currentTime;
+    watch.monitor.start();
+    try {
+      const url = await api.retryMediaUrl(current);
+      // the mix was replaced while the token was being checked: the new copy is already loading
+      if (disposed || id !== mediaId) return;
+      media = url;
+      loadAudio(url, at);
+    } finally {
+      retrying = false;
+    }
+  }
+
+  /** A refused `play()` that is not the person's pause or the browser waiting for a click means the mix cannot play. */
+  function reportPlayError(error: unknown): void {
+    if (media !== null && !isBenignPlayError(error)) watch.monitor.fail();
+  }
+
   const el = h(
     "div",
     { class: "stack", "data-testid": "pj-stage", "data-sp-view": "none" },
@@ -498,6 +555,7 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile, opt
     sp.head,
     sp.under,
     audio,
+    playerState,
     noMedia,
     h("div", { class: "row editor-status" }, position, kept, h("div", { class: "row editor-toolbar", role: "toolbar", "aria-label": t("pj.ed.title") }, undoButton, redoButton), saveStatus),
     tl.el,
@@ -540,23 +598,19 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile, opt
         pictures = seen;
         sp.show(shortOpen, jobs);
       }
+      // the URL carries the token, which is renewed over time: the copy is the same while its file and preparation time are
+      const key = mediaKey(next);
+      if (key === mediaId) return;
+      mediaId = key;
       const url = mediaOf(next);
-      if (url === media) return;
       media = url;
       const at = audio.currentTime;
       // the new copy is a new picture: the held short is posed again once it is loaded (after the player has gone back to where it was)
       poseSig = "";
       if (url) {
-        audio.src = url;
-        audio.addEventListener(
-          "loadedmetadata",
-          () => {
-            audio.currentTime = at;
-          },
-          { once: true },
-        );
-        audio.addEventListener("loadedmetadata", syncHeld, { once: true });
+        loadAudio(url, at);
       } else {
+        watch.monitor.idle();
         audio.pause();
         audio.removeAttribute("src");
         audio.load();
@@ -596,6 +650,7 @@ export function stage(api: ProjectApi, project: ProjectFile, saved: EdlFile, opt
       player.dispose();
       tl.dispose();
       edit.dispose();
+      watch.dispose();
       audio.pause();
       audio.removeAttribute("src");
       setChildren(el);

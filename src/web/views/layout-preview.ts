@@ -15,6 +15,12 @@ import { studioLookId } from "../../shared/studio-scene.js";
 import { h } from "../lib/dom.js";
 import { t } from "../i18n/index.js";
 import type { Stage } from "./stage.js";
+import { watchMedia, type MediaState, type MediaWatch } from "../lib/media-watch.js";
+
+export interface PreviewOptions {
+  /** The URL of a video that failed, ready to load again: with the current media token (`ProjectApi.retryMediaUrl`). */
+  renewUrl: (url: string) => Promise<string>;
+}
 
 /** The long edge of the preview canvas in CSS pixels. */
 export const PREVIEW_LONG_EDGE = 640;
@@ -74,6 +80,8 @@ interface Entry {
   layers: Layers | null;
   /** A second copy of the picture for a blurred background, made when one is first needed. */
   backdrop: HTMLVideoElement | null;
+  /** What the tile's pictures report while they load (null: the source has no picture). */
+  label: TileLabel | null;
 }
 
 declare global {
@@ -101,23 +109,110 @@ function makeVideo(src: string, testId: string, className: string): HTMLVideoEle
   return video;
 }
 
+/** One video of a tile, with what the browser reports of its loading. */
+interface TrackedVideo {
+  video: HTMLVideoElement;
+  watch: MediaWatch;
+  state: MediaState;
+  /** A picture that waits for its turn (a studio segment) is reported only when it failed, not while it has not loaded yet. */
+  quiet: boolean;
+}
+
+interface TileLabel {
+  /** Starts reporting on `video`, which already has its source. */
+  track(video: HTMLVideoElement, quiet: boolean): void;
+  /** The tile is on the canvas at `css` (its box), or not on it (null): the label is shown over a visible tile only. */
+  place(css: Pick<CSSStyleDeclaration, "left" | "top" | "width" | "height"> | null): void;
+  dispose(): void;
+}
+
+/**
+ * The label over a tile whose picture is loading or did not load, so a black tile is never mistaken for a silent camera. A tile of several
+ * videos (a studio look) reports the worst of them; its retry loads every failed one again, from a URL with the current media token.
+ */
+function tileLabel(sourceId: string, renewUrl: (url: string) => Promise<string>, layer: HTMLElement): TileLabel {
+  const videos: TrackedVideo[] = [];
+  let shown = false;
+  const text = h("span", {});
+  const retry = h("button", { type: "button", class: "btn btn-small", "data-testid": "pj-lay-video-retry", onclick: (event: Event) => {
+    // the canvas toggles playback on a click; this one is only for the retry
+    event.stopPropagation();
+    void retryAll();
+  } }, t("pj.lay.video.retry"));
+  const el = h("div", { class: "lay-vstate", role: "status", hidden: true, "data-state": "ok", "data-source": sourceId, "data-testid": "pj-lay-video-state" }, text, retry);
+  layer.append(el);
+
+  function paint(): void {
+    const state: MediaState = videos.some((entry) => entry.state === "failed") ? "failed" : videos.some((entry) => !entry.quiet && entry.state === "loading") ? "loading" : "ok";
+    el.dataset.state = state;
+    text.textContent = state === "loading" ? t("pj.lay.video.loading") : state === "failed" ? t("pj.lay.video.failed") : "";
+    retry.hidden = state !== "failed";
+    el.hidden = !shown || state === "ok";
+  }
+
+  async function retryAll(): Promise<void> {
+    const failed = videos.filter((entry) => entry.state === "failed");
+    for (const entry of failed) entry.watch.monitor.start();
+    await Promise.all(
+      failed.map(async (entry) => {
+        const current = entry.video.getAttribute("src");
+        if (current) entry.video.src = await renewUrl(current);
+      }),
+    );
+  }
+
+  return {
+    track(video, quiet) {
+      const entry: TrackedVideo = {
+        video,
+        quiet,
+        state: "ok",
+        watch: watchMedia(video, (state) => {
+          entry.state = state;
+          paint();
+        }),
+      };
+      entry.watch.monitor.start();
+      videos.push(entry);
+      paint();
+    },
+    place(css) {
+      shown = css !== null;
+      if (css) Object.assign(el.style, { left: css.left, top: css.top, width: css.width, height: css.height });
+      paint();
+    },
+    dispose() {
+      for (const entry of videos) entry.watch.dispose();
+      el.remove();
+    },
+  };
+}
+
 /**
  * The picture of the program as the browser draws it: a container with the canvas's aspect ratio, a background and one
  * <video> per source positioned by the same tiles the renderer uses (`computeTiles`, `tileCss`). The videos play the
  * proxies and follow the audio element; every scene boundary only changes where they sit.
  */
-export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: PreviewState): LayoutPreview {
+export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: PreviewState, options: PreviewOptions): LayoutPreview {
   const { audio } = stage;
   let state = initial;
   const entries = new Map<string, Entry>();
   const container = h("div", { class: "lay-canvas", "data-testid": "pj-lay-canvas", role: "img", "aria-label": t("pj.lay.preview") });
   const backdropLayer = h("div", { class: "lay-backdrop" });
   container.append(backdropLayer);
+  const statesLayer = h("div", { class: "lay-states" });
+  container.append(statesLayer);
   for (const source of sources) {
+    const label = source.video ? tileLabel(source.id, options.renewUrl, statesLayer) : null;
+    const track = (video: HTMLVideoElement, quiet: boolean): HTMLVideoElement => {
+      label?.track(video, quiet);
+      return video;
+    };
     if (source.studio !== undefined) {
       const layers: Layers = {
-        raw: source.video ? makeVideo(source.video, "pj-lay-look-cam", "lay-look-video") : null,
-        segments: source.studio.segments.map((segment) => ({ ...segment, video: makeVideo(segment.video, "pj-lay-look-seg", "lay-look-video") })),
+        raw: source.video ? track(makeVideo(source.video, "pj-lay-look-cam", "lay-look-video"), false) : null,
+        // a studio picture waits for its window: it is reported only when it cannot be loaded
+        segments: source.studio.segments.map((segment) => ({ ...segment, video: track(makeVideo(segment.video, "pj-lay-look-seg", "lay-look-video"), true) })),
       };
       for (const segment of layers.segments) {
         segment.video.hidden = true;
@@ -126,18 +221,18 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
       const box = h("div", { class: "lay-tile lay-look", "data-testid": "pj-lay-look", "data-source": source.id, "data-via": "camera" }, h("div", { class: "lay-look-stage" }, ...[layers.raw, ...layers.segments.map((segment) => segment.video)].filter((video): video is HTMLVideoElement => video !== null)));
       box.hidden = true;
       container.append(box);
-      entries.set(source.id, { source, tile: box, backdrop: null, layers });
+      entries.set(source.id, { source, tile: box, backdrop: null, layers, label });
       continue;
     }
     const tile = source.card !== undefined
       ? makeCard(source.card)
       : source.video
-      ? makeVideo(source.video, "pj-lay-video", "lay-tile")
+      ? track(makeVideo(source.video, "pj-lay-video", "lay-tile"), false)
       : h("div", { class: "lay-tile lay-empty", "data-testid": "pj-lay-empty" }, source.name);
     tile.dataset.source = source.id;
     tile.hidden = true;
     container.append(tile);
-    entries.set(source.id, { source, tile, backdrop: null, layers: null });
+    entries.set(source.id, { source, tile, backdrop: null, layers: null, label });
   }
 
   let appliedScene: Scene | null = null;
@@ -221,11 +316,13 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
       }
       entry.tile.style.zIndex = String(index + 1);
       entry.tile.hidden = false;
+      entry.label?.place(css);
       for (const video of videosOf(entry)) shown.add(video);
     });
     for (const [id, entry] of entries) {
       if (placed.has(id)) continue;
       entry.tile.hidden = true;
+      entry.label?.place(null);
       for (const video of videosOf(entry)) if (!video.paused) video.pause();
     }
     // a blurred background is the featured picture, as the renderer draws it
@@ -376,6 +473,7 @@ export function layoutPreview(stage: Stage, sources: PreviewSource[], initial: P
       for (const type of ["play", "pause", "seeked", "ratechange"]) audio.removeEventListener(type, onAudio);
       resize.disconnect();
       for (const entry of entries.values()) {
+        entry.label?.dispose();
         for (const video of [...videosOf(entry), entry.backdrop]) {
           if (video instanceof HTMLVideoElement) {
             video.pause();
