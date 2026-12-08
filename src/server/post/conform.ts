@@ -10,6 +10,7 @@ import { boostFilter, microphoneLevels } from "./mic-levels.js";
 import { parseMeasuredLufs, previewGainDb, PREVIEW_TARGET_LUFS } from "./preview-loudness.js";
 import type { JobContext } from "./jobs.js";
 import type { ProjectStore } from "./projects.js";
+import { startWorker, workerError } from "./worker.js";
 
 const run = promisify(execFile);
 
@@ -161,47 +162,36 @@ export interface ConformDeps {
 /**
  * One pass over the conformed audio that writes the waveform peaks (the largest absolute sample of every 10 ms, one
  * unsigned byte) and the level track (RMS of every 20 ms in dBFS, one signed byte) that voice activity detection,
- * silence trimming and speaker switching read.
+ * silence trimming and speaker switching read. The per-sample loop runs in a worker thread (analysis-worker.ts): on the
+ * event loop it held every request for seconds per track. `leadMs` of silence goes in front: the track starts that far
+ * into the project, and peaks and levels always cover the project timeline from 0.
  */
-async function writeAnalysis(ctx: JobContext, deps: ConformDeps, flac: string, peaksOut: string, levelsOut: string): Promise<void> {
-  const peakWindow = CONFORM_SAMPLE_RATE / PEAKS_PER_SECOND;
-  const levelWindow = (CONFORM_SAMPLE_RATE * LEVEL_FRAME_MS) / 1000;
-  const peaks: number[] = [];
-  const levels: number[] = [];
-  let leftover: Buffer = Buffer.alloc(0);
-  let peak = 0;
-  let peakCount = 0;
-  let squares = 0;
-  let levelCount = 0;
-  const level = (): number => Math.max(LEVEL_FLOOR_DB, Math.min(0, Math.round(10 * Math.log10(squares / levelCount / 32768 ** 2 + 1e-12))));
-  const consume = (chunk: Buffer): void => {
-    const data = leftover.length > 0 ? Buffer.concat([leftover, chunk]) : chunk;
-    const whole = data.length - (data.length % 2);
-    for (let offset = 0; offset < whole; offset += 2) {
-      const sample = data.readInt16LE(offset);
-      const value = Math.abs(sample);
-      if (value > peak) peak = value;
-      squares += sample * sample;
-      peakCount += 1;
-      levelCount += 1;
-      if (peakCount === peakWindow) {
-        peaks.push(Math.min(255, Math.round((peak / 32768) * 255)));
-        peak = 0;
-        peakCount = 0;
-      }
-      if (levelCount === levelWindow) {
-        levels.push(level());
-        squares = 0;
-        levelCount = 0;
-      }
-    }
-    leftover = data.subarray(whole);
-  };
-  await runTool(ctx, deps.config.ffmpegPath, ["-nostdin", "-hide_banner", "-loglevel", "error", "-i", flac, "-ac", "1", "-ar", String(CONFORM_SAMPLE_RATE), "-f", "s16le", "-"], { onStdout: consume });
-  if (peakCount > 0) peaks.push(Math.min(255, Math.round((peak / 32768) * 255)));
-  if (levelCount > 0) levels.push(level());
-  await writeAtomic(peaksOut, Uint8Array.from(peaks));
-  await writeAtomic(levelsOut, Int8Array.from(levels));
+async function writeAnalysis(ctx: JobContext, deps: ConformDeps, flac: string, peaksOut: string, levelsOut: string, leadMs = 0): Promise<void> {
+  const worker = startWorker("analysis-worker", { leadPeaks: Math.round((leadMs * PEAKS_PER_SECOND) / 1000), leadLevels: Math.round(leadMs / LEVEL_FRAME_MS) });
+  try {
+    const answer = new Promise<{ peaks: Uint8Array; levels: Int8Array }>((resolve, reject) => {
+      worker.once("message", (message: { failed?: true; error?: string; code?: string; result?: { peaks: Uint8Array; levels: Int8Array } }) => {
+        if (message.failed || !message.result) reject(workerError({ error: message.error ?? "analysis failed", ...(message.code === undefined ? {} : { code: message.code }) }));
+        else resolve(message.result);
+      });
+      worker.once("error", reject);
+      worker.once("exit", (code) => reject(new Error(`analysis worker exited with code ${code}`)));
+    });
+    // a failed ffmpeg ends the worker before it answers: that rejection is the ffmpeg error's echo, not a second failure to report
+    answer.catch(() => undefined);
+    // the chunks are copied into buffers of their own and moved to the worker, never shared with the stream's pool
+    const consume = (chunk: Buffer): void => {
+      const own = chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
+      worker.postMessage({ chunk: own }, [own as ArrayBuffer]);
+    };
+    await runTool(ctx, deps.config.ffmpegPath, ["-nostdin", "-hide_banner", "-loglevel", "error", "-i", flac, "-ac", "1", "-ar", String(CONFORM_SAMPLE_RATE), "-f", "s16le", "-"], { onStdout: consume });
+    worker.postMessage({ end: true });
+    const { peaks, levels } = await answer;
+    await writeAtomic(peaksOut, peaks);
+    await writeAtomic(levelsOut, levels);
+  } finally {
+    await worker.terminate();
+  }
 }
 
 async function writeAtomic(file: string, data: Uint8Array | Int8Array): Promise<void> {

@@ -1,8 +1,11 @@
+import { stat } from "node:fs/promises";
+import path from "node:path";
 import { CARD_SIZE, cardSourceId, type LayoutSource } from "../../shared/layout.js";
 import { LEVEL_FLOOR_DB, type ProjectFile, type ProjectSource } from "../../shared/project.js";
 import { hasStudio, type SceneLook } from "../../shared/studio-scene.js";
-import { applyOverrides, mergeScenes, planScenes, type ActivityTrack, type Scene, type ScenePlan } from "../../shared/scenes.js";
+import { applyOverrides, mergeScenes, type ActivityTrack, type Scene, type SceneParams, type ScenePlan } from "../../shared/scenes.js";
 import { microphoneLevels } from "./mic-levels.js";
+import { runWorker } from "./worker.js";
 
 const isPicture = (source: ProjectSource): boolean => source.hasVideo && Boolean(source.width) && Boolean(source.height) && (source.kind === "camera" || source.kind === "screen");
 
@@ -105,12 +108,58 @@ export async function activityTracks(project: ProjectFile, dir: string): Promise
   return out;
 }
 
+/** Automatic plans kept in memory (a few projects open at once, each with a parameter or two being tried). */
+const AUTO_PLANS_KEPT = 8;
+const autoPlans = new Map<string, Promise<Scene[]>>();
+
+/**
+ * What the automatic plan of a project is made from: the sources (which pictures, which microphone belongs to which), the length, the
+ * parameters and the level tracks as they are on disk (a new conform writes new files). A missing level file throws ENOENT: not prepared.
+ */
+async function autoPlanKey(project: ProjectFile, dir: string, params: SceneParams): Promise<string> {
+  const levels = await Promise.all(
+    project.sources
+      .filter((source) => source.audio !== null)
+      .map(async (source) => {
+        const info = await stat(path.join(dir, source.audio?.levels ?? ""));
+        return `${source.audio?.levels}:${info.size}:${info.mtimeMs}`;
+      }),
+  );
+  const sources = project.sources.map((source) => [source.id, source.participantId, source.kind, source.segment, source.offsetMs, source.timelineDurationMs, source.hasVideo, source.width, source.height]);
+  return JSON.stringify([dir, project.durationMs, sources, levels, params]);
+}
+
+/**
+ * The automatic scene plan (`planScenes`) of the project: computed in a worker thread, never on the event loop, and kept per level tracks and
+ * parameters, so reading the scenes again or saving a manual override does not plan the whole recording again. Requests for the same plan
+ * while it is being computed share the computation. Empty when nothing can be featured.
+ */
+export async function autoScenes(project: ProjectFile, dir: string, params: SceneParams): Promise<Scene[]> {
+  const key = await autoPlanKey(project, dir, params);
+  let plan = autoPlans.get(key);
+  if (plan) {
+    autoPlans.delete(key);
+  } else {
+    const computing = runWorker<Scene[]>("scenes-worker", { project, dir, params });
+    computing.catch(() => {
+      if (autoPlans.get(key) === computing) autoPlans.delete(key);
+    });
+    plan = computing;
+  }
+  autoPlans.set(key, plan);
+  for (const old of autoPlans.keys()) {
+    if (autoPlans.size <= AUTO_PLANS_KEPT) break;
+    autoPlans.delete(old);
+  }
+  // the kept plan is shared: every caller gets its own copy to layer overrides on
+  return structuredClone(await plan);
+}
+
 /** Scenes of the whole recording on the project timeline: the automatic plan with the manual overrides on top. */
 export async function resolveScenes(project: ProjectFile, dir: string, plan: ScenePlan): Promise<Scene[]> {
-  const tracks = await activityTracks(project, dir);
-  if (tracks.length === 0) return [];
-  const scenes = applyOverrides(planScenes(tracks, project.durationMs, plan.params), plan.overrides, plan.splits);
-  return withDefaultLook(scenes, hasStudio(project.sources), plan.splits);
+  const auto = await autoScenes(project, dir, plan.params);
+  if (auto.length === 0) return [];
+  return withDefaultLook(applyOverrides(auto, plan.overrides, plan.splits), hasStudio(project.sources), plan.splits);
 }
 
 /**

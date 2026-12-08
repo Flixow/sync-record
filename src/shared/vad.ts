@@ -43,8 +43,21 @@ export interface Segment {
 
 export function noiseFloorDb(levels: ArrayLike<number>, percentile: number): number {
   if (levels.length === 0) return LEVEL_FLOOR_DB;
+  const index = Math.min(levels.length - 1, Math.max(0, Math.floor((percentile / 100) * levels.length)));
+  if (levels instanceof Int8Array) {
+    // a level track holds 256 possible values: counting them is linear, sorting half a million frames of a 3 h take is not
+    const counts = new Uint32Array(256);
+    for (let frame = 0; frame < levels.length; frame++) {
+      const bucket = (levels[frame] as number) + 128;
+      counts[bucket] = (counts[bucket] as number) + 1;
+    }
+    let seen = 0;
+    for (let value = 0; value < 256; value++) {
+      seen += counts[value] as number;
+      if (seen > index) return value - 128;
+    }
+  }
   const sorted = Float64Array.from(levels as ArrayLike<number>).sort();
-  const index = Math.min(sorted.length - 1, Math.max(0, Math.floor((percentile / 100) * sorted.length)));
   return sorted[index] ?? LEVEL_FLOOR_DB;
 }
 
