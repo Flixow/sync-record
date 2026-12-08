@@ -214,7 +214,7 @@ is three jobs ([ADR 0005](docs/adr/0005-server-side-preparation.md)):
    Waveform peaks and a level track over the whole timeline are written next to it, and the preview mix for the player.
 2. **transcribe**, queued by the server the moment the audio stage ends (it needs nothing else).
 3. **proxies**, beside the transcript in a lane of its own at a lower priority: every camera, screen and studio
-   recording becomes a 480p constant-frame-rate H.264 proxy (24 fps, 15 for a shared screen; the fastest x264 preset),
+   recording becomes a 480p constant-frame-rate H.264 proxy (24 fps, 15 for a shared screen; x264 `veryfast`, `fastdecode`),
    again of the recording only, with its `startMs`. The editor and the player work before the proxies are there.
 
 The original recordings are never modified. A project prepared by an older version keeps its padded files (no

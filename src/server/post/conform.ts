@@ -196,9 +196,9 @@ export interface ConformDeps {
  * unsigned byte) and the level track (RMS of every 20 ms in dBFS, one signed byte) that voice activity detection,
  * silence trimming and speaker switching read. The per-sample loop runs in a worker thread (analysis-worker.ts): on the
  * event loop it held every request for seconds per track. With `placement` the file is a track that starts `startMs`
- * into a project of `projectMs`: peaks and levels still cover the whole project timeline from 0, sample for sample what
- * the pass over a track padded to the timeline gave (whole level frames of silence in front, the rest of the offset as
- * real silence in the decode, silence after the track to the project end). Without it the file is the whole timeline.
+ * into a project of `projectMs`: peaks and levels still cover the whole project timeline from 0, placed to the sample as
+ * the pass over a track padded to the timeline placed them (whole level frames of silence in front, the rest of the
+ * offset as real silence in the decode, silence after the track to the project end). Without it the file is the whole timeline.
  */
 async function writeAnalysis(ctx: JobContext, deps: ConformDeps, flac: string, peaksOut: string, levelsOut: string, placement: { startMs: number; projectMs: number } | null): Promise<void> {
   const leadLevels = placement ? Math.floor(placement.startMs / LEVEL_FRAME_MS + 1e-9) : 0;
@@ -328,8 +328,13 @@ export function conformHandler(deps: ConformDeps) {
   };
 }
 
-/** x264 settings of the editing proxies: the fastest preset (the proxies are for editing, the export reads the originals), a key frame a second for seeking. */
-const proxyEncodeArgs = (fps: number, threads: number): string[] => ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode", "-crf", "26", "-g", String(fps), "-threads", String(threads)];
+/**
+ * x264 settings of the editing proxies (the export reads the originals), a key frame a second for seeking. Decoding the source dominates
+ * the time: on 480p `veryfast` costs a few percent over `ultrafast` and makes a file a third of the size (S-1160 proof: 120 s of a camera,
+ * 5.4 s and 17.0 MB `ultrafast`, 6.0 s and 4.8 MB `veryfast`), which the browser streams three at a time. `fastdecode` keeps the seeking
+ * player light.
+ */
+const proxyEncodeArgs = (fps: number, threads: number): string[] => ["-c:v", "libx264", "-preset", "veryfast", "-tune", "fastdecode", "-crf", "26", "-g", String(fps), "-threads", String(threads)];
 
 /**
  * Proxies, the video stage: every camera, screen and studio recording as a 480p constant-frame-rate H.264 proxy of the
