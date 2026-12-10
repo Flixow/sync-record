@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createMicGainGraph,
+  DENOISER_MAKEUP_DB,
   MIC_GAIN_MAX_PERCENT,
   micGainFromPercent,
   type AudioGraphEnv,
@@ -41,7 +42,6 @@ function fakeAudio(
   const state = {
     contexts: [] as FakeContext[],
     track: { stopped: false, stop() { this.stopped = true; } } as FakeTrack,
-    speechTrack: { stopped: false, stop() { this.stopped = true; } } as FakeTrack,
     sources: [] as { tracks: unknown[] }[],
     denoiser: null as { node: FakeNode; destroyed: boolean } | null,
     denoiserAsked: 0,
@@ -87,13 +87,10 @@ function fakeAudio(
         release: new FakeParam(),
       });
     }
-    /** The graph makes the speech tap first, then the published output. */
     createMediaStreamDestination(): FakeNode & { stream: { getAudioTracks(): FakeTrack[] } } {
-      const speech = this.nodes.speech === undefined;
-      const node = new FakeNode(speech ? "speech" : "destination");
-      this.nodes[speech ? "speech" : "destination"] = node;
-      const track = speech ? state.speechTrack : state.track;
-      return Object.assign(node, { stream: { getAudioTracks: () => (options.noTrack ? [] : [track]) } });
+      return Object.assign((this.nodes.destination = new FakeNode("destination")), {
+        stream: { getAudioTracks: () => (options.noTrack ? [] : [state.track]) },
+      });
     }
   }
   class FakeStream {
@@ -141,37 +138,39 @@ describe("createMicGainGraph", () => {
     expect(audio.state.denoiserAsked).toBe(0);
     expect(audio.state.sources[0]?.tracks).toEqual([source]);
     const nodes = context?.nodes ?? {};
-    expect(nodes.source?.outputs).toEqual([nodes.gain, nodes.speech]);
+    expect(nodes.source?.outputs).toEqual([nodes.gain]);
     expect(nodes.gain?.outputs).toEqual([nodes.limiter]);
     expect(nodes.limiter?.outputs).toEqual([nodes.destination]);
-    expect(graph?.speech).toBe(audio.state.speechTrack);
     expect(context?.gain.value).toBe(3);
   });
 
-  it("puts the noise suppressor between the source and the gain, and switches it out and in without a new track", async () => {
+  it("puts the noise suppressor between the source and the gain, gives back the level it takes, and switches without a new track", async () => {
     const audio = fakeAudio({ denoiser: "ok" });
     const graph = await createMicGainGraph(source, { gainPercent: 100, withDenoiser: true, denoise: true }, audio.env);
-    const nodes = audio.state.contexts[0]?.nodes ?? {};
+    const context = audio.state.contexts[0];
+    const nodes = context?.nodes ?? {};
     const suppressor = audio.state.denoiser?.node;
+    const makeup = 10 ** (DENOISER_MAKEUP_DB / 20);
     expect(graph?.denoiser).toBe(true);
     expect(nodes.source?.outputs).toEqual([suppressor]);
-    // the speech tap reads the cleaned microphone, before the gain (and the mute, which acts on the published track)
-    expect(suppressor?.outputs).toEqual([nodes.gain, nodes.speech]);
+    expect(suppressor?.outputs).toEqual([nodes.gain]);
+    expect(context?.gain.value).toBeCloseTo(makeup, 6);
     graph?.setDenoise(false);
-    expect(nodes.source?.outputs).toEqual([nodes.gain, nodes.speech]);
+    expect(nodes.source?.outputs).toEqual([nodes.gain]);
+    graph?.setGain(200);
     graph?.setDenoise(true);
     expect(nodes.source?.outputs).toEqual([suppressor]);
+    expect(context?.gain.targets.map((target) => target.value)).toEqual([1, 2, 2 * makeup]);
     expect(graph?.track).toBe(audio.state.track);
     graph?.close();
     expect(audio.state.denoiser?.destroyed).toBe(true);
-    expect(audio.state.speechTrack.stopped).toBe(true);
   });
 
   it("builds the suppressor switched out when it is turned off, so turning it on needs no new graph", async () => {
     const audio = fakeAudio({ denoiser: "ok" });
     const graph = await createMicGainGraph(source, { gainPercent: 100, withDenoiser: true, denoise: false }, audio.env);
     const nodes = audio.state.contexts[0]?.nodes ?? {};
-    expect(nodes.source?.outputs).toEqual([nodes.gain, nodes.speech]);
+    expect(nodes.source?.outputs).toEqual([nodes.gain]);
     graph?.setDenoise(true);
     expect(nodes.source?.outputs).toEqual([audio.state.denoiser?.node]);
   });
@@ -181,9 +180,9 @@ describe("createMicGainGraph", () => {
     const graph = await createMicGainGraph(source, { gainPercent: 100, withDenoiser: true, denoise: true }, audio.env);
     const nodes = audio.state.contexts[0]?.nodes ?? {};
     expect(graph?.denoiser).toBe(false);
-    expect(nodes.source?.outputs).toEqual([nodes.gain, nodes.speech]);
+    expect(nodes.source?.outputs).toEqual([nodes.gain]);
     graph?.setDenoise(true);
-    expect(nodes.source?.outputs).toEqual([nodes.gain, nodes.speech]);
+    expect(nodes.source?.outputs).toEqual([nodes.gain]);
   });
 
   it("runs at 48 kHz, the rate of Opus and of the suppressor, and sends one channel", async () => {

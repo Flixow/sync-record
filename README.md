@@ -592,9 +592,12 @@ warning. Everybody is still recorded; they just cannot see or hear each other in
   unmuting is one click. A call-only device always uses the processed capture and joins unmuted.
 - **Noise suppression.** The call removes background noise (a fan, a hissing microphone or preamp) with RNNoise, a small speech
   network run in an AudioWorklet with WebAssembly (`lib/call-denoiser.ts`, `@sapphi-red/web-noise-suppressor`, served from this
-  origin, nothing leaves the browser). While it runs, the browser's own noise suppression is off for the call's capture: it dulls
-  the voice more and removes less (measured in `docs/call-audio.md`). "Noise suppression" in Sound turns it off; where it cannot
-  run (no AudioWorklet or WebAssembly, a failed load) the browser's own is used and the switch says so. The recording is not touched.
+  origin, nothing leaves the browser). It runs after the browser's own noise suppression, which stays on: the browser's alone leaves
+  a hiss floor, and a measured alternative with the browser's off and RNNoise alone let more noise through than the two together
+  (`docs/call-audio.md`). RNNoise takes about 6 dB of level with the noise; the sound stage gives those back while it runs.
+  "Noise suppression" in Sound switches it out and in at once, without re-publishing; where it cannot run (no AudioWorklet or
+  WebAssembly, a load that fails or takes over 3 s) the browser's own is what remains and the switch says so. The recording is not
+  touched.
 - **Sound settings.** In the conversation card, "Sound" has the noise suppression switch, a slider for your own microphone (0 to
   1000 %, 100 % is no change) and one for everyone you hear plus one per person (0 to 300 %). Both microphone controls act on a
   Web Audio stage between the call's clone of the microphone and what is published (`source -> RNNoise -> gain -> limiter ->

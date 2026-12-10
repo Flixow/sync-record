@@ -107,7 +107,6 @@ function asStream(stream: FakeStream): MediaStream {
 
 interface Opened {
   deviceId: string | undefined;
-  noiseSuppression: boolean;
   answer: Deferred<MediaStream>;
 }
 
@@ -116,9 +115,9 @@ function harness() {
   const opened: Opened[] = [];
   const onChange = vi.fn();
   const capture = new CallCapture({
-    open: (deviceId, noiseSuppression) => {
+    open: (deviceId) => {
       const answer = deferred<MediaStream>();
-      opened.push({ deviceId, noiseSuppression, answer });
+      opened.push({ deviceId, answer });
       return answer.promise;
     },
     onChange,
@@ -168,25 +167,6 @@ describe("CallCapture", () => {
     expect(h.opened).toHaveLength(1);
     expect(h.capture.key).toBe(key);
     expect(h.onChange).toHaveBeenCalledTimes(1);
-  });
-
-  it("the other browser noise suppression replaces the capture with a new key; the same again does nothing", async () => {
-    const h = harness();
-    h.capture.want("mic-a", false);
-    h.nth(0).answer.resolve(asStream(new FakeStream([new FakeTrack()])));
-    await settle();
-    const first = h.capture.track;
-    expect(h.capture.key).toBe("processed:mic-a:1");
-    h.capture.want("mic-a", true);
-    expect(first?.readyState).toBe("ended");
-    h.nth(1).answer.resolve(asStream(new FakeStream([new FakeTrack()])));
-    await settle();
-    h.capture.want("mic-a", true);
-    expect(h.opened.map((entry) => [entry.deviceId, entry.noiseSuppression])).toEqual([
-      ["mic-a", false],
-      ["mic-a", true],
-    ]);
-    expect(h.capture.key).toBe("processed:mic-a:2");
   });
 
   it("the default device (undefined) is a device like any other, not 'nothing asked for'", async () => {

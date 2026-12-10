@@ -43,11 +43,8 @@ export function planMic(input: { mode: MicMode; headphones: HeadphonesAnswer; re
 }
 
 export interface CallCaptureDeps {
-  /**
-   * Opens a microphone capture with echo cancellation and auto gain on, and the browser's noise suppression as asked; `undefined` is
-   * the default device.
-   */
-  open: (deviceId: string | undefined, noiseSuppression: boolean) => Promise<MediaStream>;
+  /** Opens a microphone capture with echo cancellation, noise suppression and auto gain on; `undefined` is the default device. */
+  open: (deviceId?: string) => Promise<MediaStream>;
   /** Called whenever `track` or `failed` changes (also by `drop`, and by a replacing `want`). */
   onChange: () => void;
 }
@@ -63,7 +60,7 @@ function stopStream(stream: MediaStream): void {
  * After a failure or an ended capture, `want` for the same device does nothing: `drop` first to try again.
  */
 export class CallCapture {
-  private wanted: { deviceId: string | undefined; noiseSuppression: boolean } | null = null;
+  private wanted: { deviceId: string | undefined } | null = null;
   /** Bumped by every want and drop; an answer from `open` for an older value is stale. */
   private generation = 0;
   private opened = 0;
@@ -98,20 +95,17 @@ export class CallCapture {
     return this.failure;
   }
 
-  /**
-   * Asks for a processed capture of the device, with or without the browser's noise suppression (off while the call's own suppressor
-   * runs). The same again is a no-op; another device or the other noise suppression replaces the capture.
-   */
-  want(deviceId: string | undefined, noiseSuppression = true): void {
-    if (this.wanted !== null && this.wanted.deviceId === deviceId && this.wanted.noiseSuppression === noiseSuppression) return;
+  /** Asks for a processed capture of the device. The same device again is a no-op; another device replaces the capture. */
+  want(deviceId: string | undefined): void {
+    if (this.wanted !== null && this.wanted.deviceId === deviceId) return;
     const hadState = this.current !== null || this.failure !== null;
     this.release();
     this.failure = null;
-    this.wanted = { deviceId, noiseSuppression };
+    this.wanted = { deviceId };
     const generation = ++this.generation;
     const n = ++this.opened;
     if (hadState) this.deps.onChange();
-    void this.start(deviceId, noiseSuppression, generation, n);
+    void this.start(deviceId, generation, n);
   }
 
   /** Stops the capture and forgets what was asked for. */
@@ -124,10 +118,10 @@ export class CallCapture {
     if (hadState) this.deps.onChange();
   }
 
-  private async start(deviceId: string | undefined, noiseSuppression: boolean, generation: number, n: number): Promise<void> {
+  private async start(deviceId: string | undefined, generation: number, n: number): Promise<void> {
     let stream: MediaStream;
     try {
-      stream = await this.deps.open(deviceId, noiseSuppression);
+      stream = await this.deps.open(deviceId);
     } catch (error) {
       if (generation !== this.generation) return;
       this.failure = error;

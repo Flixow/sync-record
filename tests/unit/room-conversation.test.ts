@@ -112,6 +112,39 @@ describe("what the call sends for the microphone (echo policy)", () => {
     expect(published(harness, "microphone")[0]?.muted).toBe(true);
   });
 
+  it("shared processing with headphones sends the raw clone unmuted; unticking headphones later mutes it and says why", async () => {
+    const harness = await joinedRoom({ rawMicProcessed: true }, "yes");
+    const [raw] = harness.mics.map((stream) => stream.getAudioTracks()[0]);
+    await until(() => raw?.clones.includes(published(harness, "microphone")[0]?.track as never) === true, "raw clone published");
+    expect(harness.room.call?.micMuted).toBe(false);
+    expect(harness.room.notices.some((notice) => notice.text.includes("headphones"))).toBe(false);
+    harness.room.setHeadphones("no");
+    await until(() => harness.room.call?.micMuted === true, "muted once headphones are off");
+    expect(harness.room.notices.filter((notice) => notice.text.includes("headphones"))).toHaveLength(1);
+  });
+
+  it("a processed capture that cannot be opened is not retried in that call: one notice, muted once, unmuting sticks; a new call tries again", async () => {
+    const harness = createHarness({ callEnabled: true });
+    h = harness;
+    harness.processedMicScript.push(Object.assign(new Error("busy"), { name: "NotReadableError" }));
+    await harness.room.init();
+    harness.room.setHeadphones("no");
+    await harness.room.joinConversation();
+    await until(() => harness.room.call?.micMuted === true, "muted");
+    const [raw] = harness.mics.map((stream) => stream.getAudioTracks()[0]);
+    await until(() => raw?.clones.includes(published(harness, "microphone")[0]?.track as never) === true, "raw clone published");
+    await harness.room.call?.toggleMic();
+    await settle();
+    expect(harness.room.call?.micMuted).toBe(false);
+    expect(harness.opened.processedMic).toBe(1);
+    expect(harness.room.notices.filter((notice) => notice.text.includes("headphones"))).toHaveLength(1);
+    await harness.room.call?.leave();
+    await harness.room.joinConversation();
+    await until(() => harness.opened.processedMic === 2, "the processed capture tried again");
+    const processed = harness.processedMics[0]?.getAudioTracks()[0];
+    await until(() => processed?.clones.includes(published(harness, "microphone").at(-1)?.track as never) === true, "processed capture published");
+  });
+
   it("a device that is not recorded uses its own processed capture", async () => {
     const harness = await joinedRoom({ recordingMissing: ["OPFS"] }, "yes");
     expect(harness.opened.mic).toBe(0);

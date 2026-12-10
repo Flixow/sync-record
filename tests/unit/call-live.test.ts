@@ -736,7 +736,6 @@ describe("Call: joining and leaving", () => {
 function fakeGraph(denoiser = false) {
   const graph = {
     track: new FakeMediaTrack("graph-out"),
-    speech: new FakeMediaTrack("graph-speech"),
     denoiser,
     setGain: vi.fn(),
     setDenoise: vi.fn(),
@@ -892,20 +891,17 @@ describe("Call: the microphone gain stage", () => {
 });
 
 describe("Call: the noise suppressor", () => {
-  it("builds the stage with the suppressor and asks the room for a capture without the browser's own noise suppression", async () => {
+  it("builds the stage with the suppressor, switched in", async () => {
     const requested: MicGraphOptions[] = [];
     const graph = fakeGraph(true);
     const h = setup({ microphone: micWish() }, { denoiserSupported: true, micGraph: async (_track, options) => (requested.push(options), graph) });
-    expect(h.call.browserNoiseSuppression).toBe(false);
     await h.call.join();
     expect(requested).toEqual([{ gainPercent: 100, withDenoiser: true, denoise: true }]);
     expect(h.call.noiseSuppression).toBe(true);
     expect(h.call.noiseSuppressionAvailable).toBe(true);
-    expect(h.call.micSpeechTrack, "the level monitor reads the cleaned microphone").toBe(graph.speech);
-    expect(h.call.browserNoiseSuppression).toBe(false);
   });
 
-  it("turning it off switches it out at once, gives the browser's back to the capture, and is kept between sessions", async () => {
+  it("turning it off switches it out at once without re-publishing, and is kept between sessions", async () => {
     const graph = fakeGraph(true);
     const storage = memoryStorage();
     const h = setup({ microphone: micWish() }, { storage, denoiserSupported: true, micGraph: async () => graph });
@@ -914,15 +910,14 @@ describe("Call: the noise suppressor", () => {
     h.call.subscribe(events);
     h.call.setNoiseSuppression(false);
     expect(graph.setDenoise).toHaveBeenCalledWith(false);
-    expect(h.call.browserNoiseSuppression).toBe(true);
     expect(events).toHaveBeenCalledTimes(1);
-    expect(h.local().log).toHaveLength(1); // nothing was un- or re-published by the call itself
+    expect(h.local().log).toHaveLength(1); // nothing was un- or re-published
     h.call.setNoiseSuppression(false);
     expect(graph.setDenoise).toHaveBeenCalledTimes(1);
     expect(setup({}, { storage, denoiserSupported: true }).call.noiseSuppression).toBe(false);
   });
 
-  it("a suppressor that does not build is unavailable for the page: the browser's noise suppression comes back and later stages skip it", async () => {
+  it("a suppressor that does not build is unavailable for the page, and later stages do not try again", async () => {
     const requested: MicGraphOptions[] = [];
     const mics = [new FakeMediaTrack("mic-a"), new FakeMediaTrack("mic-b")];
     const h = setup({ microphone: wish("mic:a:processed", first(mics, "mic")) }, {
@@ -933,19 +928,17 @@ describe("Call: the noise suppressor", () => {
     h.call.subscribe(events);
     await h.call.join();
     expect(h.call.noiseSuppressionAvailable).toBe(false);
-    expect(h.call.browserNoiseSuppression).toBe(true);
     expect(events).toHaveBeenCalled();
-    h.wishes.microphone = wish("mic:a:processed-ns", mics[1] as FakeMediaTrack);
+    h.wishes.microphone = wish("mic:b:processed", mics[1] as FakeMediaTrack);
     await h.call.sync();
     expect(requested.map((options) => options.withDenoiser)).toEqual([true, false]);
   });
 
-  it("where the browser cannot run it, the capture keeps the browser's noise suppression and no suppressor is asked for", async () => {
+  it("where the browser cannot run it, no suppressor is asked for", async () => {
     const requested: MicGraphOptions[] = [];
     const h = setup({ microphone: micWish() }, { micGraph: async (_track, options) => (requested.push(options), fakeGraph()) });
     await h.call.join();
     expect(h.call.noiseSuppressionAvailable).toBe(false);
-    expect(h.call.browserNoiseSuppression).toBe(true);
     expect(requested[0]?.withDenoiser).toBe(false);
   });
 });

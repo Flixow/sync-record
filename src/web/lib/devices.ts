@@ -28,13 +28,12 @@ export function openMic(deviceId?: string): Promise<MediaStream> {
 }
 
 /**
- * Microphone with echo cancellation and auto gain on: what the conversation sends, and what a device that is not recorded (call only)
- * uses. Never recorded: the master audio stays raw. The browser's noise suppression is on unless `noiseSuppression` is false, which the
- * call asks for while its own noise suppressor runs in its place (S-1218).
+ * Microphone with echo cancellation, noise suppression and auto gain on: what the conversation sends (with or without headphones since
+ * S-1218), and what a device that is not recorded (call only) uses. Never recorded: the master audio stays raw.
  */
-export function openProcessedMic(deviceId?: string, noiseSuppression = true): Promise<MediaStream> {
+export function openProcessedMic(deviceId?: string): Promise<MediaStream> {
   return navigator.mediaDevices.getUserMedia({
-    audio: { ...exact(deviceId), echoCancellation: true, noiseSuppression, autoGainControl: true, channelCount: 1 },
+    audio: { ...exact(deviceId), echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
   });
 }
 

@@ -152,8 +152,8 @@ export const en = {
   "call.audio.master": "Everyone you hear",
   "call.audio.volume.hint": "Changes the volume on your side only. Above 100% a quiet voice gets louder.",
   "call.audio.denoise": "Noise suppression",
-  "call.audio.denoise.hint": "Removes background noise, such as a fan or microphone hiss, from what the others hear. Your recording is not changed.",
-  "call.audio.denoise.unavailable": "This browser could not start it, so the browser's own noise reduction is used instead.",
+  "call.audio.denoise.hint": "Removes background noise, such as a fan or microphone hiss, from what the others hear. When it is off, the browser's simpler noise reduction is used. Your recording is not changed.",
+  "call.audio.denoise.unavailable": "This browser could not start noise suppression, so its built-in noise reduction is used instead.",
 
   "share.on": "You are sharing your screen to everyone. It will be recorded during takes.",
   "share.off": "Not sharing. Share your screen with everyone in the conversation; it is recorded only during takes.",

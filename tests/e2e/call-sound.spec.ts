@@ -10,9 +10,11 @@ import {
   expectRecordedTracks,
   expectRecording,
   joinCall,
+  keepMicCaptures,
   QUIET_VOICE_PEAK_DB,
   launchNormalLevelBrowser,
   launchQuietVoiceBrowser,
+  liveMicCaptures,
   maxVolumeDb,
   participantByName,
   openSoundMenu,
@@ -92,7 +94,7 @@ const SENTENCE_MS = 9000;
 test("a quiet microphone reaches the others lifted, its owner can turn it down or up, a voice is louder by the listener's slider, and the recording stays as it was", async () => {
   const hostSeat = await rooms.createSession("Hanna", "en", { browser: normalBrowser, init: [tapSpeakers] });
   const { sessionId, page: host } = hostSeat;
-  const { page: quiet } = await rooms.joinAsGuest(hostSeat.invite, "Cichy", "en", { browser: quietBrowser });
+  const { page: quiet } = await rooms.joinAsGuest(hostSeat.invite, "Cichy", "en", { browser: quietBrowser, init: [keepMicCaptures] });
   await prepareRecorder(host, true);
   await prepareRecorder(quiet, true); // headphones: until S-1218 this route sent the raw recorded microphone, unlifted
   await joinCall(host);
@@ -100,12 +102,22 @@ test("a quiet microphone reaches the others lifted, its owner can turn it down o
   await expectCallTiles([host, quiet], 2);
   await expectHearing(host, "the host hears Cichy");
 
-  // ---- the controls are there, and the microphone one works in this browser ----
+  // ---- the controls are there, and work in this browser: the noise suppressor loaded from the built bundle, under the real CSP ----
   await openSoundMenu(quiet);
+  await expect(quiet.getByTestId("call-denoise")).toBeChecked();
+  await expect(quiet.getByTestId("call-denoise")).toBeEnabled();
+  await expect(quiet.getByTestId("call-denoise-unavailable")).toBeHidden();
   const micGain = quiet.getByTestId("call-mic-gain");
   await expect(micGain).toBeEnabled();
   await expect(quiet.getByTestId("call-mic-gain-unavailable")).toBeHidden();
   await expect(micGain).toHaveValue("100");
+  expect(
+    (await liveMicCaptures(quiet)).map((capture) => [capture.echoCancellation, capture.noiseSuppression]).sort(),
+    "with headphones too, the call has its own processed capture (RNNoise runs after it); the recorded one is raw",
+  ).toEqual([
+    [false, false],
+    [true, true],
+  ]);
 
   // ---- Cichy's voice peaks at -52 dBFS on the microphone; the others hear it lifted by the call's auto gain ----
   await expect

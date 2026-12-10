@@ -183,25 +183,15 @@ export class Call {
   }
 
   /**
-   * Whether the call's microphone capture should have the browser's own noise suppression on: wherever the suppressor does not run in
-   * its place (S-1218: the browser's dulls the voice more for less noise removed, so the two are not stacked). The room opens the capture.
+   * Turns the noise suppressor of the sent microphone on or off, at once and without re-publishing: the sound stage routes around it.
+   * The browser's own noise suppression of the call's capture stays on either way. The recorded microphone is never touched.
    */
-  get browserNoiseSuppression(): boolean {
-    return !(this.prefs.noiseSuppression && this.noiseSuppressionAvailable);
-  }
-
-  /** Turns the noise suppressor of the sent microphone on or off, at once. The recorded microphone is never touched. */
   setNoiseSuppression(on: boolean): void {
     if (on === this.prefs.noiseSuppression) return;
     this.prefs.noiseSuppression = on;
     this.published.get("microphone")?.graph?.setDenoise(on);
     savePrefs(this.storage, this.prefs);
     this.emit();
-  }
-
-  /** The sent microphone after the noise suppressor, before gain and mute (`MicGainGraph.speech`); null while no sound stage runs. */
-  get micSpeechTrack(): MediaStreamTrack | null {
-    return this.published.get("microphone")?.graph?.speech ?? null;
   }
 
   /** Everything heard in the conversation, in percent (100 = unchanged, up to 300). */
@@ -486,8 +476,8 @@ export class Call {
 
   /**
    * Publishes a clone of the wished track; the microphone goes through the sound stage (noise suppressor, gain) when the browser can
-   * build one, else as it is. A suppressor that was asked for and not built marks it failed for this page, so the room reopens the
-   * capture with the browser's own noise suppression. A failure ends in the error message and in `failed`; it never throws.
+   * build one, else as it is. A suppressor that was asked for and not built marks it unavailable for this page (the capture's own
+   * browser noise suppression still works). A failure ends in the error message and in `failed`; it never throws.
    */
   private async publish(room: LiveKit.Room, source: CallSource, wish: CallTrackWish): Promise<void> {
     const clone = wish.track.clone();
@@ -502,7 +492,7 @@ export class Call {
     let sent: MediaStreamTrack = clone;
     try {
       if (source === "microphone") {
-        // Built wherever it can run, even when turned off, so that turning it on is a switch and never a re-publish.
+        // Built wherever it can run, even when turned off, so that the switch acts on the running stage at once.
         const withDenoiser = this.noiseSuppressionAvailable;
         const options = { gainPercent: this.prefs.micGainPercent, withDenoiser, denoise: this.prefs.noiseSuppression };
         graph = await (this.deps.micGraph ?? createMicGainGraph)(clone, options).catch(() => null);

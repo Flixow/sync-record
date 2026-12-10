@@ -30,17 +30,12 @@ export function micGainFromPercent(percent: number): number {
 export interface MicGainGraph {
   /** The track to publish instead of the clone. */
   readonly track: MediaStreamTrack;
-  /**
-   * The microphone after the noise suppressor, before the gain and the mute: what the level monitor reads to tell the person's speech
-   * (ADR 0001, D9). The call's capture has no browser noise suppression while the suppressor runs, so its own pauses are not quiet.
-   */
-  readonly speech: MediaStreamTrack;
   /** True when the stage has the noise suppressor (it was asked for and could be built); `setDenoise` switches it in and out. */
   readonly denoiser: boolean;
   setGain(percent: number): void;
   /** Routes the microphone through the noise suppressor or around it, at once and without re-publishing. No-op without one. */
   setDenoise(on: boolean): void;
-  /** Stops `track` and `speech` and closes the audio context. Does not stop the source it was built from. */
+  /** Stops `track` and closes the audio context. Does not stop the source it was built from. */
   close(): void;
 }
 
@@ -70,6 +65,14 @@ const RESUME_WAIT_MS = 1500;
 
 /** A limiter, not a compressor: only the peaks that the gain pushed toward full scale are held down. */
 const LIMITER = { threshold: -3, knee: 0, ratio: 20, attack: 0.002, release: 0.1 } as const;
+
+/**
+ * RNNoise takes some level with the noise: measured in a call, what the others received was about 6 dB quieter in speech and 7 dB
+ * in peaks than the same capture without it (docs/call-audio.md). The stage gives it back while the suppressor is in, so turning it
+ * on or off does not change how loud one sounds; the peaks stay under the limiter's threshold.
+ */
+export const DENOISER_MAKEUP_DB = 6;
+const DENOISER_MAKEUP = 10 ** (DENOISER_MAKEUP_DB / 20);
 
 /**
  * The graph runs at Opus's own rate, which is also the only rate RNNoise works at. A context left at its default runs at the output
@@ -117,33 +120,23 @@ export async function createMicGainGraph(
     }
     const ctx = context;
     denoiser = options.withDenoiser ? await env.denoiser(ctx) : null;
-    const input = ctx.createMediaStreamSource(new env.MediaStream([source]));
-    const gain = ctx.createGain();
-    gain.gain.value = micGainFromPercent(options.gainPercent);
-    const limiter = ctx.createDynamicsCompressor();
-    for (const [name, value] of Object.entries(LIMITER)) (limiter[name as keyof typeof LIMITER] as AudioParam).value = value;
-    const speechOutput = monoDestination(ctx);
-    // What is published goes through the gain and the limiter; the speech tap does not.
-    const output = monoDestination(ctx);
     const suppressor = denoiser;
     let denoising = suppressor !== null && options.denoise;
-    // The suppressor stays connected while it is switched out; without input it adds silence, so switching is a reconnection.
+    let percent = options.gainPercent;
+    const level = (): number => micGainFromPercent(percent) * (denoising ? DENOISER_MAKEUP : 1);
+    const input = ctx.createMediaStreamSource(new env.MediaStream([source]));
+    const gain = ctx.createGain();
+    gain.gain.value = level();
+    const limiter = ctx.createDynamicsCompressor();
+    for (const [name, value] of Object.entries(LIMITER)) (limiter[name as keyof typeof LIMITER] as AudioParam).value = value;
+    const output = monoDestination(ctx);
+    // The suppressor stays connected to the gain while it is switched out; without input it adds silence, so switching is a reconnection.
     suppressor?.node.connect(gain);
-    suppressor?.node.connect(speechOutput);
-    const route = (): void => {
-      if (denoising && suppressor) {
-        input.connect(suppressor.node);
-      } else {
-        input.connect(gain);
-        input.connect(speechOutput);
-      }
-    };
-    route();
+    input.connect(denoising && suppressor ? suppressor.node : gain);
     gain.connect(limiter);
     limiter.connect(output);
     const track = output.stream.getAudioTracks()[0];
-    const speech = speechOutput.stream.getAudioTracks()[0];
-    if (!track || !speech) {
+    if (!track) {
       suppressor?.destroy();
       void ctx.close().catch(() => undefined);
       return null;
@@ -152,21 +145,23 @@ export async function createMicGainGraph(
     ctx.addEventListener("statechange", () => {
       if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
     });
-    // While the suppressor is switched out it is left connected to the gain, without input: switching back is a reconnection.
+    const ramp = (): void => void gain.gain.setTargetAtTime(level(), ctx.currentTime, 0.015);
     return {
       track,
-      speech,
       denoiser: suppressor !== null,
-      setGain: (next) => gain.gain.setTargetAtTime(micGainFromPercent(next), ctx.currentTime, 0.015),
+      setGain: (next) => {
+        percent = next;
+        ramp();
+      },
       setDenoise: (on) => {
         if (!suppressor || on === denoising) return;
         denoising = on;
         input.disconnect();
-        route();
+        input.connect(on ? suppressor.node : gain);
+        ramp();
       },
       close: () => {
         track.stop();
-        speech.stop();
         input.disconnect();
         suppressor?.node.disconnect();
         suppressor?.destroy();
