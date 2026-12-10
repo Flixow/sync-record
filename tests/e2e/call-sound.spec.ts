@@ -147,7 +147,12 @@ test("a quiet microphone reaches the others lifted, its owner can turn it down o
   await quiet.waitForTimeout(6000);
   await stopTake(host);
   await endSession(host, [quiet]);
-  const manifest = await expectRecordedTracks(sessionId, { tracks: { Hanna: ["audio", "camera"], Cichy: ["audio", "camera"] }, minDurationSec: 3 });
+  const manifest = await expectRecordedTracks(sessionId, {
+    tracks: { Hanna: ["audio", "camera"], Cichy: ["audio", "camera"] },
+    minDurationSec: 3,
+    // Cichy's voice peaks at QUIET_VOICE_PEAK_DB on purpose, under the shared -50 dBFS "not silent" floor (as in call-audio.spec.ts)
+    audibleAboveDb: { Cichy: QUIET_VOICE_PEAK_DB - 12 },
+  });
   const cichy = participantByName(manifest, "Cichy");
   const audio = cichy.tracks.find((track) => track.kind === "audio");
   if (!audio) throw new Error("Cichy has no audio track");
