@@ -117,6 +117,10 @@ async function renderProject(sid: string, ticket: number): Promise<void> {
   show(view.el);
 }
 
+function loadCall() {
+  return Promise.all([import("./lib/room.js"), import("./views/room-view.js")]);
+}
+
 async function render(): Promise<void> {
   const ticket = (rendering += 1);
   disposeProject?.();
@@ -158,9 +162,12 @@ async function render(): Promise<void> {
     const join = prejoinView(sid, fragment || null, navigate);
     disposePrejoin = join.dispose;
     show(join.el);
+    // The call's code loads while the guest picks devices: Join waits for no download, and a deploy before the click cannot reload the page
+    // and drop the device choice (it lives in memory only).
+    void loadCall().catch(() => undefined);
     return;
   }
-  const [{ Room }, { roomView }] = await Promise.all([import("./lib/room.js"), import("./views/room-view.js")]);
+  const [{ Room }, { roomView }] = await loadCall();
   if (ticket !== rendering) return;
   // The invite token only lives in the fragment until it is exchanged; remove it from the address bar.
   if (location.hash) history.replaceState(null, "", location.pathname);

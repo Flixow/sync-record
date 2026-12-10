@@ -5,13 +5,16 @@ import { gzip } from "node:zlib";
 /** Smaller answers go out as they are: the gzip header and the work cost more than they save. */
 export const GZIP_MIN_BYTES = 1024;
 
+/** An explicit `coding;q=0` refuses it even when `*` is accepted; `*` stands only for codings the header does not name (RFC 9110). */
 export function acceptsEncoding(req: IncomingMessage | undefined, coding: "gzip" | "br"): boolean {
   const header = req?.headers["accept-encoding"];
   const value = Array.isArray(header) ? header.join(",") : (header ?? "");
-  return value.split(",").some((part) => {
-    const [name, ...params] = part.trim().toLowerCase().split(";");
-    return (name === coding || name === "*") && !params.some((param) => /^\s*q=0(\.0*)?\s*$/.test(param));
+  const entries = value.split(",").map((part) => {
+    const [name = "", ...params] = part.trim().toLowerCase().split(";");
+    return { name: name.trim(), refused: params.some((param) => /^\s*q=0(\.0*)?\s*$/.test(param)) };
   });
+  const entry = entries.find((item) => item.name === coding) ?? entries.find((item) => item.name === "*");
+  return entry !== undefined && !entry.refused;
 }
 
 export interface PrecompressedFile {

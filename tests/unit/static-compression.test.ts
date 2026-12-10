@@ -30,6 +30,7 @@ describe("static files with build-time compressed variants", () => {
   it.each([
     ["gzip, deflate, br", "br", "brotli-js"],
     ["gzip", "gzip", "gzip-js"],
+    ["br;q=0, *", "gzip", "gzip-js"],
     ["br;q=0, gzip", "gzip", "gzip-js"],
     [undefined, undefined, "plain-js"],
   ])("Accept-Encoding %s gets %s", async (accept, encoding, body) => {
