@@ -438,6 +438,8 @@ export interface Harness {
   processedMics: FakeStream[];
   /** What the next microphone opens do: an error rejects that open, `null` lets it through; once the list is empty every open succeeds. */
   micScript: (Error | null)[];
+  /** The same for the call's processed captures (`openProcessedMic`). */
+  processedMicScript: (Error | null)[];
   /** Runs after a microphone was opened and before the room gets it: something that happens while a device opens. */
   hooks: { afterMicOpen: (() => Promise<void>) | null; beforeStudioRecorder: (() => Promise<void>) | null };
   /** Ids of the microphones that are plugged in; every open of a specific id that is not listed fails with `NotFoundError`. */
@@ -513,6 +515,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   const clock = { nowMs: 1_000_000 };
   const cameras = options.cameras ?? 1;
   const micScript: (Error | null)[] = [];
+  const processedMicScript: (Error | null)[] = [];
   const hooks: { afterMicOpen: (() => Promise<void>) | null; beforeStudioRecorder: (() => Promise<void>) | null } = { afterMicOpen: null, beforeStudioRecorder: null };
   const plugged = ["mic1"];
   const sleeps: number[] = [];
@@ -547,6 +550,8 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     },
     openProcessedMic: async () => {
       opened.processedMic += 1;
+      const scripted = processedMicScript.shift();
+      if (scripted) throw scripted;
       const stream = new FakeStream([new FakeTrack("audio", { deviceId: "mic1", echoCancellation: true, noiseSuppression: true, autoGainControl: true })]);
       processedMics.push(stream);
       return asStream(stream);
@@ -597,6 +602,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     mics,
     processedMics,
     micScript,
+    processedMicScript,
     hooks,
     plugged,
     sleeps,

@@ -63,7 +63,7 @@ test.afterEach(async () => {
   await rooms.finish();
 });
 
-test("without headphones the call gets its own processed microphone while the recording stays raw; with headphones there is one raw capture", async () => {
+test("the call gets its own processed microphone, headphones or not, while the recording stays raw", async () => {
   const hostSeat = await rooms.createSession("Hanna", "en", { init: [keepMicCaptures] });
   const { sessionId, page: host } = hostSeat;
   const { page: bartek } = await rooms.joinAsGuest(hostSeat.invite, "Bartek", "en", { init: [keepMicCaptures] });
@@ -82,8 +82,10 @@ test("without headphones the call gets its own processed microphone while the re
   await expectNotice(bartek, "echo-note");
   await expectHearing(host, "the host hears Bartek's processed microphone");
 
-  // ---- Hanna, headphones: the call and the recording share one raw capture, no note ----
-  expect((await liveMicCaptures(host)).map((capture) => capture.echoCancellation)).toEqual([false]);
+  // ---- Hanna, headphones: the same two captures (S-1218: the raw clone sent the microphone's hiss and low level as they were), no note ----
+  await expect.poll(async () => (await liveMicCaptures(host)).length, { message: "the call's own capture opened with headphones too" }).toBe(2);
+  expect((await liveMicCaptures(host)).map((capture) => capture.echoCancellation).sort(), "one raw capture for the recording, one processed capture for the call").toEqual([false, true]);
+  await expect(host.getByTestId("call-mute")).toHaveAttribute("aria-label", "Microphone: mute");
   await expectNoNotice(host, "echo-note");
   await expectHearing(bartek, "Bartek hears Hanna");
 

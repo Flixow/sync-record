@@ -1,7 +1,8 @@
 import type { CallTokenResponse } from "../../shared/protocol.js";
 import { t } from "../i18n/index.js";
 import { ApiError } from "./api.js";
-import { clampMicPercent, createMicGainGraph, type MicGainGraph } from "./call-audio-graph.js";
+import { clampMicPercent, createMicGainGraph, type MicGainGraph, type MicGraphOptions } from "./call-audio-graph.js";
+import { denoiserSupported } from "./call-denoiser.js";
 import { browserStorage, clampVolumePercent, effectiveVolume, loadPrefs, savePrefs, volumeKey, type CallAudioPrefs, type PrefsStorage } from "./call-audio-prefs.js";
 import type { CallMember } from "./call-model.js";
 import { MIC_REPORT_STALE_MS, MIC_REPORT_TOPIC, MicReports, encodeMicReport, parseMicReport, type MicReport, type SourceLevel } from "./mic-report.js";
@@ -47,8 +48,10 @@ export interface CallDeps {
   loadLiveKit?: () => Promise<typeof LiveKit>;
   /** Where the sound settings are kept between sessions; defaults to `localStorage`, null keeps them for this page only. */
   storage?: PrefsStorage | null;
-  /** Builds the gain stage for the microphone clone; null means "publish the clone as it is". Defaults to the Web Audio graph. */
-  micGraph?: (track: MediaStreamTrack, percent: number) => Promise<MicGainGraph | null>;
+  /** Builds the sound stage for the microphone clone; null means "publish the clone as it is". Defaults to the Web Audio graph. */
+  micGraph?: (track: MediaStreamTrack, options: MicGraphOptions) => Promise<MicGainGraph | null>;
+  /** Whether this browser can run the noise suppressor at all; defaults to the AudioWorklet and WebAssembly check. */
+  denoiserSupported?: () => boolean;
 }
 
 interface Published {
@@ -58,7 +61,7 @@ interface Published {
   clone: MediaStreamTrack;
   /** What was handed to LiveKit: the clone, or the output of the gain stage built from it. */
   sent: MediaStreamTrack;
-  /** The microphone gain stage, when there is one. */
+  /** The microphone sound stage (noise suppressor, gain), when there is one. */
   graph: MicGainGraph | null;
   publication: LiveKit.LocalTrackPublication;
 }
@@ -139,6 +142,8 @@ export class Call {
   private meters: TrackMeters | null = null;
   /** The remote microphone streams by participant identity, so meters can be started when the host view turns on after they arrived. */
   private remoteMics = new Map<string, MediaStream>();
+  /** The noise suppressor could not be built on this page (a failed load): the browser's own noise suppression takes over. */
+  private denoiserFailed = false;
 
   constructor(private readonly deps: CallDeps) {
     this.storage = deps.storage === undefined ? browserStorage() : deps.storage;
@@ -163,6 +168,28 @@ export class Call {
     if (value === this.prefs.micGainPercent) return;
     this.prefs.micGainPercent = value;
     this.published.get("microphone")?.graph?.setGain(value);
+    savePrefs(this.storage, this.prefs);
+    this.emit();
+  }
+
+  /** The noise suppressor on the sent microphone, as the person set it (on by default). Kept between sessions. */
+  get noiseSuppression(): boolean {
+    return this.prefs.noiseSuppression;
+  }
+
+  /** False where the suppressor cannot run here: no AudioWorklet or WebAssembly, or it failed to load on this page. */
+  get noiseSuppressionAvailable(): boolean {
+    return !this.denoiserFailed && (this.deps.denoiserSupported ?? denoiserSupported)();
+  }
+
+  /**
+   * Turns the noise suppressor of the sent microphone on or off, at once and without re-publishing: the sound stage routes around it.
+   * The browser's own noise suppression of the call's capture stays on either way. The recorded microphone is never touched.
+   */
+  setNoiseSuppression(on: boolean): void {
+    if (on === this.prefs.noiseSuppression) return;
+    this.prefs.noiseSuppression = on;
+    this.published.get("microphone")?.graph?.setDenoise(on);
     savePrefs(this.storage, this.prefs);
     this.emit();
   }
@@ -448,8 +475,9 @@ export class Call {
   }
 
   /**
-   * Publishes a clone of the wished track; the microphone goes through the gain stage when the browser can build one, else as it is.
-   * A failure ends in the error message and in `failed`; it never throws.
+   * Publishes a clone of the wished track; the microphone goes through the sound stage (noise suppressor, gain) when the browser can
+   * build one, else as it is. A suppressor that was asked for and not built marks it unavailable for this page (the capture's own
+   * browser noise suppression still works). A failure ends in the error message and in `failed`; it never throws.
    */
   private async publish(room: LiveKit.Room, source: CallSource, wish: CallTrackWish): Promise<void> {
     const clone = wish.track.clone();
@@ -464,8 +492,15 @@ export class Call {
     let sent: MediaStreamTrack = clone;
     try {
       if (source === "microphone") {
-        graph = await (this.deps.micGraph ?? createMicGainGraph)(clone, this.prefs.micGainPercent).catch(() => null);
+        // Built wherever it can run, even when turned off, so that the switch acts on the running stage at once.
+        const withDenoiser = this.noiseSuppressionAvailable;
+        const options = { gainPercent: this.prefs.micGainPercent, withDenoiser, denoise: this.prefs.noiseSuppression };
+        graph = await (this.deps.micGraph ?? createMicGainGraph)(clone, options).catch(() => null);
         if (graph) sent = graph.track;
+        if (withDenoiser && !graph?.denoiser) {
+          this.denoiserFailed = true;
+          this.emit();
+        }
       }
       if (this.room !== room) {
         this.release({ clone, sent, graph }); // left the call while the gain stage was starting

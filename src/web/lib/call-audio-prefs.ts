@@ -9,6 +9,8 @@ export const VOLUME_MAX_PERCENT = 300;
 export interface CallAudioPrefs {
   /** Gain of the microphone this person sends. */
   micGainPercent: number;
+  /** The noise suppressor on the microphone this person sends (on unless they turned it off). */
+  noiseSuppression: boolean;
   /** Everything heard in the conversation. */
   masterVolumePercent: number;
   /** Per remote participant, by display name in lower case (the identity changes with every session, the name is what a person knows). */
@@ -23,8 +25,16 @@ export interface PrefsStorage {
 
 export const CALL_AUDIO_PREFS_KEY = "syncrecord.callAudio.v1";
 
+/**
+ * Saved beside the mic gain: the gain was set while the call sent the processed microphone (auto gain on). Before S-1218 a guest with
+ * headphones sent the raw microphone, quiet and unlifted, and raised this gain to make up for it; on top of the auto gain such a boost
+ * only drives the voice into the limiter and lifts the noise, so a gain saved without the mark is dropped once.
+ */
+const MIC_GAIN_MARK = "micGainProcessed";
+
 export const defaultPrefs = (): CallAudioPrefs => ({
   micGainPercent: MIC_GAIN_DEFAULT_PERCENT,
+  noiseSuppression: true,
   masterVolumePercent: VOLUME_DEFAULT_PERCENT,
   volumes: {},
 });
@@ -51,9 +61,10 @@ export function loadPrefs(storage: PrefsStorage | null): CallAudioPrefs {
   }
   if (typeof parsed !== "object" || parsed === null) return prefs;
   const raw = parsed as Record<string, unknown>;
-  if (typeof raw.micGainPercent === "number") {
+  if (typeof raw.micGainPercent === "number" && raw[MIC_GAIN_MARK] === true) {
     prefs.micGainPercent = clampPercent(raw.micGainPercent, MIC_GAIN_MIN_PERCENT, MIC_GAIN_MAX_PERCENT, MIC_GAIN_DEFAULT_PERCENT);
   }
+  if (typeof raw.noiseSuppression === "boolean") prefs.noiseSuppression = raw.noiseSuppression;
   if (typeof raw.masterVolumePercent === "number") prefs.masterVolumePercent = clampVolumePercent(raw.masterVolumePercent);
   if (typeof raw.volumes === "object" && raw.volumes !== null) {
     for (const [key, value] of Object.entries(raw.volumes)) {
@@ -66,7 +77,7 @@ export function loadPrefs(storage: PrefsStorage | null): CallAudioPrefs {
 /** Saves the prefs; a full or blocked storage is not an error for the conversation. */
 export function savePrefs(storage: PrefsStorage | null, prefs: CallAudioPrefs): void {
   try {
-    storage?.setItem(CALL_AUDIO_PREFS_KEY, JSON.stringify(prefs));
+    storage?.setItem(CALL_AUDIO_PREFS_KEY, JSON.stringify({ ...prefs, [MIC_GAIN_MARK]: true }));
   } catch {
     // the settings last for this page only
   }

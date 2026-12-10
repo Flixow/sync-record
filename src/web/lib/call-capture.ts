@@ -6,7 +6,10 @@ export type MicMode = "recorded" | "callOnly";
 /** The answer about headphones: `unset` until the person (or the device-name guess) says, `no` when they said they wear none. */
 export type HeadphonesAnswer = "unset" | "yes" | "no";
 
-/** Which track the call sends: a clone of the raw recorded microphone, or a separate capture with the browser's echo handling on. */
+/**
+ * Which track the call sends: a separate capture with the browser's echo cancellation, noise suppression and auto gain on, or, only as a
+ * fallback, a clone of the raw recorded microphone.
+ */
 export type MicRoute = "raw-clone" | "processed";
 
 export interface MicPlan {
@@ -23,19 +26,20 @@ export function isProcessed(settings: MediaTrackSettings): boolean {
 }
 
 /**
- * What the call sends for the microphone.
+ * What the call sends for the microphone (ADR 0001, D9 as amended by S-1218).
+ * - The processed capture, with or without headphones: echo cancellation, noise suppression and auto gain, what every call service applies
+ *   to a microphone. The recorded microphone stays raw for post-production; sent as it is, the call carried that microphone's hiss and its
+ *   low level unprocessed (S-1218), so headphones no longer route the call to the raw clone.
  * - A call-only participant has no recording to protect: the processed capture, not muted.
- * - Headphones confirmed: a clone of the raw recorded track is safe (nothing from the speakers reaches the microphone).
- * - No headphones: a separate processed capture of the same device, so the remote voices do not re-enter the call. But when the
- *   recorded track itself turned out processed, the browser shared the processing between the two captures of one device: the
- *   separate capture is pointless, the call falls back to the clone and joins muted, and the participant is told to use headphones.
+ * - When the recorded track itself turned out processed, the browser shared the processing between the two captures of one device: the
+ *   separate capture is pointless and the call falls back to the clone. With headphones it is sent unmuted (nothing from the speakers
+ *   reaches the microphone); without, it joins muted and the participant is told to use headphones.
  *   `recordedProcessed` is null until the settings of the recorded track are known; that is treated as "not processed".
  */
 export function planMic(input: { mode: MicMode; headphones: HeadphonesAnswer; recordedProcessed: boolean | null }): MicPlan {
-  if (input.mode === "callOnly") return { route: "processed", joinMuted: false, notice: null };
+  if (input.mode === "callOnly" || input.recordedProcessed !== true) return { route: "processed", joinMuted: false, notice: null };
   if (input.headphones === "yes") return { route: "raw-clone", joinMuted: false, notice: null };
-  if (input.recordedProcessed === true) return { route: "raw-clone", joinMuted: true, notice: "useHeadphones" };
-  return { route: "processed", joinMuted: false, notice: null };
+  return { route: "raw-clone", joinMuted: true, notice: "useHeadphones" };
 }
 
 export interface CallCaptureDeps {

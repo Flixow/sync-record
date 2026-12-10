@@ -26,6 +26,7 @@
     "@aws-sdk/client-s3": "^3.1177.0",
     "@aws-sdk/lib-storage": "^3.1177.0",
     "@mediapipe/tasks-vision": "0.10.21",
+    "@sapphi-red/web-noise-suppressor": "0.4.2",
     "livekit-client": "^2.25.0"
   },
   "devDependencies": {

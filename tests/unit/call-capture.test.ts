@@ -12,14 +12,15 @@ describe("planMic: which microphone the call sends", () => {
     ...(["unset", "yes", "no"] as const).flatMap((headphones) =>
       ([null, false, true] as const).map((recordedProcessed): Case => ({ name: `callOnly, headphones ${headphones}, recorded ${String(recordedProcessed)}`, mode: "callOnly", headphones, recordedProcessed, plan: processed })),
     ),
-    // Headphones confirmed: the clone of the raw recording is safe, whatever the browser did to the recorded track.
-    ...([null, false, true] as const).map((recordedProcessed): Case => ({ name: `recorded, headphones yes, recorded ${String(recordedProcessed)}`, mode: "recorded", headphones: "yes", recordedProcessed, plan: rawClone })),
-    // No headphones: a separate processed capture, unless the browser shared its processing with the recorded track.
-    ...(["unset", "no"] as const).flatMap((headphones): Case[] => [
+    // A recording device, headphones or not: a separate processed capture (S-1218: the raw clone sent a hissing, quiet microphone as it
+    // was), unless the browser shared its processing with the recorded track.
+    ...(["unset", "no", "yes"] as const).flatMap((headphones): Case[] => [
       { name: `recorded, headphones ${headphones}, recorded settings not known yet`, mode: "recorded", headphones, recordedProcessed: null, plan: processed },
       { name: `recorded, headphones ${headphones}, recorded track raw`, mode: "recorded", headphones, recordedProcessed: false, plan: processed },
-      { name: `recorded, headphones ${headphones}, recorded track processed`, mode: "recorded", headphones, recordedProcessed: true, plan: sharedProcessing },
     ]),
+    // Shared processing: the clone is the only capture there is. With headphones it is safe to send; without, it joins muted and says why.
+    { name: "recorded, headphones yes, recorded track processed", mode: "recorded", headphones: "yes", recordedProcessed: true, plan: rawClone },
+    ...(["unset", "no"] as const).map((headphones): Case => ({ name: `recorded, headphones ${headphones}, recorded track processed`, mode: "recorded", headphones, recordedProcessed: true, plan: sharedProcessing })),
   ];
 
   it.each(cases)("$name", ({ mode, headphones, recordedProcessed, plan }) => {

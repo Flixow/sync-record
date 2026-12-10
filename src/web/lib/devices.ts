@@ -28,8 +28,8 @@ export function openMic(deviceId?: string): Promise<MediaStream> {
 }
 
 /**
- * Microphone with echo cancellation, noise suppression and auto gain on: what the conversation sends when the participant
- * has no headphones, and what a device that is not recorded (call only) uses. Never recorded: the master audio stays raw.
+ * Microphone with echo cancellation, noise suppression and auto gain on: what the conversation sends (with or without headphones since
+ * S-1218), and what a device that is not recorded (call only) uses. Never recorded: the master audio stays raw.
  */
 export function openProcessedMic(deviceId?: string): Promise<MediaStream> {
   return navigator.mediaDevices.getUserMedia({

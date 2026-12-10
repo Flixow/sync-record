@@ -220,8 +220,15 @@ export class Room implements DeviceSource {
   private monitoredSpeech: MediaStreamTrack | null = null;
   private levelState: LevelState = "ok";
   private dismissedWarning: LevelState | null = null;
-  /** The recorded microphone turned out processed while the call capture was open: the call stays muted until headphones. */
+  /** The recorded microphone turned out processed while the call capture was open: the call sends the raw clone from then on. */
   private processedLatch = false;
+  /**
+   * The call's processed capture failed to open in this stretch of the call: the call sends the raw clone instead of opening it again
+   * on every change. Unlike the latch, a new device or a new call tries again.
+   */
+  private captureGaveUp = false;
+  /** The "use headphones" warning was given for the current stretch in which the call sends the raw microphone without headphones. */
+  private headphonesWarned = false;
   private lastUploadMode: UploadMode = "full";
   /** The shared trickle budget of every recording of this participant, fed by `sampleUplink` while trickling. */
   private readonly uploadBudget = new UploadBudget();
@@ -670,7 +677,7 @@ export class Room implements DeviceSource {
       mode: this.mode === "callOnly" ? "callOnly" : "recorded",
       headphones: this.headphones,
       // A separate capture that cannot be opened is treated like a shared one: no safe way to send the mic unmuted without headphones.
-      recordedProcessed: this.processedLatch || failed ? true : bothOpen && recordedTrack ? isProcessed(recordedTrack.getSettings()) : null,
+      recordedProcessed: this.processedLatch || this.captureGaveUp || failed ? true : bothOpen && recordedTrack ? isProcessed(recordedTrack.getSettings()) : null,
     });
   }
 
@@ -701,17 +708,30 @@ export class Room implements DeviceSource {
     return track ? { key: `mic:${this.micId}:${this.mode === "callOnly" ? "own" : "raw"}`, track } : undefined;
   }
 
-  /** Keeps the separate processed capture open exactly while the call needs it (recorded device, no headphones, call running). */
+  /** Keeps the separate processed capture open exactly while the call needs it (recorded device, call running; headphones or not). */
   private syncCallCapture(): void {
     const inCall = this.mode === "recorded" && this.call !== null && this.call.state !== "off" && this.isActive && !this.ended;
     if (!inCall) {
       this.callCapture.drop();
+      this.headphonesWarned = false;
+      this.captureGaveUp = false;
       return;
     }
     const recordedTrack = this.liveTrack("audio");
     if (!this.processedLatch && this.callCapture.track && recordedTrack && isProcessed(recordedTrack.getSettings())) {
-      // Both captures exist and the recorded one is processed: the browser shared the processing. Drop the extra capture, stay muted.
+      // Both captures exist and the recorded one is processed: the browser shared the processing. Drop the extra capture and send
+      // the raw clone (with headphones it is safe to send; without, see below).
       this.processedLatch = true;
+    }
+    // A capture that cannot be opened is given up until another device is chosen or the call starts again: dropping it clears the
+    // failure, and opening it again on every change would fail, warn and mute again each time.
+    if (this.callCapture.failed !== null) this.captureGaveUp = true;
+    // The call sends the raw microphone without headphones: it stays muted and the person is told why. Checked on every change, not only
+    // when the latch trips: headphones unticked later (by hand or by the device-name guess) must mute it too.
+    const needsHeadphones = this.micPlan().notice === "useHeadphones";
+    const warn = needsHeadphones && !this.headphonesWarned;
+    this.headphonesWarned = needsHeadphones; // before the notice: it notifies, and the listeners run this again
+    if (warn) {
       this.notice("warn", t("call.useHeadphones"));
       if (this.call?.connected && !this.call.micMuted) void this.call.toggleMic();
     }
@@ -737,9 +757,9 @@ export class Room implements DeviceSource {
   }
 
   /**
-   * Watches the recorded microphone while the conversation or a take runs; the recording itself is never touched. Without headphones
-   * the call has its own echo-cancelled capture of the same microphone: the monitor reads it too, to tell the person's own speech
-   * from the others' voices that the speakers play into the raw microphone (ADR 0001, D9).
+   * Watches the recorded microphone while the conversation or a take runs; the recording itself is never touched. While the call has
+   * its own echo-cancelled capture of the same microphone (with or without headphones since S-1218), the monitor reads that too, to
+   * tell the person's own speech from the others' voices that the speakers play into the raw microphone (ADR 0001, D9).
    */
   private syncLevelMonitor(): void {
     // A ready host is watched without a conversation and without a take too: the banner "you are speaking and nothing is recorded" reads these levels.
@@ -1133,6 +1153,7 @@ export class Room implements DeviceSource {
   async selectMic(deviceId: string): Promise<void> {
     this.micId = deviceId;
     this.processedLatch = false; // a new device is checked afresh
+    this.captureGaveUp = false;
     this.deviceError = null;
     try {
       await this.openPreviewMic();

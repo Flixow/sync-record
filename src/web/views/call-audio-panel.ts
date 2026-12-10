@@ -30,9 +30,9 @@ function show(row: SliderRow, percent: number): void {
 }
 
 /**
- * The sound settings of the conversation: how loud the microphone is that the others hear, and how loud each of them is on this
- * side. Self-contained on purpose: it needs only a way to reach the `Call` (which the room creates later than its page), so the
- * conversation page can place it anywhere (card, popover). The microphone slider acts on what the call sends; the recorded
+ * The sound settings of the conversation: the noise suppressor and the volume of the microphone the others hear, and how loud each of
+ * them is on this side. Self-contained on purpose: it needs only a way to reach the `Call` (which the room creates later than its page),
+ * so the conversation page can place it anywhere (card, popover). The microphone controls act on what the call sends; the recorded
  * microphone is never touched.
  */
 export function callAudioPanel(getCall: () => Call | null): { el: HTMLElement; update: (inCall: boolean) => void } {
@@ -43,6 +43,12 @@ export function callAudioPanel(getCall: () => Call | null): { el: HTMLElement; u
   const micHint = h("p", { class: "hint" }, t("call.audio.mic.hint"));
   const micUnavailable = h("p", { class: "hint", role: "status", "data-testid": "call-mic-gain-unavailable" }, t("call.audio.mic.unavailable"));
   const volumeHint = h("p", { class: "hint" }, t("call.audio.volume.hint"));
+  // Wrapped by its label, without an id: the panel can be placed more than once on a page.
+  const denoiseCheck = h("input", { type: "checkbox", "data-testid": "call-denoise" });
+  denoiseCheck.addEventListener("change", () => getCall()?.setNoiseSuppression(denoiseCheck.checked));
+  const denoiseLabel = h("label", { class: "check" }, denoiseCheck, h("span", {}, t("call.audio.denoise")));
+  const denoiseHint = h("p", { class: "hint" }, t("call.audio.denoise.hint"));
+  const denoiseUnavailable = h("p", { class: "hint", role: "status", "data-testid": "call-denoise-unavailable" }, t("call.audio.denoise.unavailable"));
   /** By identity: two people can have the same name. */
   const people = new Map<string, SliderRow>();
   const peopleBox = h("div", { class: "stack" });
@@ -50,6 +56,9 @@ export function callAudioPanel(getCall: () => Call | null): { el: HTMLElement; u
     "div",
     { class: "stack", role: "group", "aria-label": t("call.audio.title"), "data-testid": "call-audio" },
     h("strong", {}, t("call.audio.title")),
+    denoiseLabel,
+    denoiseHint,
+    denoiseUnavailable,
     mic.el,
     micHint,
     micUnavailable,
@@ -62,6 +71,9 @@ export function callAudioPanel(getCall: () => Call | null): { el: HTMLElement; u
     const call = getCall();
     el.hidden = !inCall || call === null;
     if (!inCall || call === null) return;
+    denoiseCheck.checked = call.noiseSuppression && call.noiseSuppressionAvailable;
+    denoiseCheck.disabled = !call.noiseSuppressionAvailable;
+    denoiseUnavailable.hidden = call.noiseSuppressionAvailable;
     show(mic, call.micGainPercent);
     mic.input.disabled = !call.micGainAvailable;
     micUnavailable.hidden = call.micGainAvailable;
