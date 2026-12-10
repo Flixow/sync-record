@@ -50,11 +50,11 @@ test("two participants talk in the conversation next to the recording, which is 
   await prepareRecorder(host);
   await prepareRecorder(guest);
   await expect(host.getByTestId("call-join")).toBeEnabled();
-  await expect(guest.getByTestId("call-leave")).toHaveAttribute("aria-label", "Opuść rozmowę"); // Polish interface
+  await expect(guest.getByTestId("call-leave")).toHaveAttribute("aria-label", "Wyjdź z rozmowy"); // Polish interface
 
   // ---- both are in: two tiles each, the other's camera is decoded video, sound arrives ----
   await joinCall(host);
-  await expect(host.getByTestId("call-mute")).toHaveAttribute("aria-label", "Mute"); // no headphones answer: the call has its own processed microphone, joined unmuted
+  await expect(host.getByTestId("call-mute")).toHaveAttribute("aria-label", "Microphone: mute"); // no headphones answer: the call has its own processed microphone, joined unmuted
   await joinCall(guest);
   await expectCallTiles([host, guest], 2);
   const remoteVideo = host.locator('[data-testid="call-tile-camera-p2-bartek"] video');
@@ -63,10 +63,10 @@ test("two participants talk in the conversation next to the recording, which is 
   await expect(host.getByTestId("call-tile-camera-p1-hanna")).toContainText("host");
 
   // ---- mute state shows on the other side ----
-  await expect(guest.getByTestId("call-mute")).toHaveAttribute("aria-label", "Wycisz");
+  await expect(guest.getByTestId("call-mute")).toHaveAttribute("aria-label", "Mikrofon: wycisz");
   await expect(host.getByTestId("call-muted-p2-bartek")).toHaveCount(0);
   await guest.getByTestId("call-mute").click();
-  await expect(guest.getByTestId("call-mute")).toHaveAttribute("aria-label", "Włącz mikrofon");
+  await expect(guest.getByTestId("call-mute")).toHaveAttribute("aria-label", "Mikrofon: włącz");
   await expect(host.getByTestId("call-muted-p2-bartek")).toBeVisible();
   await guest.getByTestId("call-mute").click();
   await expect(host.getByTestId("call-muted-p2-bartek")).toHaveCount(0);
@@ -89,7 +89,7 @@ test("two participants talk in the conversation next to the recording, which is 
   await host.getByTestId("call-mute").click(); // ... and mute again: the whole take is recorded while muted in the call or not
   await expect(guest.getByTestId("call-muted-p1-hanna")).toBeVisible();
   await host.getByTestId("call-camera").click();
-  await expect(host.getByTestId("call-camera")).toHaveAttribute("aria-label", "Camera on");
+  await expect(host.getByTestId("call-camera")).toHaveAttribute("aria-label", "Camera: turn on");
   await host.waitForTimeout(3000);
   await host.getByTestId("call-leave").click();
   await expect(host.getByTestId("call-join")).toBeVisible();
