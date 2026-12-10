@@ -7,6 +7,7 @@ import {
   expectRecordedTracks,
   expectUploadsComplete,
   launchE2EBrowser,
+  openNotices,
   openPanel,
   openSetup,
   participantByName,
@@ -114,8 +115,13 @@ test("low browser storage: the warning names the browser's limit and counts real
 
   await test.step("the reported incident: 95.3 MB left. The warning names the browser's limit and counts minutes at the measured rate", async () => {
     await setStorage(host, { quota: 95.3 * MB, usage: 0 });
+    // Running low is a notice of the status island's lane, opened to read it; the critical level floats above the dock by itself
+    // (S-1127). The live check runs every 15 s.
     const banner = host.getByTestId("storage-live");
-    await expect(banner).toBeVisible({ timeout: 30_000 }); // the live check runs every 15 s
+    await expect(async () => {
+      if (!(await banner.isVisible())) await openNotices(host, 1000);
+      await expect(banner).toBeVisible({ timeout: 1000 });
+    }).toPass({ timeout: 30_000 });
     const text = (await banner.textContent()) ?? "";
     expect(text).toContain("not your disk");
     expect(text).toContain("95.3 MB left");

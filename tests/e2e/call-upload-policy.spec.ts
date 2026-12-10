@@ -9,6 +9,8 @@ import {
   endSession,
   expectBackInConversation,
   expectCallTiles,
+  expectNoNotice,
+  expectNotice,
   expectRecordedTracks,
   expectRecording,
   expectUploadsComplete,
@@ -76,9 +78,9 @@ test("during a take with the call connected the upload trickles within the budge
   await expectRecording([host, bartek, celina]);
 
   const uploadLine = (page: typeof bartek) => page.getByTestId("upload-mode");
-  await expect(uploadLine(bartek)).toBeVisible();
+  await expectNotice(bartek, "upload-mode");
   await expect(uploadLine(bartek)).toHaveAttribute("data-mode", "trickle");
-  await expect(uploadLine(celina), "outside the call there is nothing to protect").toBeHidden();
+  await expectNoNotice(celina, "upload-mode", "outside the call there is nothing to protect");
 
   // ---- the size of every data request of the trickling participant, and what the collector has received against the age of the recording ----
   const requestSizes: number[] = [];
@@ -112,7 +114,7 @@ test("during a take with the call connected the upload trickles within the budge
   await stopTake(host);
   await expectBackInConversation([host, bartek], 2);
   await expect(celina.getByTestId("rec-badge")).toBeHidden({ timeout: 30_000 });
-  await expect(uploadLine(bartek)).toBeHidden({ timeout: 30_000 });
+  await expect(uploadLine(bartek)).toHaveJSProperty("hidden", true, { timeout: 30_000 });
   await expectUploadsComplete(bartek);
   await expectUploadsComplete(celina);
   await endSession(host, [bartek, celina]);

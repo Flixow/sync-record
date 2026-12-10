@@ -6,6 +6,7 @@ import {
   expectVideoFlowing,
   joinCall,
   launchE2EBrowser,
+  openMoreMenu,
   openPanel,
   pidOf,
   prepareRecorder,
@@ -13,8 +14,9 @@ import {
   shareScreen,
 } from "../support/room-e2e.js";
 
-// The stage of the conversation: a toolbar with icons, a layout the viewer chooses (auto, grid, speaker, sidebar), a pin, the screen
-// share as the dominant picture with the people in a strip, the presenter bar, and drawers for what used to be cards. The layout is
+// The stage of the conversation: a dock with icons and labels, a layout the viewer chooses (auto, grid, speaker, sidebar), a pin, the
+// screen share as the dominant picture with the people in a strip, the presenter bar, and a panel card for what used to be cards. The
+// automatic layout is the floating one: the other person fills the window and your own picture floats in the corner. The layout is
 // CSS only: a picture is never moved in the DOM, so it does not stop or flicker when the layout changes.
 
 /** Where a screenshot goes: `E2E_SHOTS_DIR` when set (to keep them for a report), else the output of the test. */
@@ -59,48 +61,56 @@ test("layouts, pin, screen share and drawers on the stage", async () => {
   await expect(host.getByTestId("toolbar")).toBeVisible();
   await expect(host.getByTestId("drawer")).toBeHidden(); // no card, no panel in the way: the stage has the whole window
 
-  // ---- two people, nothing shared: equal tiles ----
+  // ---- two people, nothing shared: the other person fills the stage, your own picture floats in the corner ----
   const grid = host.getByTestId("call-grid");
-  await expect(grid).toHaveAttribute("data-arrangement", "grid");
-  await expect(host.getByTestId(bartekCamera)).toHaveAttribute("data-role", "tile");
-  await host.getByTestId(bartekCamera).locator("video").evaluate((video) => video.setAttribute("data-probe", "kept"));
-  await host.screenshot({ path: shotPath("stage-tiles.png") });
-
-  // ---- the speaker layout puts the other person in the picture and you in the strip; the video element is the same one ----
-  await host.getByTestId("call-layout").click();
-  await host.getByTestId("layout-spotlight").click();
   await expect(grid).toHaveAttribute("data-arrangement", "focus");
+  await expect(grid).toHaveAttribute("data-side", "auto");
   await expect(host.getByTestId(bartekCamera)).toHaveAttribute("data-role", "main");
   await expect(host.getByTestId(hostCamera)).toHaveAttribute("data-role", "strip");
+  await expect(bartek.getByTestId(hostCamera)).toHaveAttribute("data-role", "main");
+  await host.getByTestId(bartekCamera).locator("video").evaluate((video) => video.setAttribute("data-probe", "kept"));
+  await host.screenshot({ path: shotPath("stage-floating.png") });
+
+  // ---- the equal-tiles layout, from the "more" menu; the video element is the same one ----
+  await (await openMoreMenu(host)).getByTestId("layout-grid").click();
+  await expect(grid).toHaveAttribute("data-arrangement", "grid");
+  await expect(host.getByTestId(bartekCamera)).toHaveAttribute("data-role", "tile");
+  await expect(host.getByTestId(hostCamera)).toHaveAttribute("data-role", "tile");
   await expect(host.getByTestId(bartekCamera).locator("video")).toHaveAttribute("data-probe", "kept");
   await expectVideoFlowing(host);
+  await host.screenshot({ path: shotPath("stage-tiles.png") });
 
-  // ---- the choice is the viewer's own: Bartek still has equal tiles, and a reload keeps the host's choice ----
-  await expect(bartek.getByTestId("call-grid")).toHaveAttribute("data-arrangement", "grid");
+  // ---- the choice is the viewer's own: Bartek still has the floating layout, and a reload keeps the host's choice ----
+  await expect(bartek.getByTestId("call-grid")).toHaveAttribute("data-side", "auto");
   await host.reload();
   await joinCall(host);
   await expectCallTiles([host, bartek], 2);
-  await expect(host.getByTestId("call-grid")).toHaveAttribute("data-arrangement", "focus");
-  await expect(host.getByTestId(bartekCamera)).toHaveAttribute("data-role", "main");
+  await expect(host.getByTestId("call-grid")).toHaveAttribute("data-arrangement", "grid");
 
-  // ---- the equal-tiles layout, and a pin that wins over it ----
-  await host.getByTestId("call-layout").click();
-  await host.getByTestId("layout-grid").click();
+  // ---- the speaker layout puts the other person in the picture and you in the strip below it ----
+  await (await openMoreMenu(host)).getByTestId("layout-spotlight").click();
+  await expect(host.getByTestId("call-grid")).toHaveAttribute("data-arrangement", "focus");
+  await expect(host.getByTestId("call-grid")).toHaveAttribute("data-side", "bottom");
+  await expect(host.getByTestId(bartekCamera)).toHaveAttribute("data-role", "main");
+  await expect(host.getByTestId(hostCamera)).toHaveAttribute("data-role", "strip");
+
+  // ---- equal tiles again, and a pin that wins over them ----
+  await (await openMoreMenu(host)).getByTestId("layout-grid").click();
   await expect(host.getByTestId("call-grid")).toHaveAttribute("data-arrangement", "grid");
   await host.getByTestId(`call-pin-${hostId}-camera`).click({ force: true });
   await expect(host.getByTestId(hostCamera)).toHaveAttribute("data-role", "main");
   await expect(host.getByTestId(hostCamera)).toHaveAttribute("data-pinned", "true");
-  await host.getByTestId("call-layout").click();
-  await host.getByTestId("layout-unpin").click();
+  await (await openMoreMenu(host)).getByTestId("layout-unpin").click();
   await expect(host.getByTestId("call-grid")).toHaveAttribute("data-arrangement", "grid");
-  await host.getByTestId("call-layout").click();
-  await host.getByTestId("layout-auto").click();
+  await (await openMoreMenu(host)).getByTestId("layout-auto").click();
+  await expect(host.getByTestId("call-grid")).toHaveAttribute("data-side", "auto");
 
   // ---- a screen share is the dominant picture for the viewers; the sharer sees the presenter bar and no tile of their own screen ----
   await shareScreen(bartek);
   await expect(host.getByTestId(bartekScreen)).toHaveAttribute("data-role", "main", { timeout: 30_000 });
   await expect(host.getByTestId(bartekCamera)).toHaveAttribute("data-role", "strip");
   await expect(host.getByTestId(hostCamera)).toHaveAttribute("data-role", "strip");
+  await expect(host.getByTestId("call-grid")).toHaveAttribute("data-side", "right"); // the people beside the slides, not floating over them
   await expect(host.getByTestId("presenter-bar")).toBeHidden();
   await expect(bartek.getByTestId("presenter-bar")).toBeVisible();
   await expect(bartek.getByTestId(bartekScreen)).toHaveCount(0);
@@ -115,11 +125,12 @@ test("layouts, pin, screen share and drawers on the stage", async () => {
   await host.getByTestId(`call-pin-${bartekId}-camera`).click({ force: true });
   await expect(host.getByTestId(bartekScreen)).toHaveAttribute("data-role", "main");
 
-  // ---- stop from the presenter bar: the share ends and the tiles are equal again ----
+  // ---- stop from the presenter bar: the share ends and the other person fills the stage again ----
   await bartek.getByTestId("presenter-stop").click();
   await expect(bartek.getByTestId("presenter-bar")).toBeHidden();
   await expect(host.getByTestId(bartekScreen)).toHaveCount(0, { timeout: 30_000 });
-  await expect(host.getByTestId("call-grid")).toHaveAttribute("data-arrangement", "grid");
+  await expect(host.getByTestId("call-grid")).toHaveAttribute("data-arrangement", "focus");
+  await expect(host.getByTestId(bartekCamera)).toHaveAttribute("data-role", "main");
 
   // ---- the device menu of the toolbar, and the drawers ----
   await host.getByTestId("call-devices").click();

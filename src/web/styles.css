@@ -253,13 +253,40 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, input[ty
 .banner[data-testid="finished-done"]::after { content: ""; position: absolute; left: 0.9rem; right: 0.9rem; bottom: -1px; height: 3px; border-radius: 3px; background: linear-gradient(90deg, #c026d3, #ec4899, #f97316); }
 
 .room-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
-.prejoin { max-width: 560px; }
 .preview { width: 100%; max-width: 360px; border-radius: var(--r-base); background: #0b1220; aspect-ratio: 16 / 9; object-fit: cover; }
+.hp-box { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.6rem 0.75rem; border: 1px solid var(--hairline); border-radius: 16px; }
+.hp-box .hint { margin: 0; }
+/* The pre-join screen (S-1127, direction B): your own picture edge to edge on the left, the form floating on the right over the dark scene,
+   not over the picture (so the form may blur, there is no video under it). The brand island sits over the picture and does not blur. */
+.shell[data-prejoin="true"] { position: relative; height: 100dvh; overflow: hidden; --form-w: min(420px, 42vw); }
+.shell[data-prejoin="true"] > .topbar { position: absolute; z-index: 5; top: 14px; left: 16px; width: auto; min-height: 42px; margin: 0; padding: 4px 4px 4px 6px; gap: 10px; border-radius: 999px; background: var(--glass-sheen), var(--glass-dark-tint-video); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.shell[data-prejoin="true"] > .topbar .brand img { width: 28px; height: 28px; border-radius: 50%; }
+.shell[data-prejoin="true"] > .topbar .lang, .shell[data-prejoin="true"] > .topbar .lang-btn { border-radius: 999px; }
+.prejoin-stage { position: absolute; inset: 0; }
+.prejoin-picture { position: absolute; top: 0; bottom: 0; left: 0; right: calc(var(--form-w) + 32px); display: flex; align-items: center; justify-content: center; background: var(--tile-bg); overflow: hidden; }
+.prejoin-picture .preview { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; aspect-ratio: auto; border-radius: 0; object-fit: cover; }
+.prejoin-nopicture { margin: 0; padding: 0 2rem; color: var(--muted); text-align: center; }
+.prejoin-picture[data-preview="true"] .prejoin-nopicture { display: none; }
+.prejoin-stage > .prejoin-form { position: absolute; top: 50%; right: 16px; width: var(--form-w); max-height: calc(100% - 32px); translate: 0 -50%; display: flex; flex-direction: column; gap: 0.6rem; padding: 28px 26px; overflow-y: auto; overscroll-behavior: contain; border-radius: var(--r-drawer); }
+.prejoin-form > * { flex-shrink: 0; }
+.prejoin-eyebrow { margin: 0; color: var(--muted); font-size: 0.8rem; font-weight: 650; letter-spacing: 0.02em; }
+.prejoin-title { margin: 0; font-size: 1.6rem; line-height: 1.2; }
+.prejoin-lead { margin: 0 0 0.5rem; color: var(--muted); }
+.prejoin-form .btn-large { margin-top: 0.6rem; }
+.prejoin-devices { display: flex; flex-direction: column; gap: 0.6rem; }
+@media (max-width: 600px) {
+  .shell[data-prejoin="true"] { height: auto; min-height: 100dvh; overflow: visible; }
+  .shell[data-prejoin="true"] > .topbar { top: 10px; left: 10px; }
+  .prejoin-stage { position: static; display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px; }
+  .prejoin-picture { position: relative; inset: auto; height: 34dvh; flex: none; }
+  .prejoin-stage > .prejoin-form { position: relative; inset: auto; width: auto; max-height: none; translate: none; margin: 0 8px; padding: 22px 18px; overflow: visible; }
+  /* The form is longer than the rest of the screen: the join button stays in reach at the bottom while it scrolls. */
+  .prejoin-form .btn-large { position: sticky; bottom: 8px; z-index: 1; box-shadow: 0 6px 20px rgb(0 0 0 / 45%); }
+}
 .meter { height: 8px; border-radius: 99px; background: var(--track); overflow: hidden; }
 .meter-fill { height: 100%; width: 0; background: var(--brand); transition: width 80ms linear; }
 
 .rec-badge { display: inline-flex; align-items: center; gap: 0.45rem; font-weight: 700; color: var(--danger); letter-spacing: 0.08em; }
-.timer { font-family: var(--mono); font-size: 1.4rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .dot-live { width: 10px; height: 10px; border-radius: 50%; background: var(--rec); display: inline-block; animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.25; } }
 .clap { background: var(--warn-soft); border: 1px solid rgb(146 64 14 / 30%); color: var(--warn); border-radius: var(--r-base); padding: 0.7rem 0.9rem; font-size: 0.92rem; }
@@ -292,10 +319,6 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, input[ty
 .prepare-status { margin: 0; font-size: 0.9rem; color: var(--muted); }
 .prepare-status[data-ready="true"] { color: var(--ok); font-weight: 600; }
 .end-row { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--hairline); }
-/* Notes (microphone warning, echo, upload mode) occupy no room while nothing is shown. */
-.notes { gap: 0.5rem; }
-.notes:not(:has(> :not([hidden]))) { display: none; }
-.status-line { margin: 0; font-size: 0.88rem; color: var(--muted); }
 .take-status { margin: 0; font-weight: 600; }
 .take-own { margin: 0; font-weight: 600; }
 .take-banner { border-width: 2px; padding: 0.9rem 1rem; }
@@ -364,7 +387,7 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, input[ty
   --glass-shadow: var(--glass-dark-shadow);
 }
 html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
-.shell[data-call="true"] .page > .hero.narrow, .shell[data-call="true"] .page > .prejoin { margin-inline: auto; }
+.shell[data-call="true"] .page > .hero.narrow { margin-inline: auto; }
 .shell[data-call="true"] :focus-visible { outline-color: var(--focus); box-shadow: 0 0 0 2px rgb(8 12 24 / 85%); }
 .shell[data-call="true"] .btn { min-height: 44px; border-radius: 999px; box-shadow: inset 0 1px 0 rgb(255 255 255 / 22%); }
 .shell[data-call="true"] .btn:hover:not(:disabled) { color: var(--text); }
@@ -433,36 +456,115 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
   }
 }
 
-.shell[data-stage="true"] { height: 100dvh; display: flex; flex-direction: column; }
-.shell[data-stage="true"] > .topbar { flex: none; margin-top: 0.4rem; }
-.shell[data-stage="true"] .page.room { flex: 1 1 auto; min-height: 0; max-width: none; width: 100%; padding: 0.5rem 0.75rem 0.75rem; display: flex; flex-direction: column; }
-.shell[data-stage="true"] .page-title { flex: none; margin: 0 0 0.4rem; font-size: 0.95rem; color: var(--muted); }
-.shell[data-stage="true"] .banners { flex: none; margin-bottom: 0.5rem; }
+/* ---- Floating glass (S-1127, direction B) ------------------------------------------------------------------------------------------
+   The conversation fills the window and every control is an island over it: top left the brand with the language and the session, top
+   centre the status island (the take and the notice lane), bottom centre the dock, on the right the panel card. Everything inside the
+   stage floats over a picture, so nothing there blurs: a backdrop blur over a playing video is re-rendered on every frame (on a
+   software-rendered GPU it halved the frame rate, D16) and the denser tint keeps 4.5:1 over a pure white tile (docs/liquid-glass.md). */
+.shell[data-stage="true"] { height: 100dvh; overflow: hidden; }
+.shell[data-stage="true"] .page.room { position: relative; height: 100%; max-width: none; width: 100%; padding: 0; }
+.shell[data-stage="true"] .banners { position: absolute; z-index: 9; top: 66px; left: 0; right: 0; width: min(560px, calc(100% - 24px)); margin: 0 auto; }
 .shell[data-stage="true"] .banners:empty { display: none; }
 
-/* No slab: the stage is the dark scene of the shell, the pictures sit on it and every control floats above. */
-.stage { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr) auto; position: relative; overflow: hidden; color: var(--text); }
-.stage-main { grid-column: 1; grid-row: 1; position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 0.75rem; }
-.stage-top { position: absolute; z-index: 3; top: 0.75rem; left: 0.75rem; right: 0.75rem; display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem; pointer-events: none; }
-.stage-top > * { pointer-events: auto; }
-.stage-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
-.stage-rec { display: inline-flex; align-items: center; gap: 0.45rem; padding: 0.3rem 0.8rem; border-radius: 999px; --glass-accent: rgb(239 68 68 / 42%); color: #fff; font-size: 0.8rem; }
-.take-chip { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.6rem; padding: 0.3rem 0.9rem; border-radius: 999px; }
-.take-chip .take-head { display: flex; align-items: baseline; gap: 0.5rem; }
-.take-chip .take-status, .take-chip .take-own { font-size: 0.85rem; }
-.take-chip .take-timer { font-size: 0.9rem; }
-.stage-status { margin: 0; padding: 0.3rem 0.9rem; border-radius: 999px; text-align: right; font-size: 0.85rem; color: var(--muted); }
-.stage-status:empty { display: none; }
+.stage {
+  position: relative; height: 100%; overflow: hidden; color: var(--text);
+  --glass-filter: none;
+  --glass-tint: var(--glass-dark-tint-video);
+  --glass-tint-strong: var(--glass-dark-tint-video);
+  --island-h: 42px;
+  --dock-room: 96px; /* the dock's height and its gap from the bottom, plus air */
+  --panel-w: 372px;
+}
+/* `--tl-room` is what the top left islands take from each side of the window: the status island stays centred and narrower than the rest,
+   so it never covers the session chip. Narrower windows give the brand's name and then the session chip up. */
+.stage-main { position: absolute; inset: 0; --tl-room: 400px; }
+@media (max-width: 1280px) { .stage-main { --tl-room: 330px; } .stage-topleft .brand-name { display: none; } }
+@media (max-width: 900px) { .stage-main { --tl-room: 170px; } .session-chip { display: none; } }
 
-.stage-view { flex: 1 1 auto; min-height: 0; container-type: size; display: flex; align-items: center; justify-content: center; }
-.stage-view > .banner { max-width: 560px; border-radius: 24px; padding: 0.8rem 1.1rem; }
+/* Top left: the page header and the session heading, moved here by room-view.ts while the stage shows. */
+.stage-topleft { position: absolute; z-index: 5; top: 14px; left: 16px; display: flex; align-items: center; gap: 8px; }
+.stage-topleft .topbar { position: static; width: auto; min-height: var(--island-h); margin: 0; padding: 4px 4px 4px 6px; gap: 10px; border-radius: 999px; }
+.stage-topleft .brand { gap: 8px; font-size: 0.9rem; }
+.stage-topleft .brand img { width: 28px; height: 28px; border-radius: 50%; }
+.stage-topleft .lang { padding: 2px; border-radius: 999px; }
+.stage-topleft .lang-btn { border-radius: 999px; padding: 0.2rem 0.6rem; }
+.session-chip { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: var(--island-h); padding: 0 4px 0 14px; border-radius: 999px; }
+.session-chip:not(:has(.session-copy:not([hidden]))) { padding-right: 14px; }
+.session-chip .page-title { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.85rem; font-weight: 600; color: var(--text); }
+.session-copy { position: relative; flex: none; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--text); cursor: pointer; }
+.session-copy .icon { width: 18px; height: 18px; }
+.session-copy .icon + .icon, .session-copy[data-copied="true"] .icon:first-child { display: none; }
+.session-copy[data-copied="true"] .icon + .icon { display: block; color: var(--ok); }
+
+/* Top centre: one status island, the take state and the notice lane. Not drawn while both are empty. */
+.status-island { position: absolute; z-index: 6; top: 14px; left: 0; right: 0; width: fit-content; max-width: min(calc(100% - 24px), calc(100% - 2 * var(--tl-room))); margin: 0 auto; display: flex; align-items: center; gap: 10px; min-height: var(--island-h); padding: 4px 4px 4px 16px; border-radius: 999px; font-size: 0.9rem; }
+/* The open list belongs to the island: it comes above the panel card, which is below the island otherwise. */
+.status-island:has(.lane[data-open="true"]) { z-index: 8; }
+.status-island:not(:has(> .island-take > :not([hidden]))):has(> .lane[hidden]) { display: none; }
+.status-island:not(:has(> .island-take > :not([hidden]))) { padding-left: 4px; }
+.island-take { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.island-take:not(:has(> :not([hidden]))), .island-take:not(:has(> :not([hidden]))) + .island-sep, .island-sep:has(+ .lane[hidden]) { display: none; }
+.island-sep { flex: none; width: 1px; height: 22px; background: var(--hairline); }
+.status-island .rec-badge { color: #fca5a5; font-size: 0.8rem; }
+.take-chip { display: flex; align-items: baseline; gap: 8px; min-width: 0; white-space: nowrap; }
+.take-chip .take-timer { font-weight: 650; font-variant-numeric: tabular-nums; }
+.take-chip .take-status { font-weight: 600; }
+.take-chip .take-own { font-weight: 500; color: var(--muted); }
+/* "Nothing is being recorded": steady (no pulse) and neutral, red stays the colour of recording. The ring is the quiet counterpart of the REC dot. */
+.not-recording-chip { display: inline-flex; align-items: center; gap: 0.5rem; color: #fff; font-weight: 600; white-space: nowrap; }
+.not-recording-chip .ring { flex: none; width: 0.6rem; height: 0.6rem; border: 2px solid currentColor; border-radius: 50%; }
+/* The amber state: the host spoke for a while and nothing records. The island itself turns amber and carries its own "Start take". */
+.status-island:has(.speech-banner:not([hidden])) { --glass-tint: rgb(46 30 6 / 92%); --glass-sheen: none; box-shadow: 0 0 0 2px rgb(245 158 11 / 85%), 0 10px 30px rgb(0 0 0 / 35%); }
+.speech-banner { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.speech-banner strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #fde68a; font-weight: 650; }
+.speech-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #f59e0b; box-shadow: 0 0 0 4px rgb(245 158 11 / 25%); }
+.island-cta { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 14px 0 10px; border: 0; border-radius: 999px; background: linear-gradient(135deg, var(--brand), var(--brand-end)); color: #fff; font: inherit; font-size: 0.85rem; font-weight: 650; cursor: pointer; }
+.island-cta .dock-icon .icon { width: 16px; height: 16px; }
+.island-cta .dock-take-short { display: none; }
+.island-close { flex: none; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--text); cursor: pointer; }
+.island-close:hover, .session-copy:hover { background: rgb(255 255 255 / 14%); }
+.island-close .icon { width: 16px; height: 16px; }
+
+/* The notice lane: one chip names the first notice that is up and counts the rest; its list opens below the island. */
+.lane { display: flex; min-width: 0; }
+.lane-chip { display: inline-flex; align-items: center; gap: 8px; min-width: 0; min-height: 34px; padding: 0 10px; border: 0; border-radius: 999px; background: rgb(255 255 255 / 9%); color: var(--text); font: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer; }
+.lane-chip:hover { background: rgb(255 255 255 / 16%); }
+.lane-icon { display: inline-flex; flex: none; }
+.lane-icon .icon, .lane-caret .icon { width: 16px; height: 16px; }
+.lane-chip[data-tone="warn"] .lane-icon { color: #fcd34d; }
+.lane-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A ring, not a lighter fill: a fill on the chip on the island over a white picture dropped the count to 4.35:1 (measured). */
+.lane-count { flex: none; padding: 1px 7px; border-radius: 999px; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 40%); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.lane-caret { display: inline-flex; flex: none; transition: transform var(--dur-fast) var(--ease-out); }
+.lane-chip[aria-expanded="true"] .lane-caret { transform: rotate(180deg); }
+.lane-list { position: absolute; z-index: 8; top: calc(100% + 12px); left: 50%; translate: -50% 0; width: min(380px, calc(100vw - 24px)); max-height: min(60dvh, 520px); overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; padding: 6px; border-radius: 22px; background: rgb(16 20 32 / 97%); box-shadow: inset 0 0 0 1px var(--hairline), 0 18px 40px rgb(0 0 0 / 45%); font-size: 0.9rem; }
+.lane-list > * { margin: 0; padding: 10px 12px; border: 0; border-radius: 16px; background: transparent; color: var(--text); }
+.lane-list > :not([hidden]) ~ :not([hidden]) { box-shadow: inset 0 1px 0 var(--hairline); border-radius: 0; }
+.lane-list .banner-warn { color: var(--warn); }
+.lane-list .banner:has(.banner-close) { padding-right: 2.75rem; }
+.lane-list .banner .btn { margin-top: 0.4rem; }
+.lane-note { margin: 0; }
+
+/* The pictures. The view fills the stage; a grid of equal tiles keeps clear of the islands, the floating layout runs edge to edge. */
+.stage-view { position: absolute; inset: 70px 16px var(--dock-room); container-type: size; display: flex; align-items: center; justify-content: center; }
+.stage-view:has(> .call-stage .call-grid[data-side="auto"]), .stage-view:has(> .call-stage .call-grid[data-count="1"]) { inset: 0; }
+.stage-view > .banner { position: absolute; z-index: 4; top: 70px; left: 0; right: 0; width: min(560px, calc(100% - 24px)); margin: 0 auto; border-radius: 24px; padding: 0.8rem 1.1rem; }
 .call-stage { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
 .stage-join { display: flex; flex-direction: column; align-items: center; gap: 1rem; max-width: 480px; padding: 1.75rem 2rem; border-radius: 32px; text-align: center; }
 .stage-join h2 { margin: 0; }
 .stage-join-hint { color: var(--muted); }
 .stage-join .banners { margin: 0; text-align: left; }
 
-.stage-toasts { position: absolute; z-index: 4; left: 0.75rem; right: 0.75rem; bottom: 0.75rem; display: flex; flex-direction: column; align-items: center; gap: 0.5rem; pointer-events: none; }
+/* The invite card over your own picture while nobody else is here (and the "reconnecting" card). */
+.stage-invite { position: absolute; z-index: 3; top: 50%; left: 50%; translate: -50% -50%; width: min(380px, calc(100% - 32px)); display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 26px 24px 22px; border-radius: 28px; text-align: center; }
+.stage-invite .invite-icon { display: inline-flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 50%; background: rgb(255 255 255 / 12%); }
+.stage-invite .invite-title { margin: 0; font-size: 1.15rem; font-weight: 650; }
+.stage-invite .invite-body { margin: 0; color: var(--muted); font-size: 0.92rem; }
+.stage-invite .invite-body:empty { display: none; }
+.stage-invite .btn { margin-top: 6px; }
+
+/* Above the dock: what asks for a press now (the lobby, a take you are not in, errors, the clap, a lost microphone). */
+.stage-toasts { position: absolute; z-index: 4; left: 16px; right: 16px; bottom: var(--dock-room); display: flex; flex-direction: column; align-items: center; gap: 0.5rem; pointer-events: none; }
 .stage-toasts > * { pointer-events: auto; width: min(560px, 100%); }
 .stage-toasts > :empty, .stage-toasts > div:not(:has(> :not([hidden]))) { display: none; }
 .stage-toasts .banner, .stage-toasts .clap { border-radius: 24px; padding: 0.75rem 1.1rem; }
@@ -472,39 +574,39 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .stage-toasts .banner-ok { --glass-accent: rgb(16 185 129 / 22%); }
 .stage-toasts .banner-warn, .stage-toasts .clap { --glass-accent: rgb(245 158 11 / 24%); }
 .stage-toasts .banner-error { --glass-accent: rgb(239 68 68 / 30%); }
-/* What floats over live pictures keeps 4.5:1 over a pure white tile (measured, docs/liquid-glass.md) with a denser tint, and it does NOT blur
-   the picture: a backdrop blur over a playing video is re-rendered on every frame, and on a software-rendered GPU it halved the frame rate. */
-.call-caption, .call-tile-pin, .stage-rec, .take-chip, .stage-status, .stage-chip, .presenter-bar, .stage-toasts .banner, .stage-toasts .clap, .stage-view > .banner { --glass-tint: var(--glass-dark-tint-video); --glass-filter: none; }
 .stage-toasts .clap { font-size: 0.92rem; }
 .stage-toasts .lobby-alert { margin-bottom: 0; }
-.stage-chip { margin: 0; width: auto; padding: 0.3rem 0.9rem; border-radius: 999px; font-size: 0.85rem; }
-/* "Nothing is being recorded": steady (no pulse) and neutral, red stays the colour of recording. The ring is the quiet counterpart of the REC dot. */
-.not-recording-chip { display: inline-flex; align-items: center; gap: 0.5rem; color: #fff; font-weight: 600; }
-.not-recording-chip .ring { flex: none; width: 0.6rem; height: 0.6rem; border: 2px solid currentColor; border-radius: 50%; }
-.stage-alerts { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; }
 .stage-messages { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; }
 
-.presenter-bar { position: absolute; z-index: 3; top: 0; right: 0; display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 0.35rem 0.3rem 1rem; border-radius: 999px; --glass-accent: rgb(37 99 235 / 50%); font-size: 0.9rem; font-weight: 600; }
+.presenter-bar { position: absolute; z-index: 5; top: 14px; right: 16px; display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 0.35rem 0.3rem 1rem; border-radius: 999px; --glass-accent: rgb(37 99 235 / 50%); font-size: 0.9rem; font-weight: 600; }
+.call-stage:has(.call-grid:not([data-side="auto"]):not([data-count="1"])) .presenter-bar { top: -56px; right: 0; }
 .presenter-bar .icon { flex: none; }
-/* The tiles. In a grid the tiles are equal and the grid is as large as fits the stage; with a dominant tile it fills the stage and the
-   others sit small beside it (wide window) or below it (narrow window, and the speaker layout). */
+/* The tiles. In a grid the tiles are equal and the grid is as large as fits the stage; with a dominant tile the others sit small below it
+   (the speaker layout) or beside it (the sidebar layout), or float over it as a column in the corner (the automatic layout). */
 .call-grid { display: grid; gap: 0.5rem; margin: auto; }
 .call-grid[data-arrangement="grid"] { grid-template-columns: repeat(var(--call-cols, 1), minmax(0, 1fr)); align-content: center; width: min(100cqw, calc(var(--call-cols, 1) * (100cqh - (var(--call-rows, 1) - 1) * 0.5rem) / var(--call-rows, 1) * 16 / 9)); }
-/* With a dominant tile the others sit in a strip below it. A wide window puts the strip beside it, unless the layout is the speaker one.
-   The narrow rules are the base and the wide ones override them, so a media query never has to out-rank a selector. */
 .call-grid[data-arrangement="focus"] { width: 100%; height: 100%; overflow: hidden; grid-template-columns: repeat(var(--strip-count, 1), minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr) clamp(96px, 16vh, 132px); }
 .call-grid[data-arrangement="focus"] > .call-tile[data-role="main"] { grid-column: 1 / -1; grid-row: 1; }
 .call-grid[data-arrangement="focus"] > .call-tile[data-role="strip"] { grid-row: 2; height: 100%; max-width: 100%; aspect-ratio: 16 / 9; justify-self: center; }
-@media (max-width: 48rem) {
-  .call-grid[data-arrangement="grid"] { grid-template-columns: repeat(var(--call-cols-narrow, 1), minmax(0, 1fr)); width: 100%; }
-  .call-grid[data-arrangement="focus"] { grid-template-rows: minmax(0, 1fr) clamp(80px, 14vh, 110px); }
-}
 @media (min-width: 48.01rem) {
   /* The strip tracks are as tall as a strip tile is at full width and shrink together when the people do not fit; the last track is the dominant tile's room. */
-  .call-grid[data-arrangement="focus"]:not([data-side="bottom"]) { --strip-width: clamp(150px, 18vw, 260px); grid-template-columns: minmax(0, 1fr) var(--strip-width); grid-template-rows: repeat(var(--strip-count, 1), minmax(0, calc(var(--strip-width) * 9 / 16))) minmax(0, 1fr); }
-  .call-grid[data-arrangement="focus"]:not([data-side="bottom"]) > .call-tile[data-role="main"] { grid-column: 1; grid-row: 1 / -1; }
-  .call-grid[data-arrangement="focus"]:not([data-side="bottom"]) > .call-tile[data-role="strip"] { grid-column: 2; grid-row: auto; justify-self: end; }
+  .call-grid[data-arrangement="focus"][data-side="right"] { --strip-width: clamp(150px, 18vw, 260px); grid-template-columns: minmax(0, 1fr) var(--strip-width); grid-template-rows: repeat(var(--strip-count, 1), minmax(0, calc(var(--strip-width) * 9 / 16))) minmax(0, 1fr); }
+  .call-grid[data-arrangement="focus"][data-side="right"] > .call-tile[data-role="main"] { grid-column: 1; grid-row: 1 / -1; }
+  .call-grid[data-arrangement="focus"][data-side="right"] > .call-tile[data-role="strip"] { grid-column: 2; grid-row: auto; justify-self: end; }
 }
+/* The floating layout: the main picture edge to edge, the others (your own first, nearest the dock) a column in the bottom right corner.
+   The main tile is out of the flow; the strip tiles are the flex items, ordered by their `order`. */
+.call-grid[data-arrangement="focus"][data-side="auto"] { --pip-w: 272px; position: relative; display: flex; flex-direction: column-reverse; align-items: flex-end; justify-content: flex-start; gap: 10px; padding: 0 20px var(--dock-room) 0; transition: padding var(--dur-fast) var(--ease-out); }
+.call-grid[data-side="auto"]:not([data-strips="1"]) { --pip-w: clamp(120px, calc((100cqh - 200px) / var(--strip-count, 1) * 16 / 9 - 10px), 200px); }
+.call-grid[data-side="auto"] > .call-tile[data-role="main"] { position: absolute; inset: 0; z-index: 0; border-radius: 0; }
+.call-grid[data-side="auto"] > .call-tile[data-role="main"]::after { box-shadow: none; }
+.call-grid[data-side="auto"] > .call-tile[data-role="main"][data-speaking="true"]::after { box-shadow: inset 0 0 0 3px var(--success); }
+.call-grid[data-side="auto"] > .call-tile[data-role="strip"] { z-index: 1; flex: none; width: var(--pip-w); height: auto; aspect-ratio: 16 / 9; box-shadow: 0 12px 30px rgb(0 0 0 / 45%); }
+.stage[data-panel="true"] .call-grid[data-side="auto"] { padding-right: calc(var(--panel-w) + 32px); }
+/* Alone in the room: your own picture fills the stage, the invite card floats over it. */
+.call-grid[data-count="1"] { position: absolute; inset: 0; display: block; width: auto; }
+.stage .call-grid[data-count="1"] > .call-tile { position: absolute; inset: 0; border-radius: 0; aspect-ratio: auto; }
+.call-grid[data-count="1"] > .call-tile::after { box-shadow: none; }
 .call-tile { position: relative; margin: 0; min-width: 0; min-height: 0; border-radius: var(--r-tile); overflow: hidden; background: var(--tile-bg); color: #fff; }
 .call-tile[data-role="strip"] { border-radius: var(--r-tile-small); }
 /* The edge of a picture is a highlight on top of it; the speaking ring replaces it. */
@@ -512,7 +614,8 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .call-grid[data-arrangement="grid"] > .call-tile { aspect-ratio: 16 / 9; }
 .call-tile[data-speaking="true"]::after { box-shadow: inset 0 0 0 2px var(--success), inset 0 0 24px rgb(16 185 129 / 40%); }
 .call-tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: var(--tile-bg); }
-.call-tile[data-role="main"] video, .call-tile-screen video { object-fit: contain; background: #000; }
+/* A dominant camera beside a strip shows whole; in the floating layout it fills the window. A shared screen always shows whole. */
+.call-grid:not([data-side="auto"]) > .call-tile[data-role="main"] video, .call-tile-screen video { object-fit: contain; background: #000; }
 .call-tile[data-video="false"] video { visibility: hidden; }
 .call-avatar { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.25rem; font-size: 2rem; font-weight: 650; }
 .call-avatar small { font-size: 0.78rem; font-weight: 500; opacity: 0.85; }
@@ -521,6 +624,13 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .call-tile[data-role="strip"] .call-avatar small { display: none; }
 /* The name label is a glass chip inside the tile's corner, concentric with it (the tile radius minus the inset). */
 .call-caption { position: absolute; z-index: 1; left: 0.5rem; bottom: 0.5rem; width: fit-content; max-width: calc(100% - 1rem); display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; padding: 0.25rem 0.8rem; border-radius: calc(var(--r-tile) - 0.5rem); font-size: 0.85rem; font-weight: 600; }
+/* Edge to edge, the main picture's label and controls keep clear of the islands and the dock. */
+/* The full-bleed picture's name chip sits above the dock with its level bar right beside it (the approved B shot keeps the level in the
+   name chip): the bar is not left floating under the top left islands. */
+.call-grid[data-side="auto"] > .call-tile[data-role="main"] .call-caption, .call-grid[data-count="1"] > .call-tile .call-caption { left: 34px; bottom: var(--dock-room); border-radius: 999px; }
+.call-grid[data-side="auto"] > .call-tile[data-role="main"] .call-tile-pin { top: 70px; right: 16px; }
+.call-grid[data-count="1"] > .call-tile .call-tile-pin { display: none; }
+.call-grid[data-side="auto"] > .call-tile[data-role="main"] .call-meter, .call-grid[data-count="1"] > .call-tile .call-meter { top: auto; left: 20px; bottom: var(--dock-room); height: 28px; }
 .call-tile[data-role="strip"] .call-caption { left: 0.35rem; bottom: 0.35rem; max-width: calc(100% - 0.7rem); font-size: 0.75rem; padding: 0.15rem 0.55rem; border-radius: calc(var(--r-tile-small) - 0.35rem); }
 .call-caption .tag { background: var(--chip-bg); color: var(--text); }
 .call-caption .call-tag-muted { background: var(--danger-soft); color: var(--danger); }
@@ -542,28 +652,47 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .call-tile-pin .icon { width: 18px; height: 18px; }
 @media (pointer: coarse) { .call-tile-pin { opacity: 1; width: 44px; height: 44px; } }
 
-/* The toolbar: three glass capsules floating above the stage (the take, the conversation, the panels), no strip behind them. Glyph buttons sit
-   on the glass; off and on are tints of the glass, leave is a red tint. A capsule with nothing visible in it is not drawn. */
-.toolbar { grid-column: 1 / -1; grid-row: 2; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 0.75rem; padding: 0.25rem 0.75rem 0.5rem; pointer-events: none; }
-.toolbar > * { pointer-events: auto; }
-.tb-group { display: flex; align-items: center; gap: 0.25rem; padding: 0.3rem; border-radius: 999px; grid-column: 2; z-index: 6; }
-.tb-group:not(:has(> :not([hidden]))) { display: none; }
-.tb-left { justify-self: start; grid-column: 1; }
-.tb-right { justify-self: end; grid-column: 3; }
-.tb-btn { position: relative; width: 44px; height: 44px; flex: none; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--text); font: inherit; cursor: pointer; transition: background-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
-.tb-btn:hover:not(:disabled) { background: rgb(255 255 255 / 18%); }
-.tb-btn:active:not(:disabled) { transform: scale(0.94); }
-.tb-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.tb-btn[data-off="true"] { background: var(--tint-danger); box-shadow: inset 0 1px 0 rgb(255 255 255 / 30%); }
-.tb-btn[data-off="true"]:hover:not(:disabled) { background: var(--tint-danger-strong); }
-.tb-btn[data-on="true"], .tb-right .tb-btn[aria-pressed="true"] { background: var(--tint-brand); box-shadow: inset 0 1px 0 rgb(255 255 255 / 30%); }
-.tb-leave { width: 56px; background: var(--tint-danger-strong); box-shadow: inset 0 1px 0 rgb(255 255 255 / 35%); }
-.tb-leave:hover:not(:disabled) { background: rgb(239 68 68 / 92%); }
-.tb-take { width: auto; min-height: 44px; padding: 0.5rem 1.1rem 0.5rem 0.9rem; border-radius: 999px; gap: 0.4rem; }
-.tb-badge { position: absolute; top: -2px; right: -2px; min-width: 18px; height: 18px; padding: 0 4px; display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; background: var(--brand); color: #fff; font-size: 0.7rem; font-weight: 700; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 2px var(--glass-dark-solid); }
+/* The dock: one glass capsule at the bottom centre, every control an icon with its label under it. Off and on are tints of the glass,
+   leave is red, the take button is the one solid colour. Not transformed: the narrow popovers inside it are `position: fixed`. */
+.toolbar.dock { position: absolute; z-index: 6; left: 0; right: 0; bottom: 16px; width: fit-content; max-width: calc(100% - 16px); margin: 0 auto; display: flex; align-items: center; gap: 4px; padding: 6px; border-radius: 26px; }
+.dock > * + :not([hidden]) { margin-left: 4px; padding-left: 8px; border-left: 1px solid var(--hairline); }
+.dock-take-slot { display: flex; }
+.dock-take-slot:not(:has(> :not([hidden]))) { display: none; }
+.dock-take-slot:not(:has(> :not([hidden]))) + * { margin-left: 0; padding-left: 0; border-left: 0; }
+.dock-group { display: flex; align-items: center; gap: 2px; }
+.dock-group:not(:has(> :not([hidden]))) { display: none; }
+.dock-split { display: flex; align-items: stretch; }
+.dock-btn { position: relative; flex: none; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-width: 66px; height: 58px; padding: 0 8px; border: 0; border-radius: 20px; background: transparent; color: var(--text); font: inherit; font-size: 0.72rem; font-weight: 600; line-height: 1.1; cursor: pointer; transition: background-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
+.dock-icon { display: inline-flex; }
+.dock-icon .icon { width: 22px; height: 22px; }
+.dock-label { white-space: nowrap; }
+.dock-btn:hover:not(:disabled), .dock-caret:hover:not(:disabled) { background: rgb(255 255 255 / 14%); }
+.dock-btn:active:not(:disabled) { transform: scale(0.96); }
+.dock-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.dock-btn[data-off="true"] { background: var(--tint-danger); }
+.dock-btn[data-off="true"]:hover:not(:disabled) { background: var(--tint-danger-strong); }
+.dock-btn[data-on="true"], .dock-panel[aria-pressed="true"] { background: var(--tint-brand); }
+/* Microphone and camera with their caret: one control, the caret opens the devices menu. Out of the call the devices are an item of their own. */
+.dock-split > .dock-btn:first-child:has(+ :not([hidden])) { border-radius: 20px 6px 6px 20px; }
+.dock-caret, .dock-btn[data-caret="true"] { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 0; width: 24px; height: 58px; margin-left: 2px; padding: 0; border: 0; border-radius: 6px 20px 20px 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.dock-btn[data-caret="true"] > .dock-icon, .dock-btn[data-caret="true"] > .dock-label, .dock-btn:not([data-caret="true"]) > .dock-caret-icon { display: none; }
+.dock-caret .icon, .dock-caret-icon .icon { width: 16px; height: 16px; }
+.dock-btn[data-attention="true"]::after { content: ""; position: absolute; top: 6px; right: 6px; width: 10px; height: 10px; border-radius: 50%; background: #f59e0b; border: 2px solid var(--glass-dark-solid); }
+/* Leave is the red item at the end of the dock: a red glyph and label on the glass, as in the approved B shot (no pill of its own). */
+.dock-leave { color: #fca5a5; }
+.dock-leave .dock-icon { color: #f87171; }
+.dock-leave:hover:not(:disabled) { background: rgb(239 68 68 / 22%); }
+.dock-take { flex: none; display: inline-flex; align-items: center; gap: 8px; height: 58px; padding: 0 18px 0 16px; border: 0; border-radius: 20px; background: linear-gradient(135deg, var(--brand), var(--brand-end)); color: #fff; font: inherit; font-size: 0.9rem; font-weight: 650; white-space: nowrap; cursor: pointer; box-shadow: inset 0 1px 0 rgb(255 255 255 / 30%); transition: box-shadow var(--dur-fast) var(--ease-out); }
+/* Hover is a ring, not a brighter fill: white on a brightened brand or red falls under 4.5:1 (measured 4.09 for the red). */
+.dock-take:hover:not(:disabled) { box-shadow: inset 0 0 0 2px rgb(255 255 255 / 45%); }
+.dock-take:disabled { opacity: 0.5; cursor: not-allowed; }
+.dock-take .dock-icon .icon { width: 20px; height: 20px; }
+.dock-take-stop { background: #b91c1c; }
+.dock-take-short { display: none; }
+.dock-take[data-nudge="true"] { box-shadow: inset 0 1px 0 rgb(255 255 255 / 30%), 0 0 0 3px #f59e0b; }
+.tb-badge { position: absolute; top: 4px; right: 10px; min-width: 18px; height: 18px; padding: 0 4px; display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; background: var(--brand); color: #fff; font-size: 0.7rem; font-weight: 700; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 2px var(--glass-dark-solid); }
 .tb-badge[data-alert="true"] { background: #f59e0b; color: #1c1917; }
-.tb-btn[data-live="true"]::after { content: ""; position: absolute; top: 6px; right: 6px; width: 10px; height: 10px; border-radius: 50%; background: var(--rec); animation: pulse 1.4s ease-in-out infinite; }
-.tb-small { width: 44px; height: 44px; }
+.dock-panel[data-live="true"]::after { content: ""; position: absolute; top: 6px; right: 12px; width: 10px; height: 10px; border-radius: 50%; background: var(--rec); animation: pulse 1.4s ease-in-out infinite; }
 
 .popover-wrap { position: relative; display: inline-flex; }
 /* A popover opens above its button as a glass sheet of its own; its content scrolls in `.popover-scroll` so the edge highlight stays put. */
@@ -574,13 +703,15 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .popover.popover-tall > .popover-scroll { max-height: calc(min(78vh, 720px) - 1rem); }
 .popover .step h3 { margin: 0.75rem 0 0.4rem; font-size: 0.95rem; }
 .popover .preview { width: 100%; border-radius: calc(var(--r-popover) - 0.75rem); }
-.tb-btn[data-attention="true"]::after { content: ""; position: absolute; top: 4px; right: 4px; width: 10px; height: 10px; border-radius: 50%; background: #f59e0b; border: 2px solid var(--glass-dark-solid); }
 .popover .hint { margin: 0; }
 .menu { display: flex; flex-direction: column; gap: 2px; margin: -0.25rem; }
+.menu-section h3 { margin: 0.5rem 0.75rem 0.25rem; font-size: 0.78rem; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.menu-section + .menu, .menu + .menu-section { margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px solid var(--hairline); }
 .menu-item { display: flex; align-items: center; gap: 0.6rem; width: 100%; min-height: 44px; padding: 0.45rem 0.75rem; border: 0; border-radius: calc(var(--r-popover) - 0.75rem); background: transparent; color: inherit; font: inherit; font-weight: 500; text-align: left; cursor: pointer; transition: background-color var(--dur-fast) var(--ease-out); }
 .menu-item:hover { background: rgb(255 255 255 / 14%); }
 .menu-item[aria-checked="true"], .menu-item[aria-pressed="true"] { background: var(--tint-brand); color: #fff; font-weight: 650; box-shadow: inset 0 1px 0 rgb(255 255 255 / 30%); }
 .menu-item .icon { width: 20px; height: 20px; flex: none; }
+.menu-item.menu-narrow { display: none; }
 .menu-danger { color: var(--danger); font-weight: 650; }
 
 /* The Studio popover: radio groups of studios and seats. No blur of its own; the popover is the glass surface. */
@@ -592,32 +723,110 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .studio-thumb { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; border-radius: calc(var(--r-popover) - 1rem); background: rgb(255 255 255 / 8%); }
 .studio-choice:disabled { opacity: 0.55; cursor: not-allowed; }
 
-/* The drawer: people, recording, setup. A glass sheet beside the pictures, not over them: the tiles keep their own column, so the blur
-   has the dark scene behind it and costs no video frame. The cards inside lose their glass: the drawer is the surface. */
-.drawer { grid-column: 2; grid-row: 1; width: min(380px, 38vw); min-height: 0; margin: 0.75rem 0.75rem 0.75rem 0; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--r-drawer); }
-.drawer-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.5rem 0.6rem 0.5rem 1.25rem; border-bottom: 1px solid var(--hairline); }
-.drawer-title { margin: 0; font-size: 1.05rem; }
+/* The panel card: people or recording, floating on the right between the islands and the dock. The pictures make room for it (the
+   floating column moves left), so it covers only the main picture's edge. The cards inside lose their glass: the panel is the surface. */
+.drawer { position: absolute; z-index: 7; top: 70px; right: 16px; bottom: var(--dock-room); width: min(var(--panel-w), calc(100% - 32px)); display: flex; flex-direction: column; overflow: hidden; border-radius: var(--r-drawer); }
+.drawer-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 10px 10px 10px 12px; border-bottom: 1px solid var(--hairline); }
+.drawer-tabs { display: flex; gap: 2px; padding: 3px; border-radius: 999px; background: rgb(255 255 255 / 8%); }
+/* Not --muted: on the lighter tab track over a white picture it read 4.47:1. */
+.drawer-tab { min-height: 34px; padding: 0 14px; border: 0; border-radius: 999px; background: transparent; color: #e2e8f0; font: inherit; font-size: 0.88rem; font-weight: 600; cursor: pointer; }
+.drawer-tab:hover { color: #fff; }
+.drawer-tab[aria-pressed="true"] { background: var(--tint-brand); color: #fff; }
+.drawer-close { flex: none; width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--text); cursor: pointer; }
+.drawer-close:hover { background: rgb(255 255 255 / 14%); }
 .drawer-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1rem 1.25rem 1.25rem; display: flex; flex-direction: column; gap: 1.25rem; }
 .drawer .card { margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .drawer .card::before { display: none; }
 .drawer .card > h2 { font-size: 1rem; }
 .drawer .card-secondary .step:first-of-type { margin-top: 0.5rem; }
-@media (max-width: 48rem) {
-  .stage { grid-template-columns: minmax(0, 1fr); }
-  .drawer { grid-column: 1; grid-row: 1; z-index: 8; width: auto; margin: 0.5rem; --glass-tint: var(--glass-dark-tint-video); --glass-filter: none; }
-  .shell[data-stage="true"] .page.room { padding-inline: 0.25rem; }
-  .toolbar { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; padding: 0.25rem 0.35rem 0.5rem; }
-  .tb-group { flex-wrap: wrap; justify-content: center; gap: 0; padding: 0.2rem; border-radius: 28px; order: 1; z-index: 9; }
-  .tb-leave { width: 52px; }
-  .tb-group:not(.tb-left):not(.tb-right) { order: 0; }
-  .tb-right { order: 2; }
-  .stage-main { padding: 0.5rem; }
-  /* A popover is no longer centred on its button: a button near the edge would push it off the screen. */
-  .popover, .popover.popover-wide { position: fixed; left: 0.5rem; right: 0.5rem; bottom: 11rem; transform: none; width: auto; min-width: 0; max-width: none; }
-  .popover-scroll, .popover.popover-tall > .popover-scroll { max-height: calc(100dvh - 11rem - 5.5rem); }
-  .presenter-bar { top: auto; right: auto; left: 50%; transform: translateX(-50%); bottom: 0.75rem; }
+/* The room settings are switches (`role="switch"`): the label on the left, the switch on the right, as in the approved panel card. */
+.drawer label.check:has(> input[role="switch"]) { flex-direction: row-reverse; justify-content: space-between; align-items: center; font-weight: 600; }
+.drawer input[type="checkbox"][role="switch"] { appearance: none; width: 40px; height: 24px; margin: 0; border-radius: 999px; background: radial-gradient(circle at 12px 50%, #fff 8px, transparent 9px), rgb(255 255 255 / 24%); cursor: pointer; transition: background-color var(--dur-fast) var(--ease-out); }
+.drawer input[type="checkbox"][role="switch"]:checked { background: radial-gradient(circle at calc(100% - 12px) 50%, #fff 8px, transparent 9px), var(--brand); }
+
+/* A finger needs 44 px: every chip and small button of the islands grows under a coarse pointer. */
+@media (pointer: coarse) {
+  .lane-chip, .island-cta, .drawer-tab, .shell[data-call="true"] .lang-btn { min-height: 44px; }
+  .shell[data-call="true"] .lang-btn { min-width: 44px; }
+  .shell[data-call="true"] .topbar .brand { min-height: 44px; }
+  .island-close, .session-copy, .drawer-close { width: 44px; height: 44px; }
+  .status-island, .session-chip, .stage-topleft .topbar { min-height: 52px; }
+  .dock-caret, .dock-btn[data-caret="true"] { width: 44px; }
+  .shell[data-call="true"] label.check { min-height: 44px; align-items: center; }
+  .shell[data-call="true"] label.check > input:not([role="switch"]) { margin-top: 0; }
 }
-@media (prefers-reduced-motion: reduce) { .tb-btn[data-live="true"]::after { animation: none; } }
+
+/* Between the phone and a full window (a tablet, half a screen) the full dock does not fit: sound, studio and the recording panel go to
+   the "more" menu, and below 760 px the take button takes its short label. The amber "nothing is recorded" state keeps its sentence:
+   the lane chip shows its icon and count only while it is up. */
+@media (max-width: 1280px) {
+  .status-island:has(> .island-take .speech-banner:not([hidden])) .lane-title { display: none; }
+  /* Its sentence needs the room: the session chip steps aside while the amber state is up (the invite link is in the People panel). */
+  .stage-main:has(.speech-banner:not([hidden])) { --tl-room: 170px; }
+  .stage-main:has(.speech-banner:not([hidden])) .session-chip { display: none; }
+}
+@media (max-width: 1000px) {
+  .dock-btn.dock-wide { display: none; }
+  .menu-item.menu-mid:not([hidden]) { display: flex; }
+}
+@media (max-width: 760px) {
+  .dock-btn { min-width: 56px; }
+  .dock-take { padding: 0 14px; }
+  .dock-take-long { display: none; }
+  .dock-take-short { display: inline; }
+  /* As on a phone: the dock's take button, ringed amber, is the start button of the amber state. */
+  .island-cta { display: none; }
+  /* The brand island alone ends at about 140px: the amber sentence gets every pixel up to it. */
+  .stage-main:has(.speech-banner:not([hidden])) { --tl-room: 150px; }
+}
+
+/* The phone (390 px): your own picture is a portrait tile in the top right corner, the dock spans the width with short labels, and what has
+   no room (the top left islands, sound, studio, the recording panel, sharing a screen) is in the "more" menu or out. */
+@media (max-width: 600px) {
+  .stage { --dock-room: 80px; --island-h: 38px; }
+  .stage-topleft { display: none; }
+  .status-island { top: 12px; gap: 8px; padding-left: 12px; font-size: 0.85rem; max-width: calc(100% - 16px); }
+  /* Out of sight, not out of the tree: "Take 2 is running" is still read out. */
+  .take-chip .take-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .lane-title { display: none; }
+  .island-cta { display: none; }
+  .stage-view { inset: 60px 8px var(--dock-room); }
+  .call-grid[data-arrangement="grid"] { grid-template-columns: repeat(var(--call-cols-narrow, 1), minmax(0, 1fr)); width: 100%; }
+  .call-grid[data-arrangement="focus"]:not([data-side="auto"]) { grid-template-rows: minmax(0, 1fr) clamp(80px, 14vh, 110px); }
+  .call-grid[data-arrangement="focus"][data-side="auto"] { --pip-w: 104px; flex-direction: column; padding: 66px 12px 0 0; gap: 8px; }
+  .call-grid[data-side="auto"]:not([data-strips="1"]) { --pip-w: 84px; }
+  .call-grid[data-side="auto"] > .call-tile[data-role="strip"] { aspect-ratio: 9 / 14; border-radius: 16px; }
+  .call-grid[data-side="auto"] > .call-tile[data-role="strip"] .call-caption { font-size: 0.7rem; padding: 0.1rem 0.45rem; flex-wrap: nowrap; }
+  .call-grid[data-side="auto"] > .call-tile[data-role="strip"] .call-caption .tag { display: none; }
+  .call-grid[data-side="auto"] > .call-tile[data-role="main"] .call-caption, .call-grid[data-count="1"] > .call-tile .call-caption { left: 26px; }
+  .call-grid[data-side="auto"] > .call-tile[data-role="main"] .call-meter, .call-grid[data-count="1"] > .call-tile .call-meter { left: 12px; }
+  .call-grid[data-side="auto"] > .call-tile[data-role="main"] .call-tile-pin { top: auto; bottom: calc(var(--dock-room) + 40px); right: 12px; }
+  .stage[data-panel="true"] .call-grid[data-side="auto"] { padding-right: 12px; }
+  .toolbar.dock { left: 8px; right: 8px; bottom: 10px; width: auto; max-width: none; justify-content: space-between; gap: 0; padding: 4px; border-radius: 24px; }
+  .dock > * + :not([hidden]) { margin-left: 2px; padding-left: 2px; }
+  .dock-group { gap: 0; flex: 1 1 auto; justify-content: space-around; }
+  .dock-btn { min-width: 0; height: 56px; padding: 0 4px; flex: 1 1 0; font-size: 0.68rem; border-radius: 18px; }
+  .dock-btn.dock-wide, .dock-btn.dock-share, .dock-caret, .dock-btn[data-caret="true"] { display: none; }
+  /* The menus' wrappers give their buttons to the dock row (their popovers are fixed here), so a hidden button leaves no empty slot. */
+  .dock-group > .popover-wrap { display: contents; }
+  .dock-split { flex: 1 1 0; min-width: 0; }
+  .dock-split > .dock-btn:first-child { border-radius: 18px; }
+  .dock-take { flex-direction: column; justify-content: center; height: 56px; min-width: 64px; padding: 0 8px; gap: 3px; border-radius: 18px; font-size: 0.68rem; }
+  .dock-take-long { display: none; }
+  .dock-take-short { display: inline; }
+  .menu-item.menu-narrow:not([hidden]) { display: flex; }
+  .stage-toasts { left: 8px; right: 8px; }
+  .stage-invite { padding: 22px 18px 18px; }
+  .drawer { top: 60px; right: 8px; left: 8px; width: auto; bottom: var(--dock-room); --glass-tint: rgb(12 16 28 / 96%); }
+  .presenter-bar { top: auto; left: 0; right: 0; width: fit-content; margin: 0 auto; bottom: calc(var(--dock-room) + 8px); }
+  /* A popover is no longer centred on its button: a button near the edge would push it off the screen. */
+  .popover, .popover.popover-wide { position: fixed; left: 0.5rem; right: 0.5rem; bottom: calc(var(--dock-room) + 0.5rem); transform: none; width: auto; min-width: 0; max-width: none; }
+  .popover-scroll, .popover.popover-tall > .popover-scroll { max-height: calc(100dvh - var(--dock-room) - 5rem); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dock-panel[data-live="true"]::after { animation: none; }
+  .lane-caret, .call-grid[data-side="auto"] { transition: none; }
+}
 
 .dot { width: 9px; height: 9px; border-radius: 50%; background: #94a3b8; display: inline-block; }
 .dot-on { background: var(--success); }
@@ -666,6 +875,12 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
   .topbar, .hero, .card, .how-card { background: var(--glass-solid); }
   .shell[data-call="true"] { background: var(--glass-dark-solid); }
   .glass::before, .stage-toasts .banner::before, .stage-toasts .clap::before, .stage-view > .banner::before { background: linear-gradient(var(--glass-accent), var(--glass-accent)), var(--glass-solid); }
+  /* The islands and the lane read the same solid; the amber state of the status island turns solid amber. */
+  .shell[data-prejoin="true"] > .topbar { background: var(--glass-dark-solid); }
+  .lane-list { background: var(--glass-dark-solid); }
+  .lane-chip, .drawer-tabs, .stage-invite .invite-icon { background: rgb(255 255 255 / 14%); }
+  .status-island:has(.speech-banner:not([hidden]))::before { background: rgb(46 30 6); }
+  .call-grid[data-side="auto"] > .call-tile[data-role="strip"] { box-shadow: 0 0 0 2px var(--glass-dark-solid); }
 }
 /* Post-production: transcript that follows the player */
 .transcript { padding: 0.75rem 1rem; border: 1px solid var(--input-border); border-radius: var(--r-control); background: rgb(255 255 255 / 88%); line-height: 1.7; overflow-wrap: anywhere; }
@@ -765,6 +980,7 @@ canvas.timeline { display: block; width: 100%; height: 76px; border: 1px solid v
   .glass, .stage-toasts .banner, .stage-toasts .clap, .stage-view > .banner { border: 1px solid CanvasText; }
   .glass::before, .stage-toasts .banner::before, .stage-toasts .clap::before, .stage-view > .banner::before { background: Canvas; box-shadow: none; }
   .glass::after, .stage-toasts .banner::after, .stage-toasts .clap::after, .stage-view > .banner::after { display: none; }
+  .drawer input[type="checkbox"][role="switch"] { appearance: auto; width: 1.05rem; height: 1.05rem; background: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

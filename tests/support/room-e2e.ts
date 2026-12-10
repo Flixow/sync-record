@@ -367,6 +367,31 @@ export async function openMoreMenu(page: Page): Promise<Locator> {
   return menu;
 }
 
+/** Opens the list of the notice lane in the status island (it holds the notices that used to stack over the pictures) and returns it. */
+export async function openNotices(page: Page, timeout = 5000): Promise<Locator> {
+  const chip = page.getByTestId("notice-lane");
+  await expect(chip).toBeVisible({ timeout });
+  if ((await chip.getAttribute("aria-expanded")) !== "true") await chip.click();
+  const list = page.getByTestId("notice-list");
+  await expect(list).toBeVisible();
+  return list;
+}
+
+/** Waits until the notice `testId` is up in the lane, opens the lane and returns the notice, visible. */
+export async function expectNotice(page: Page, testId: string, timeout = 15_000): Promise<Locator> {
+  const notice = page.getByTestId(testId);
+  await expect(async () => {
+    await openNotices(page, 1000);
+    await expect(notice).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout });
+  return notice;
+}
+
+/** The notice `testId` of the lane is not up: hidden by its owner, not only folded into a closed lane. */
+export async function expectNoNotice(page: Page, testId: string, message?: string): Promise<void> {
+  await expect(page.getByTestId(testId), message).toHaveJSProperty("hidden", true);
+}
+
 /** Opens the sound popover of the toolbar (microphone gain, listening volumes) and returns it. */
 export async function openSoundMenu(page: Page): Promise<Locator> {
   const panel = page.getByTestId("call-audio");

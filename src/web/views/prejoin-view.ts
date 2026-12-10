@@ -5,16 +5,19 @@ import { Prejoin, handOffChoice } from "../lib/prejoin.js";
 import { browserEnv } from "../lib/room-env.js";
 import { t } from "../i18n/index.js";
 import { devicePanel } from "./device-panel.js";
-import { card, page } from "./layout.js";
+import { header } from "./layout.js";
 
 /**
  * The pre-join screen of somebody who opened an invite link: the name, the camera and microphone check and one button, "Join" (or
  * "Ask to join" when the host keeps a lobby). The token comes from the URL fragment and is never sent as a path. The devices open
  * here, before the join, and are handed over to the room page that follows. `dispose` releases them when the screen goes away.
+ * Floating glass (S-1127, direction B): your own picture fills the window on the left, the form floats on the right over the dark
+ * scene (not over the picture, so it needs no blur), the brand with the language is an island in the top left corner.
  */
 export function prejoinView(sid: string, inviteToken: string | null, navigate: (path: string) => void): { el: HTMLElement; dispose: () => void } {
   const prejoin = new Prejoin(browserEnv());
-  const panel = devicePanel(prejoin);
+  const picture = h("div", { class: "prejoin-picture", "data-testid": "prejoin-picture" }, h("p", { class: "prejoin-nopicture" }, t("prejoin.noPicture")));
+  const panel = devicePanel(prejoin, picture);
   const error = h("div", { class: "form-error", role: "alert", "data-testid": "join-error" });
   const name = h("input", { id: "join-name", type: "text", required: true, pattern: ".*\\S.*", maxlength: "60", autocomplete: "name", "data-testid": "join-name" });
   const submit = h("button", { type: "submit", class: "btn btn-primary btn-large", "data-testid": "join-submit" }, t("join.button"));
@@ -46,7 +49,7 @@ export function prejoinView(sid: string, inviteToken: string | null, navigate: (
   const form = h(
     "form",
     {
-      class: "stack",
+      class: "prejoin-form glass",
       onsubmit: (event: Event) => {
         event.preventDefault();
         if (!inviteToken || joining || !prejoin.canJoin) return;
@@ -68,6 +71,9 @@ export function prejoinView(sid: string, inviteToken: string | null, navigate: (
           });
       },
     },
+    h("p", { class: "prejoin-eyebrow" }, t("room.session", { id: sid.slice(0, 8) })),
+    h("h1", { class: "prejoin-title" }, t("prejoin.title")),
+    h("p", { class: "prejoin-lead" }, t("prejoin.lead")),
     h("label", { for: "join-name" }, t("join.name")),
     name,
     h("div", { class: "prejoin-devices" }, panel.el, studioHint),
@@ -93,9 +99,7 @@ export function prejoinView(sid: string, inviteToken: string | null, navigate: (
       .catch(() => undefined);
   }
 
-  const el = page(h("section", { class: "hero narrow" }, h("h1", {}, t("join.title")), h("p", { class: "lead" }, t("join.lead"))), card(null, form));
-  el.querySelector(".card")?.classList.add("prejoin");
-  el.dataset.call = "true";
+  const el = h("div", { class: "shell", "data-call": "true", "data-prejoin": "true" }, header(), h("main", { class: "prejoin-stage" }, picture, form));
   return {
     el,
     dispose: () => {
