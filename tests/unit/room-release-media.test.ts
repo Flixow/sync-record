@@ -96,6 +96,17 @@ describe("leaving the conversation", () => {
     expect(live(harness)).toEqual([]);
   });
 
+  it("a participant who left the conversation before the take is recorded when the take starts", async () => {
+    const harness = await inCall();
+    await harness.room.leaveCall();
+    expect(live(harness)).toEqual([]);
+
+    harness.events.emit({ type: "take", take: recordingTake(1) });
+    await until(() => harness.room.phase === "recording" && harness.recorders.length > 0, "recording");
+    expect(harness.room.recordingKinds).toContain("audio");
+    expect(harness.room.call?.connected).toBe(false); // the conversation stays left
+  });
+
   it("while a take records, the recorders keep their devices; when the take ends nothing is opened again", async () => {
     const harness = await inCall();
     harness.events.emit({ type: "take", take: recordingTake(1) });

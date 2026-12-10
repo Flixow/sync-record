@@ -1022,6 +1022,9 @@ export class Room implements DeviceSource {
   /** What the controller says to do for the take as it is now: adopt, stop or start recorders. Runs in the queue. */
   private async followTake(): Promise<void> {
     await this.reopening;
+    // A recorded participant who hung up the conversation before this take has no devices open (S-1218): a take that starts must still
+    // record them, so the devices open again for it. A refusal leaves them "not recording", as for anybody whose microphone is closed.
+    if (this.hungUp && this.session.take.state === "recording" && this.mode === "recorded" && this.isActive && !this.ended && this.recordingKinds.length === 0) await this.requestPermissions();
     const facts = this.takeFacts();
     const decision = this.takes.decide(this.session.take, facts);
     this.logAutoStart(decision.start, facts);
