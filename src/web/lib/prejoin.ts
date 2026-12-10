@@ -156,16 +156,31 @@ export class Prejoin implements DeviceSource {
   private async openMic(): Promise<void> {
     this.stopLevel?.();
     this.micStream?.getTracks().forEach((track) => track.stop());
-    this.micStream = await (this.processedMic ? this.env.openProcessedMic(this.micId || undefined) : this.env.openMic(this.micId || undefined));
-    this.micId = this.micStream.getAudioTracks()[0]?.getSettings().deviceId ?? this.micId;
-    this.stopLevel = this.env.watchLevel(this.micStream, (level) => this.levelListeners.forEach((listener) => listener(level)));
+    const stream = await (this.processedMic ? this.env.openProcessedMic(this.micId || undefined) : this.env.openMic(this.micId || undefined));
+    if (this.disposed) {
+      // The person joined or left the screen while the browser opened the device: it must not stay open behind the next page.
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    // Two opens in flight (a device switch during the first open): the one that arrives second replaces, and ends, the first.
+    this.stopLevel?.();
+    if (this.micStream && this.micStream !== stream) this.micStream.getTracks().forEach((track) => track.stop());
+    this.micStream = stream;
+    this.micId = stream.getAudioTracks()[0]?.getSettings().deviceId ?? this.micId;
+    this.stopLevel = this.env.watchLevel(stream, (level) => this.levelListeners.forEach((listener) => listener(level)));
   }
 
   private async openCamera(): Promise<void> {
     this.camStream?.getTracks().forEach((track) => track.stop());
-    this.camStream = await this.env.openCamera(this.camId || undefined);
-    this.camId = this.camStream.getVideoTracks()[0]?.getSettings().deviceId ?? this.camId;
-    this.previewCamera = this.camStream;
+    const stream = await this.env.openCamera(this.camId || undefined);
+    if (this.disposed) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    if (this.camStream && this.camStream !== stream) this.camStream.getTracks().forEach((track) => track.stop());
+    this.camStream = stream;
+    this.camId = stream.getVideoTracks()[0]?.getSettings().deviceId ?? this.camId;
+    this.previewCamera = stream;
   }
 
   async selectMic(deviceId: string): Promise<void> {

@@ -138,6 +138,15 @@ export class StudioController {
     this.deps.onChange();
   }
 
+  /**
+   * The camera is let go for good (the conversation was left, the room is closed): the pipeline and its clone of the camera end now.
+   * `update` keeps that clone across the gap between two takes on purpose; this is not that gap, and a clone that lives on keeps the
+   * camera light lit after its source track was stopped (S-1218).
+   */
+  release(): void {
+    this.stop();
+  }
+
   dispose(): void {
     this.stop();
   }

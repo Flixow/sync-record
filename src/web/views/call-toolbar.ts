@@ -48,7 +48,7 @@ export function callControls(room: Room, prefs: CallPrefs, setupBody: HTMLElemen
     const stopping = room.screenControls.stop;
     void (stopping ? room.stopSharing() : room.shareScreen()).then(() => shareButton.focus());
   });
-  const leaveButton = iconButton("call-leave", "tb-leave", () => void room.call?.leave());
+  const leaveButton = iconButton("call-leave", "tb-leave", () => void room.leaveCall());
 
   // The device setup (microphone and camera choice, level, headphones, storage) is one popover of its own; it works before the call too.
   const setupButton = iconButton("call-devices", "", () => setupMenu.toggle(setupButton));

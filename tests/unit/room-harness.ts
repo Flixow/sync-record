@@ -436,6 +436,7 @@ export interface Harness {
   clock: { nowMs: number };
   mics: FakeStream[];
   processedMics: FakeStream[];
+  cameraStreams: FakeStream[];
   /** What the next microphone opens do: an error rejects that open, `null` lets it through; once the list is empty every open succeeds. */
   micScript: (Error | null)[];
   /** Runs after a microphone was opened and before the room gets it: something that happens while a device opens. */
@@ -509,6 +510,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   const screens: FakeStream[] = [];
   const mics: FakeStream[] = [];
   const processedMics: FakeStream[] = [];
+  const cameraStreams: FakeStream[] = [];
   const opened = { mic: 0, processedMic: 0, camera: 0, screen: 0 };
   const clock = { nowMs: 1_000_000 };
   const cameras = options.cameras ?? 1;
@@ -553,7 +555,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     },
     openCamera: async () => {
       opened.camera += 1;
-      return asStream(new FakeStream([new FakeTrack("video", { deviceId: "cam0" })]));
+      const stream = new FakeStream([new FakeTrack("video", { deviceId: "cam0" })]);
+      cameraStreams.push(stream);
+      return asStream(stream);
     },
     openScreen: async () => {
       opened.screen += 1;
@@ -596,6 +600,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     clock,
     mics,
     processedMics,
+    cameraStreams,
     micScript,
     hooks,
     plugged,
