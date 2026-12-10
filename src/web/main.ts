@@ -8,16 +8,22 @@ import { MediaTokenKeeper } from "./lib/media-token.js";
 import { LocalRecording } from "./lib/opfs.js";
 import { takeHandedOffChoice } from "./lib/prejoin.js";
 import { ProjectApi } from "./lib/project-api.js";
-import { Room } from "./lib/room.js";
+import type { Room } from "./lib/room.js";
 import { initLang, onLangChange, t } from "./i18n/index.js";
 import { claimView, noAccessView } from "./views/access.js";
 import { homeView } from "./views/home.js";
-import { prejoinView } from "./views/prejoin-view.js";
-import { projectView } from "./views/project-view.js";
-import { roomView } from "./views/room-view.js";
 
 const app = document.getElementById("app");
 if (!app) throw new Error("missing #app");
+
+// The project editor and the call are chunks of their own; a page opened before a deploy asks for chunk names that are gone. Loading the
+// page again fetches the new build; at most once in 30 s, so a chunk that keeps failing does not reload the page in a loop.
+const CHUNK_RELOAD_KEY = "syncrecord.chunkReloadAt";
+window.addEventListener("vite:preloadError", () => {
+  if (Date.now() - Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) ?? 0) < 30_000) return;
+  sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+  location.reload();
+});
 
 initLang();
 
@@ -93,7 +99,7 @@ async function renderProject(sid: string, ticket: number): Promise<void> {
   // so media URLs built later are valid. A failure of the first request does not block the page: the player shows it and its retry asks again.
   const api = new SessionApi(sid, token);
   const mediaTokens = new MediaTokenKeeper(() => api.mediaToken());
-  await mediaTokens.refresh();
+  const [{ projectView }] = await Promise.all([import("./views/project-view.js"), mediaTokens.refresh()]);
   if (ticket !== rendering) {
     mediaTokens.dispose();
     return;
@@ -145,6 +151,8 @@ async function render(): Promise<void> {
   }
   if (ticket !== rendering) return;
   if (!credentials) {
+    const { prejoinView } = await import("./views/prejoin-view.js");
+    if (ticket !== rendering) return;
     disposeRoom();
     const fragment = location.hash.startsWith("#") ? location.hash.slice(1) : "";
     const join = prejoinView(sid, fragment || null, navigate);
@@ -152,6 +160,8 @@ async function render(): Promise<void> {
     show(join.el);
     return;
   }
+  const [{ Room }, { roomView }] = await Promise.all([import("./lib/room.js"), import("./views/room-view.js")]);
+  if (ticket !== rendering) return;
   // The invite token only lives in the fragment until it is exchanged; remove it from the address bar.
   if (location.hash) history.replaceState(null, "", location.pathname);
 

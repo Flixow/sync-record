@@ -18,7 +18,7 @@ import { systemClock, type Clock } from "./clock.js";
 import { Collector } from "./collector.js";
 import type { Config } from "./config.js";
 import { HttpError } from "./errors.js";
-import { sendJson } from "./compress.js";
+import { precompressedFile, sendJson } from "./compress.js";
 import { LivekitAdmin, type CallAdmin } from "./livekit-admin.js";
 import { callRoomName, issueCallToken, livekitOrigins } from "./livekit.js";
 import { loadavg } from "node:os";
@@ -480,16 +480,19 @@ export function createApp(config: Config, storage: Storage, asr?: AsrEngine, opt
       if (!info) throw new HttpError(404, "web_client_not_built");
     }
     const extension = path.extname(target);
+    const packed = await precompressedFile(req, target);
     res.writeHead(200, {
       "content-type": MIME[extension] ?? "application/octet-stream",
-      "content-length": info.size,
+      "content-length": packed?.size ?? info.size,
       "cache-control": relative.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
+      vary: "Accept-Encoding",
+      ...(packed ? { "content-encoding": packed.encoding } : {}),
     });
     if (req.method === "HEAD") {
       res.end();
       return;
     }
-    const stream = createReadStream(target);
+    const stream = createReadStream(packed?.path ?? target);
     stream.on("error", () => res.destroy());
     stream.pipe(res);
   }
