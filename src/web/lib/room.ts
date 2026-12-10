@@ -190,6 +190,10 @@ export class Room implements DeviceSource {
   private activated = false;
   /** The devices are open (or being opened) for this stay in the room, with a seat or in the lobby. */
   private devicesStarted = false;
+  /** Bumped whenever the preview devices are released: a device that finishes opening after that is closed again, never kept (S-1218). */
+  private previewEpoch = 0;
+  /** The conversation was left by hand: after a take ends the devices stay released until the person opens them or joins again. */
+  private hungUp = false;
   /** The person came through the pre-join screen: the conversation is joined without another click. */
   private entered: boolean;
   /** The host's client asked for the automatic first take (once per page; the server's take number says whether one ever ran). */
@@ -310,6 +314,8 @@ export class Room implements DeviceSource {
     });
     this.uploader.subscribe(() => this.notifyProgress());
     window.addEventListener("beforeunload", this.onBeforeUnload);
+    window.addEventListener("pagehide", this.onPageHide);
+    window.addEventListener("pageshow", this.onPageShow);
     document.addEventListener("visibilitychange", this.onVisibility);
     document.addEventListener("keydown", this.onKeyDown);
   }
@@ -443,6 +449,25 @@ export class Room implements DeviceSource {
 
   private readonly onBeforeUnload = (event: BeforeUnloadEvent): void => {
     if (this.recordingKinds.length > 0 || this.uploader.busy() || this.leaveWarning !== null) event.preventDefault();
+  };
+
+  /**
+   * The page is going away (tab or window closed, navigation): every device is let go, as far as the page can do it in this event. The call's
+   * clones and the previews stop at once; a recorder finishes (the last chunk is written, then its tracks stop), and what a tab that dies
+   * before that leaves on disk is closed by the recovery of the next visit.
+   */
+  private readonly onPageHide = (): void => {
+    void this.call?.leave();
+    this.callCapture.drop();
+    this.screen.stop();
+    for (const recorder of this.recorders) void recorder.stop("stopped");
+    void this.stopStudioRecorder("stopped");
+    this.releasePreview();
+  };
+
+  /** A page restored from the back/forward cache has released everything on `pagehide`: it starts afresh instead of showing a room that holds nothing. */
+  private readonly onPageShow = (event: PageTransitionEvent): void => {
+    if (event.persisted) window.location.reload();
   };
 
   private readonly onVisibility = (): void => {
@@ -1017,6 +1042,9 @@ export class Room implements DeviceSource {
   /** What the controller says to do for the take as it is now: adopt, stop or start recorders. Runs in the queue. */
   private async followTake(): Promise<void> {
     await this.reopening;
+    // A recorded participant who hung up the conversation before this take has no devices open (S-1218): a take that starts must still
+    // record them, so the devices open again for it. A refusal leaves them "not recording", as for anybody whose microphone is closed.
+    if (this.hungUp && this.session.take.state === "recording" && this.mode === "recorded" && this.isActive && !this.ended && this.recordingKinds.length === 0) await this.requestPermissions();
     const facts = this.takeFacts();
     const decision = this.takes.decide(this.session.take, facts);
     this.logAutoStart(decision.start, facts);
@@ -1117,9 +1145,12 @@ export class Room implements DeviceSource {
   /** Asks for the microphone (and the camera when wanted) and opens the previews. */
   async requestPermissions(): Promise<void> {
     this.deviceError = null;
+    this.hungUp = false;
+    const epoch = this.previewEpoch;
     try {
       await this.openPreviewMic();
       if (this.wantCamera) await this.openPreviewCamera().catch(() => undefined);
+      if (epoch !== this.previewEpoch) return; // the devices were released while they opened: they are closed, nothing was granted to the page
       this.permission = "granted";
       this.logCapture({ event: "permission", result: "ok" });
     } catch (error) {
@@ -1132,22 +1163,38 @@ export class Room implements DeviceSource {
   }
 
   private async openPreviewMic(): Promise<void> {
+    const epoch = this.previewEpoch;
     this.stopLevel?.();
     this.micStream?.getTracks().forEach((track) => track.stop());
     // A device that is not recorded has no master audio to protect: it uses the browser's echo cancellation and noise suppression.
-    this.micStream = await (this.mode === "callOnly" ? this.env.openProcessedMic(this.micId || undefined) : this.env.openMic(this.micId || undefined));
-    this.micId = this.micStream.getAudioTracks()[0]?.getSettings().deviceId ?? this.micId;
-    this.stopLevel = this.env.watchLevel(this.micStream, (level) => {
+    const stream = await (this.mode === "callOnly" ? this.env.openProcessedMic(this.micId || undefined) : this.env.openMic(this.micId || undefined));
+    if (epoch !== this.previewEpoch || this.disposed) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    // Two opens in flight (a device switch during the first open): the one that arrives second replaces, and ends, the first.
+    this.stopLevel?.();
+    if (this.micStream && this.micStream !== stream) this.micStream.getTracks().forEach((track) => track.stop());
+    this.micStream = stream;
+    this.micId = stream.getAudioTracks()[0]?.getSettings().deviceId ?? this.micId;
+    this.stopLevel = this.env.watchLevel(stream, (level) => {
       this.level = level;
       this.levelListeners.forEach((listener) => listener(level));
     });
   }
 
   private async openPreviewCamera(): Promise<void> {
+    const epoch = this.previewEpoch;
     this.camStream?.getTracks().forEach((track) => track.stop());
-    this.camStream = await this.env.openCamera(this.camId || undefined);
-    this.camId = this.camStream.getVideoTracks()[0]?.getSettings().deviceId ?? this.camId;
-    this.previewCamera = this.camStream;
+    const stream = await this.env.openCamera(this.camId || undefined);
+    if (epoch !== this.previewEpoch || this.disposed) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    if (this.camStream && this.camStream !== stream) this.camStream.getTracks().forEach((track) => track.stop());
+    this.camStream = stream;
+    this.camId = stream.getVideoTracks()[0]?.getSettings().deviceId ?? this.camId;
+    this.previewCamera = stream;
   }
 
   async selectMic(deviceId: string): Promise<void> {
@@ -1192,9 +1239,30 @@ export class Room implements DeviceSource {
   async joinConversation(): Promise<void> {
     const call = this.call;
     if (!call || call.state !== "off" || !this.isActive || this.ended) return;
+    this.hungUp = false;
     if (this.permission !== "granted") await this.requestPermissions();
     if (this.permission !== "granted") return;
     await call.join();
+  }
+
+  /**
+   * The red button: leaves the conversation and lets the devices go. The call's clones stop at once; the preview microphone and camera
+   * (and a screen share nobody records) stop with them, because the browser keeps its recording light lit for as long as the page holds
+   * a device (S-1218). While this participant records, the recorders own the devices: they end with the run (`stopRecorders`).
+   */
+  async leaveCall(): Promise<void> {
+    this.hungUp = true;
+    const left = this.call?.leave();
+    if (!this.recorders.some((recorder) => recorder.active && recorder.kind === "screen")) this.screen.stop();
+    if (this.recordingKinds.length === 0 && !this.starting) this.dropDevices();
+    this.notify();
+    await left;
+  }
+
+  /** The previews end and the page no longer holds the permission: the setup panel offers "Allow" again, which opens them. */
+  private dropDevices(): void {
+    this.releasePreview();
+    this.permission = "unknown";
   }
 
   // ---- headphones --------------------------------------------------------
@@ -1402,7 +1470,12 @@ export class Room implements DeviceSource {
   private async liveStream(kind: "audio" | "camera"): Promise<MediaStream> {
     const existing = kind === "audio" ? this.micStream : this.camStream;
     if (existing && existing.getTracks().every((track) => track.readyState === "live")) return existing;
+    const epoch = this.previewEpoch;
     const stream = kind === "audio" ? await this.env.openMic(this.micId || undefined) : await this.env.openCamera(this.camId || undefined);
+    if (this.disposed || epoch !== this.previewEpoch) {
+      stream.getTracks().forEach((track) => track.stop());
+      throw new Error("the devices were released");
+    }
     if (kind === "audio") this.micStream = stream;
     else this.camStream = stream;
     return stream;
@@ -1509,7 +1582,7 @@ export class Room implements DeviceSource {
       this.notice("warn", recorder.kind === "screen" ? t("rec.screenEnded") : t("rec.trackEnded", { kind: t(`rec.track.${recorder.kind}`) }));
     }
     if (recover) void this.recoverMic(reason === "trackMuted" ? "trackMuted" : reason === "stalled" ? "stalled" : "trackEnded");
-    else if (!takeContinues(this.recorders) && this.phase === "recording" && this.endRun()) void this.reopenDevices();
+    else if (!takeContinues(this.recorders) && this.phase === "recording" && this.endRun()) void this.afterRun();
     this.notify();
   }
 
@@ -1741,12 +1814,13 @@ export class Room implements DeviceSource {
       this.phase = "finished";
       this.releasePreview();
     } else if (wasRecording && this.isActive) {
-      await this.reopenDevices();
+      await this.afterRun();
     }
     this.notify();
   }
 
   private releasePreview(): void {
+    this.previewEpoch++;
     this.stopLevel?.();
     this.stopLevel = null;
     this.micStream?.getTracks().forEach((track) => track.stop());
@@ -1754,7 +1828,14 @@ export class Room implements DeviceSource {
     this.camStream?.getTracks().forEach((track) => track.stop());
     this.camStream = null;
     this.previewCamera = null;
+    this.studio.release(); // its clone of the camera is a live track too
     this.level = 0;
+  }
+
+  /** The run is over: the previews open again for the next take, unless the person left the conversation meanwhile (then the devices stay released). */
+  private async afterRun(): Promise<void> {
+    if (this.hungUp) this.dropDevices();
+    else await this.reopenDevices();
   }
 
   /** After a recording run the devices are free again: open the previews for the next take, with the call still connected. */
@@ -2217,9 +2298,13 @@ export class Room implements DeviceSource {
     if (this.resultsTimer !== null) window.clearTimeout(this.resultsTimer);
     if (this.uploadsTimer !== null) window.clearTimeout(this.uploadsTimer);
     window.removeEventListener("beforeunload", this.onBeforeUnload);
+    window.removeEventListener("pagehide", this.onPageHide);
+    window.removeEventListener("pageshow", this.onPageShow);
     document.removeEventListener("visibilitychange", this.onVisibility);
-    this.micStream?.getTracks().forEach((track) => track.stop());
-    this.camStream?.getTracks().forEach((track) => track.stop());
+    // A room that is closed while it records (the page went to another route) must not go on recording unseen: the recorders finish and
+    // stop their tracks once the last chunk is written.
+    for (const recorder of this.recorders) void recorder.stop("stopped");
+    this.releasePreview();
     this.releaseLock?.();
   }
 }

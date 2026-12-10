@@ -65,7 +65,7 @@ export function callControls(room: Room, prefs: CallPrefs, setupBody: HTMLElemen
     const stopping = room.screenControls.stop;
     void (stopping ? room.stopSharing() : room.shareScreen()).then(() => shareButton.focus());
   });
-  const leaveButton = dockButton("call-leave", "dock-leave", "tb.label.leave", () => void room.call?.leave());
+  const leaveButton = dockButton("call-leave", "dock-leave", "tb.label.leave", () => void room.leaveCall());
 
   // The device setup (microphone and camera choice, level, headphones, storage) is one popover; it works before the call too. In the
   // conversation it opens from the carets of the microphone and the camera; outside it, its own button is a whole dock item.
