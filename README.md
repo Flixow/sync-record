@@ -683,6 +683,13 @@ Consequences you can rely on:
 - The screen you record is the screen you show in the conversation (one picker, one capture); stopping the share ends
   both. Your own screen is not drawn back to you.
 - The conversation continues between takes. Ending the session (by the host) leaves everyone's call.
+- Devices are released when the conversation is left (the red button), when the participant leaves or the session ends, and when the
+  tab closes (`pagehide`): the call's clones, the processed microphone copy, the sound stage, the studio's clone of the camera, the
+  preview capture and a screen share nobody records all stop, so the browser's camera light goes out (S-1218). While a take
+  records, the recorders keep their own devices until their last chunk is written; leaving the conversation during a take does
+  not touch the recording, and the previews do not open again afterwards. "Allow microphone and camera" (or joining again) opens
+  them again. Whatever new audio or video processing the call gets must stop its tracks from `MicGainGraph.close()` (called by
+  `Call.release` on every unpublish, replacement and leave) or from `CallCapture.release()`; there is no other hook.
 - Camera in the conversation follows "Record my camera": without a recorded camera there is nothing to send.
 - Echo: the recorded microphone is raw on purpose (no echo cancellation), because it is the master recording. Use
   headphones. Without the headphones toggle ticked the call sends a separate capture of the same device with echo
