@@ -22,17 +22,23 @@ function room(options: { screen?: boolean } = {}): LayoutInput["tiles"] {
 const input = (extra: Partial<LayoutInput> = {}): LayoutInput => ({ tiles: room(), mode: "auto", pinned: null, speaker: null, shareOrder: [], ...extra });
 
 describe("layout", () => {
-  it("shows equal tiles when nobody shares or pins", () => {
-    expect(layoutCall(input())).toEqual({ kind: "grid", order: ["p1:camera", "p2:camera", "p3:camera"] });
+  it("fills the window with the first other person and floats the rest as picture-in-picture when nobody speaks, shares or pins", () => {
+    expect(layoutCall(input())).toEqual({ kind: "focus", main: "p2:camera", strip: ["p1:camera", "p3:camera"], side: "auto", reason: "speaker" });
   });
 
-  it("makes a shared screen dominant and puts the people in the strip", () => {
+  it("follows the speaker in the floating layout and never makes your own tile dominant", () => {
+    expect(layoutCall(input({ speaker: "p3:camera" }))).toMatchObject({ kind: "focus", main: "p3:camera", strip: ["p1:camera", "p2:camera"], side: "auto" });
+    const two = callTiles([member("p1", { local: true }), member("p2")]);
+    expect(layoutCall(input({ tiles: two }))).toEqual({ kind: "focus", main: "p2:camera", strip: ["p1:camera"], side: "auto", reason: "speaker" });
+  });
+
+  it("makes a shared screen dominant and puts the people in a strip beside it, not floating over the slides", () => {
     const tiles = room({ screen: true });
     expect(layoutCall(input({ tiles, shareOrder: ["p3:screen"] }))).toEqual({
       kind: "focus",
       main: "p3:screen",
       strip: ["p1:camera", "p2:camera", "p3:camera"],
-      side: "auto",
+      side: "right",
       reason: "presentation",
     });
   });
@@ -51,7 +57,8 @@ describe("layout", () => {
   });
 
   it("ignores a pin on a tile that is gone", () => {
-    expect(layoutCall(input({ pinned: "p9:camera" })).kind).toBe("grid");
+    expect(layoutCall(input({ mode: "grid", pinned: "p9:camera" })).kind).toBe("grid");
+    expect(layoutCall(input({ pinned: "p9:camera" }))).toMatchObject({ kind: "focus", reason: "speaker" });
   });
 
   it("keeps equal tiles in the grid mode even while somebody shares", () => {

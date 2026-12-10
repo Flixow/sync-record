@@ -15,7 +15,10 @@ export function isLayoutMode(value: unknown): value is LayoutMode {
   return LAYOUT_MODES.includes(value as LayoutMode);
 }
 
-/** Where the small tiles go next to the dominant one. `auto` is the side of the screen: right on a wide window, below on a narrow one (CSS decides). */
+/**
+ * Where the small tiles go next to the dominant one. `auto` floats them over the dominant picture as the picture-in-picture column
+ * (bottom right on a wide window, top right on a phone; CSS decides), `bottom` and `right` give them a strip of their own.
+ */
 export type StripSide = "auto" | "bottom" | "right";
 
 /** Why one tile dominates: somebody presents, the viewer pinned it, or it is the person who spoke last. */
@@ -75,15 +78,17 @@ export function layoutCall(input: LayoutInput): Arrangement {
   const pinned = input.pinned !== null && keys.has(input.pinned) ? input.pinned : null;
   const everyone = (): Arrangement => ({ kind: "grid", order: tiles.map((tile) => tile.key) });
   if (tiles.length <= 1) return everyone();
-  const side: StripSide = mode === "spotlight" ? "bottom" : "auto";
+  const side: StripSide = mode === "spotlight" ? "bottom" : mode === "sidebar" ? "right" : "auto";
   // A pin is the viewer saying "this one": it wins over the mode, also over a shared screen.
-  if (pinned !== null) return focusOn(pinned, tiles, mode === "sidebar" ? "right" : side, "pin");
-  const screen = latestScreen(tiles, input.shareOrder);
+  if (pinned !== null) return focusOn(pinned, tiles, side, "pin");
   if (mode === "grid") return everyone();
-  if (mode === "auto") return screen !== null ? focusOn(screen, tiles, "auto", "presentation") : everyone();
-  if (screen !== null) return focusOn(screen, tiles, mode === "sidebar" ? "right" : "bottom", "presentation");
+  // `auto` is the floating layout (S-1127, direction B): one picture fills the window, the others float over it. It is the speaker
+  // layout with the strip as picture-in-picture: a shared screen first, else the speaker, else the first other person. A shared
+  // screen keeps the strip beside it, not over it: slides put text in the corner the pictures would cover.
+  const screen = latestScreen(tiles, input.shareOrder);
+  if (screen !== null) return focusOn(screen, tiles, side === "auto" ? "right" : side, "presentation");
   const main = defaultFocus(tiles, input.speaker);
-  return main === null ? everyone() : focusOn(main, tiles, mode === "sidebar" ? "right" : "bottom", "speaker");
+  return main === null ? everyone() : focusOn(main, tiles, side, "speaker");
 }
 
 /** A speaker who keeps talking is not replaced; a newcomer takes over only after this long, so the picture does not jump at every cough. */

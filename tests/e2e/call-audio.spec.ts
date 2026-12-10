@@ -7,6 +7,8 @@ import {
   RoomHarness,
   endSession,
   expectCallTiles,
+  expectNoNotice,
+  expectNotice,
   expectRecordedTracks,
   expectRecording,
   joinCall,
@@ -75,14 +77,14 @@ test("without headphones the call gets its own processed microphone while the re
   await expect.poll(async () => (await liveMicCaptures(bartek)).length, { message: "the call's own capture opened" }).toBe(2);
   const bartekCaptures = (await liveMicCaptures(bartek)).map((capture) => capture.echoCancellation).sort();
   expect(bartekCaptures, "one raw capture for the recording, one processed capture for the call").toEqual([false, true]);
-  await expect(bartek.getByTestId("call-mute")).toHaveAttribute("aria-label", "Mute");
-  await expect(bartek.getByTestId("call-joined-muted")).toBeHidden();
-  await expect(bartek.getByTestId("echo-note")).toBeVisible();
+  await expect(bartek.getByTestId("call-mute")).toHaveAttribute("aria-label", "Microphone: mute");
+  await expectNoNotice(bartek, "call-joined-muted");
+  await expectNotice(bartek, "echo-note");
   await expectHearing(host, "the host hears Bartek's processed microphone");
 
   // ---- Hanna, headphones: the call and the recording share one raw capture, no note ----
   expect((await liveMicCaptures(host)).map((capture) => capture.echoCancellation)).toEqual([false]);
-  await expect(host.getByTestId("echo-note")).toBeHidden();
+  await expectNoNotice(host, "echo-note");
   await expectHearing(bartek, "Bartek hears Hanna");
 
   // ---- a take: what is recorded is the raw capture, whatever the call uses ----
@@ -115,18 +117,17 @@ test("a microphone that is too quiet is flagged during the take and can be dismi
   await expectRecording([host, bartek, quiet]);
 
   // the level policy looks at an 8 s window (and keeps the warning at least 4 s): it shows up after the first seconds of recording
-  const warning = quiet.getByTestId("mic-warning");
-  await expect(warning).toBeVisible({ timeout: 60_000 });
+  const warning = await expectNotice(quiet, "mic-warning", 60_000);
   await expect(warning).toHaveAttribute("data-state", "quiet");
   await expect(warning).toContainText(/quiet/i);
-  for (const page of [host, bartek]) await expect(page.getByTestId("mic-warning"), "a normal microphone is not flagged").toBeHidden();
+  for (const page of [host, bartek]) await expectNoNotice(page, "mic-warning", "a normal microphone is not flagged");
 
   // dismissed, it goes and is not shown again for the same state
   await quiet.getByTestId("mic-warning-dismiss").click();
-  await expect(warning).toBeHidden();
+  await expectNoNotice(quiet, "mic-warning");
   await quiet.waitForTimeout(8000);
-  await expect(warning).toBeHidden();
-  for (const page of [host, bartek]) await expect(page.getByTestId("mic-warning")).toBeHidden();
+  await expectNoNotice(quiet, "mic-warning");
+  for (const page of [host, bartek]) await expectNoNotice(page, "mic-warning");
   await expect(quiet.getByTestId("rec-badge")).toBeVisible(); // a warning is advice: the recording was never touched
 
   await stopTake(host);

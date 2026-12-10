@@ -40,6 +40,11 @@ const SHAPES = {
   close: [path("M6 6l12 12M18 6L6 18")],
   studio: [rect(3, 4, 18, 13, 2), circle(12, 9.5, 2.2), path("M7.5 17c0-2.6 2-4 4.5-4s4.5 1.4 4.5 4M7 20.5h10")],
   check: [path("M5 12.5l4.5 4.5L19 7.5")],
+  chevronDown: [path("M6 9l6 6 6-6")],
+  headphones: [path("M4 15v-3a8 8 0 0 1 16 0v3"), rect(3.5, 14, 4, 6.5, 1.6), rect(16.5, 14, 4, 6.5, 1.6)],
+  upload: [path("M12 15V4M7.5 8.5L12 4l4.5 4.5M5 16v3h14v-3")],
+  warn: [path("M12 4l9 16H3z"), path("M12 10v4.5M12 17.2v.01")],
+  link: [path("M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7L11.5 6.8"), path("M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.5-1.5")],
 } satisfies Record<string, Shape[]>;
 
 export type IconName = keyof typeof SHAPES;

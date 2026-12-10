@@ -8,7 +8,7 @@ Sources read: Apple Newsroom, "Apple introduces a delightful and elegant new sof
 
 | Apple property | How it is reproduced here |
 | --- | --- |
-| Translucent layer above content, a functional layer for controls and navigation (Newsroom, HIG) | Tiles fill the stage; the toolbar capsules, take button, popovers, drawer, notices, REC pill, take chip, presenter bar and name chips are glass above them. The toolbar and the drawer (wide windows) sit beside the pictures, not over them; the other surfaces float over them and use the no-blur variant below. |
+| Translucent layer above content, a functional layer for controls and navigation (Newsroom, HIG) | Pictures fill the stage; the islands, the dock, the panel card, popovers, notices, name chips and the presenter bar are glass above them. Since S-1127 (floating glass, below) every one of them floats over a picture and uses the no-blur variant; the tables in this section are the D16 measurement and are kept as its record. |
 | Blur and luminosity adjustment of the content behind (HIG "regular" variant) | `backdrop-filter: blur() saturate(1.8) brightness(0.72)` (`--glass-filter`), 11.7px, 6px on narrow screens. |
 | Colour informed by the surroundings, light and dark (Newsroom) | A dark glass token set (`--glass-dark-*`) beside the light one. The set is chosen by `data-call`, not by the content behind: the stage is always dark. |
 | Specular highlights, edge light (Newsroom) | A 1px masked gradient ring on `::after` plus an inner top highlight. It is static: the browser has no light source. |
@@ -65,6 +65,38 @@ Setup: 4 participants with a camera each (960x540, 15 fps, procedural scene) and
 The cost is the backdrop blur over playing video, in the GPU process; layout, style and script time did not change. With blur on the name chips and the notices the frame rate was about half of the baseline. The measured build cuts the blur on exactly those surfaces (they stay glass-looking through the tint, sheen and rim) and is within run noise of the baseline (26.0 against 21.9 median fps; the paired windows are 11.8 against 10.9, 25.8 against 23.0, 35.7 against 35.7). After the review the same cut was applied to the other surfaces that can float over a picture (REC pill, take chip, status chips, presenter bar, pin, the narrow drawer); that only removes blur, and the performance run was not repeated. What stays blurred does not sit on a playing picture in a wide window: the toolbar capsules (below the pictures), the drawer (beside them), and the popovers, which are open for a moment. In a narrow window the toolbar is below the pictures too. The blur is 6px on narrow screens and no blur radius is animated.
 
 Not measured: a real GPU, Safari, Firefox, a weak laptop. A GPU rasterises a small blur cheaply, so the software-GL numbers are expected to be the worse case; this is an inference.
+
+## Floating glass (S-1127, direction B)
+
+The call and the pre-join screen were redrawn as floating islands over a full-bleed picture (ADR 0001, D16 amendment). Material rules that changed:
+
+- **No blur inside the stage.** The dock, the panel card, the status island, the top left islands, the lane list, the invite card and the popovers all sit over a playing picture now, so the stage sets `--glass-filter: none` and an 88% dark tint for every glass surface in it. Only the pre-join form blurs: it sits on the dark scene beside the picture, never over it. A measurement script checks every element with a computed `backdrop-filter` against every `<video>` rectangle: zero overlaps in the lobby, alone with notices, two people, a take with notices, the panel open and four people, at 1440x900 and 390x844.
+- **Solid fallbacks.** `prefers-reduced-transparency`, `prefers-contrast: more` and `forced-colors` draw every new surface (islands, lane chip and list, dock, take buttons, panel card and tabs, invite card, pre-join form) solid.
+- **Touch.** Under `pointer: coarse` every chip and small button of the islands is at least 44px (lane chip, the island's "Start take", panel tabs, the brand link and the language buttons, the close buttons, the copy-link button, the dock carets, the pre-join check boxes with their labels); the dock items are 58px, on a phone 56px high and 56px or wider (measured at 390px). The measurement script emulates a coarse pointer and lists every visible control under 44px on a side: none, in every state above.
+- **Text over pictures.** A script paints every picture (each `<video>`) solid white and then solid black, takes a screenshot, and for every text node over a picture reads the background at five points of each line box and composites the computed text colour over it (WCAG 2.x). A line counts only where the topmost element at its centre column is the text's own, so lines covered by another surface or scrolled out of a panel are skipped. Lowest ratio per state, white picture / black picture:
+
+  | State | 1440x900 | 390x844 | Lines over a picture (1440) |
+  | --- | --- | --- | --- |
+  | Lobby | 5.17 / 5.17 | 5.17 / 5.17 | 3 |
+  | Alone, notices | 4.81 / 4.81 | 4.88 / 4.88 | 24 |
+  | Alone, lane open | 4.81 / 4.81 | 4.88 / 4.88 | 31 |
+  | Two people, take | 4.72 / 5.17 | 5.17 / 5.17 | 22 |
+  | Notices during a take | 4.59 / 5.17 | 5.17 / 5.17 | 24 |
+  | Notices during a take, lane open | 4.59 / 5.17 | 5.17 / 5.17 | 34 |
+  | Panel open | 4.59 / 5.17 | 4.98 / 5.17 | 52 |
+  | Four people, guest | 4.72 / 5.17 | 5.17 / 5.17 | 24 |
+  | Four people, host | 4.72 / 5.17 | 5.17 / 5.17 | 25 |
+
+  No line is under 4.5:1. The lowest are the red "REC" over a white picture (4.59) and the white "Rozpocznij ujęcie" on its blue button (4.81). The panel's inactive tab read 4.47:1 with `--muted` on the lighter tab track and was raised to `#e2e8f0`.
+
+- **Performance.** The D16 setup could not be rebuilt one to one: on this VPS four pages with playing pictures in one headless browser starve each other. The run here puts the measured host page alone in one browser (its own fake camera) and the three guests (960x540, 15 fps procedural y4m) in another; one guest shares a screen; a take runs; 1280x800; three 10 s windows per session, two sessions per build per round, four rounds with the builds interleaved (base `18cdc26`), 24 windows per build. The frame rate is counted with `requestVideoFrameCallback` on every playing picture (bounded by the 15 fps sources); "largest picture" is the shared screen in both builds. The GPU process figure comes from the last rounds only (12 and 18 windows): the first rounds read the wrong process type.
+
+| Build | rVFC fps, largest picture, median (mean) | rVFC fps, all pictures, median | Dropped frames, median (max) | GPU process CPU, median | Main thread busy, median (max) |
+| --- | --- | --- | --- | --- | --- |
+| Base `18cdc26` | 7.3 (7.2) | 10.6 | 7.4% (26.7%) | 30% | 16.9% (59.4%) |
+| Floating glass | 9.1 (9.0) | 12.2 | 1.5% (3.9%) | 16% | 16.8% (34.2%) |
+
+  The floating layout is not slower than the base on any figure: more frames shown, fewer dropped, the GPU process at about half (nothing blurs over or beside a picture any more, the base blurs its toolbar, drawer and popovers), the main thread the same at the median. Not measured: a real GPU, Safari, Firefox, a weak laptop. The numbers are not comparable with the D16 table above (different setup); compare the two rows here.
 
 ## Light pages
 
