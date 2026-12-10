@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -38,10 +39,10 @@ export async function probeMedia(ffprobePath: string, file: string): Promise<Pro
   };
 }
 
-/** Atomic JSON write (temp file, then rename). */
+/** Atomic JSON write (temp file, then rename). The temp name is unique per call: concurrent writers of one file must never share it. */
 export async function writeJson(file: string, value: unknown): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  const temp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
   await writeFile(temp, JSON.stringify(value, null, 2));
   await rename(temp, file);
 }

@@ -64,10 +64,11 @@ describe.runIf(hasFfmpeg())("the server prepares an ended session by itself", ()
     const byKind = new Map(state.jobs.map((job) => [job.kind, job]));
     expect([...byKind.keys()].sort()).toEqual(["conform", "proxies", "transcribe"]);
     expect(byKind.get("transcribe")?.params).toEqual({ lang: "pl" });
-    // the transcript and the proxies were queued when the audio stage ended, not before
-    const conformEnd = byKind.get("conform")?.endedAtMs ?? Number.POSITIVE_INFINITY;
-    expect(byKind.get("transcribe")?.createdAtMs).toBeGreaterThanOrEqual(conformEnd - 50);
-    expect(byKind.get("proxies")?.createdAtMs).toBeGreaterThanOrEqual(conformEnd - 50);
+    // the transcript and the proxies were queued by the audio stage's own handler, after it had started and before its job record is closed
+    // (that write comes after the follow-ups are queued, so the end time of the audio job is no lower bound for their creation)
+    const conformStart = byKind.get("conform")?.startedAtMs ?? Number.POSITIVE_INFINITY;
+    expect(byKind.get("transcribe")?.createdAtMs).toBeGreaterThanOrEqual(conformStart);
+    expect(byKind.get("proxies")?.createdAtMs).toBeGreaterThanOrEqual(conformStart);
   }, 240_000);
 
   it("leaves a prepared project alone when it is opened again", async () => {
