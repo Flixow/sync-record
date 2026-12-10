@@ -287,7 +287,7 @@ export class Room implements DeviceSource {
       onChange: () => this.notify(),
       onEndedByBrowser: () => void this.stopScreenRecorders(),
     });
-    this.callCapture = new CallCapture({ open: (deviceId) => env.openProcessedMic(deviceId), onChange: () => this.notify() });
+    this.callCapture = new CallCapture({ open: (deviceId, noiseSuppression) => env.openProcessedMic(deviceId, noiseSuppression), onChange: () => this.notify() });
     this.mainMeter = env.createStudio && typeof PerformanceObserver !== "undefined" ? new MainThreadMeter(env.now) : null;
     this.studio = new StudioController({ factory: env.createStudio, now: env.now, mainBusy: () => this.mainMeter?.read() ?? 0, onChange: () => this.notify() });
     this.speechBanner = new SpeechBannerGuard(env.notRecordingRule ?? NOT_RECORDING_RULE);
@@ -701,7 +701,10 @@ export class Room implements DeviceSource {
     return track ? { key: `mic:${this.micId}:${this.mode === "callOnly" ? "own" : "raw"}`, track } : undefined;
   }
 
-  /** Keeps the separate processed capture open exactly while the call needs it (recorded device, no headphones, call running). */
+  /**
+   * Keeps the separate processed capture open exactly while the call needs it (recorded device, call running; headphones or not). Its
+   * browser noise suppression is off while the call's own suppressor runs (turning that on or off re-opens the capture).
+   */
   private syncCallCapture(): void {
     const inCall = this.mode === "recorded" && this.call !== null && this.call.state !== "off" && this.isActive && !this.ended;
     if (!inCall) {
@@ -710,12 +713,15 @@ export class Room implements DeviceSource {
     }
     const recordedTrack = this.liveTrack("audio");
     if (!this.processedLatch && this.callCapture.track && recordedTrack && isProcessed(recordedTrack.getSettings())) {
-      // Both captures exist and the recorded one is processed: the browser shared the processing. Drop the extra capture, stay muted.
+      // Both captures exist and the recorded one is processed: the browser shared the processing. Drop the extra capture; without
+      // headphones the call stays muted and the person is told why (with headphones the clone is safe to send).
       this.processedLatch = true;
-      this.notice("warn", t("call.useHeadphones"));
-      if (this.call?.connected && !this.call.micMuted) void this.call.toggleMic();
+      if (this.micPlan().notice === "useHeadphones") {
+        this.notice("warn", t("call.useHeadphones"));
+        if (this.call?.connected && !this.call.micMuted) void this.call.toggleMic();
+      }
     }
-    if (this.micPlan().route === "processed") this.callCapture.want(this.micId || undefined);
+    if (this.micPlan().route === "processed") this.callCapture.want(this.micId || undefined, this.call?.browserNoiseSuppression ?? true);
     else this.callCapture.drop();
   }
 
@@ -737,9 +743,10 @@ export class Room implements DeviceSource {
   }
 
   /**
-   * Watches the recorded microphone while the conversation or a take runs; the recording itself is never touched. Without headphones
-   * the call has its own echo-cancelled capture of the same microphone: the monitor reads it too, to tell the person's own speech
-   * from the others' voices that the speakers play into the raw microphone (ADR 0001, D9).
+   * Watches the recorded microphone while the conversation or a take runs; the recording itself is never touched. While the call has
+   * its own echo-cancelled capture of the same microphone, the monitor reads that too, to tell the person's own speech from the others'
+   * voices that the speakers play into the raw microphone (ADR 0001, D9). It reads the capture after the call's noise suppressor once
+   * that runs: the capture itself has no browser noise suppression then, and a hissing microphone would pass for speech.
    */
   private syncLevelMonitor(): void {
     // A ready host is watched without a conversation and without a take too: the banner "you are speaking and nothing is recorded" reads these levels.
@@ -747,7 +754,7 @@ export class Room implements DeviceSource {
     const track = watching ? this.liveTrack("audio") : null;
     const stream = track ? (this.recorders.filter((item) => item.active && item.kind === "audio").at(-1)?.stream ?? this.micStream) : null;
     const callTrack = this.callCapture.track;
-    const speech = stream && callTrack?.readyState === "live" ? callTrack : null;
+    const speech = stream && callTrack?.readyState === "live" ? (this.call?.micSpeechTrack ?? callTrack) : null;
     if (stream === this.monitored && speech === this.monitoredSpeech) return;
     this.monitored = stream;
     this.monitoredSpeech = speech;

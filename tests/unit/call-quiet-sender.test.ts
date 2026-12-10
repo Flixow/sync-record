@@ -5,6 +5,7 @@ import { boostsDb } from "../../src/shared/mic-balance.js";
 
 // AU1 (S-0866): why a guest is quieter than the host in the conversation. No session was reachable, so the diagnosis is pinned
 // here from the code: these tests state the facts the diagnosis rests on. If one of them changes, the diagnosis has to be redone.
+// Redone in S-1218: the headphone route sent the raw clone, quiet and with the microphone's hiss; it now sends the processed capture.
 
 describe("what the conversation sends for a guest who confirmed headphones", () => {
   afterEach(() => {
@@ -17,11 +18,11 @@ describe("what the conversation sends for a guest who confirmed headphones", () 
     return getUserMedia;
   }
 
-  it("is a clone of the raw recorded microphone: headphones route the call to the recorded track", () => {
-    expect(planMic({ mode: "recorded", headphones: "yes", recordedProcessed: false })).toEqual({ route: "raw-clone", joinMuted: false, notice: null });
+  it("is the processed capture, as for a guest without headphones: the recorded track is not what the call sends", () => {
+    expect(planMic({ mode: "recorded", headphones: "yes", recordedProcessed: false })).toEqual({ route: "processed", joinMuted: false, notice: null });
   });
 
-  it("which the browser captures with auto gain, noise suppression and echo cancellation off, so nothing lifts a microphone with a low output", async () => {
+  it("the recorded track is captured with auto gain, noise suppression and echo cancellation off, so it stays the raw master", async () => {
     const getUserMedia = stubGetUserMedia();
     await openMic("device-1");
     expect(getUserMedia).toHaveBeenCalledWith({
@@ -29,11 +30,11 @@ describe("what the conversation sends for a guest who confirmed headphones", () 
     });
   });
 
-  it("while a guest without headphones is sent through the browser's auto gain, which is why only the headphone route has the problem", async () => {
+  it("while the call's capture has the browser's auto gain, noise suppression and echo cancellation on, headphones or not", async () => {
     const getUserMedia = stubGetUserMedia();
     await openProcessedMic();
     expect(getUserMedia).toHaveBeenCalledWith({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
-    expect(planMic({ mode: "recorded", headphones: "no", recordedProcessed: false }).route).toBe("processed");
+    for (const headphones of ["yes", "no", "unset"] as const) expect(planMic({ mode: "recorded", headphones, recordedProcessed: false }).route).toBe("processed");
   });
 });
 

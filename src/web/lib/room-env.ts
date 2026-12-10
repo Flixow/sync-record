@@ -54,7 +54,7 @@ export interface RoomEnv {
   listDevices: () => Promise<DeviceLists>;
   onDeviceChange: (listener: () => void) => () => void;
   openMic: (deviceId?: string) => Promise<MediaStream>;
-  openProcessedMic: (deviceId?: string) => Promise<MediaStream>;
+  openProcessedMic: (deviceId?: string, noiseSuppression?: boolean) => Promise<MediaStream>;
   openCamera: (deviceId?: string) => Promise<MediaStream>;
   openScreen: () => Promise<MediaStream>;
   /** The browser can share a screen at all (phones cannot). */

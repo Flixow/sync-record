@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type * as LiveKit from "livekit-client";
 import { Call, type CallDeps, type CallSource, type CallTrackWish } from "../../src/web/lib/call.js";
-import type { MicGainGraph } from "../../src/web/lib/call-audio-graph.js";
+import type { MicGainGraph, MicGraphOptions } from "../../src/web/lib/call-audio-graph.js";
 import type { PrefsStorage } from "../../src/web/lib/call-audio-prefs.js";
 
 // ---- a fake LiveKit client ------------------------------------------------------
@@ -208,7 +208,13 @@ function first<T>(items: readonly T[], what: string): T {
 
 function setup(
   initial: Wishes = {},
-  options: { joinMuted?: boolean; onRoom?: (room: FakeRoom) => void; micGraph?: CallDeps["micGraph"]; storage?: PrefsStorage | null } = {},
+  options: {
+    joinMuted?: boolean;
+    onRoom?: (room: FakeRoom) => void;
+    micGraph?: CallDeps["micGraph"];
+    storage?: PrefsStorage | null;
+    denoiserSupported?: boolean;
+  } = {},
 ) {
   const kit = fakeLiveKit(options.onRoom ?? (() => undefined));
   /** What `deps.track` answers: a missing entry is `undefined` ("keep what is sent"), null is "send nothing". */
@@ -223,6 +229,7 @@ function setup(
     joinMuted: () => state.joinMuted,
     storage: options.storage ?? null,
     ...(options.micGraph ? { micGraph: options.micGraph } : {}),
+    denoiserSupported: () => options.denoiserSupported ?? false,
     loadLiveKit: async () => {
       if (state.holdLoad) await state.holdLoad.promise;
       return kit.module;
@@ -726,8 +733,15 @@ describe("Call: joining and leaving", () => {
 // ---- sound settings --------------------------------------------------------------
 
 /** A gain stage that records what was done to it. Its output track is a track of its own, like the real graph's destination. */
-function fakeGraph() {
-  const graph = { track: new FakeMediaTrack("graph-out"), setGain: vi.fn(), close: vi.fn(() => graph.track.stop()) };
+function fakeGraph(denoiser = false) {
+  const graph = {
+    track: new FakeMediaTrack("graph-out"),
+    speech: new FakeMediaTrack("graph-speech"),
+    denoiser,
+    setGain: vi.fn(),
+    setDenoise: vi.fn(),
+    close: vi.fn(() => graph.track.stop()),
+  };
   return graph as typeof graph & MicGainGraph;
 }
 
@@ -753,17 +767,17 @@ describe("Call: the microphone gain stage", () => {
   it("publishes the output of the gain stage built on the clone, and the recorded track is not part of it", async () => {
     const graph = fakeGraph();
     const mic = new FakeMediaTrack("mic-1");
-    const requested: { track: unknown; percent: number }[] = [];
+    const requested: { track: unknown; options: unknown }[] = [];
     const h = setup({ microphone: wish("mic:a:raw", mic) }, {
-      micGraph: async (track, percent) => {
-        requested.push({ track, percent });
+      micGraph: async (track, options) => {
+        requested.push({ track, options });
         return graph;
       },
     });
     await h.call.join();
 
     const clone = first(mic.clones, "mic clone");
-    expect(requested).toEqual([{ track: clone, percent: 100 }]);
+    expect(requested).toEqual([{ track: clone, options: { gainPercent: 100, withDenoiser: false, denoise: true } }]);
     expect(h.local().published).toEqual([graph.track]);
     expect(h.call.micGainAvailable).toBe(true);
     expect(mic.readyState).toBe("live");
@@ -801,8 +815,8 @@ describe("Call: the microphone gain stage", () => {
 
   it("builds the stage with the saved gain, so a quiet microphone is lifted from the first word", async () => {
     const requested: number[] = [];
-    const storage = memoryStorage({ "syncrecord.callAudio.v1": JSON.stringify({ micGainPercent: 400 }) });
-    const h = setup({ microphone: micWish() }, { storage, micGraph: async (_track, percent) => (requested.push(percent), fakeGraph()) });
+    const storage = memoryStorage({ "syncrecord.callAudio.v1": JSON.stringify({ micGainPercent: 400, micGainProcessed: true }) });
+    const h = setup({ microphone: micWish() }, { storage, micGraph: async (_track, options) => (requested.push(options.gainPercent), fakeGraph()) });
     await h.call.join();
     expect(requested).toEqual([400]);
   });
@@ -874,6 +888,65 @@ describe("Call: the microphone gain stage", () => {
     expect(h.local().published).toEqual([]);
     expect(graph.close).toHaveBeenCalledTimes(1);
     expect(first(mic.clones, "mic clone").readyState).toBe("ended");
+  });
+});
+
+describe("Call: the noise suppressor", () => {
+  it("builds the stage with the suppressor and asks the room for a capture without the browser's own noise suppression", async () => {
+    const requested: MicGraphOptions[] = [];
+    const graph = fakeGraph(true);
+    const h = setup({ microphone: micWish() }, { denoiserSupported: true, micGraph: async (_track, options) => (requested.push(options), graph) });
+    expect(h.call.browserNoiseSuppression).toBe(false);
+    await h.call.join();
+    expect(requested).toEqual([{ gainPercent: 100, withDenoiser: true, denoise: true }]);
+    expect(h.call.noiseSuppression).toBe(true);
+    expect(h.call.noiseSuppressionAvailable).toBe(true);
+    expect(h.call.micSpeechTrack, "the level monitor reads the cleaned microphone").toBe(graph.speech);
+    expect(h.call.browserNoiseSuppression).toBe(false);
+  });
+
+  it("turning it off switches it out at once, gives the browser's back to the capture, and is kept between sessions", async () => {
+    const graph = fakeGraph(true);
+    const storage = memoryStorage();
+    const h = setup({ microphone: micWish() }, { storage, denoiserSupported: true, micGraph: async () => graph });
+    await h.call.join();
+    const events = vi.fn();
+    h.call.subscribe(events);
+    h.call.setNoiseSuppression(false);
+    expect(graph.setDenoise).toHaveBeenCalledWith(false);
+    expect(h.call.browserNoiseSuppression).toBe(true);
+    expect(events).toHaveBeenCalledTimes(1);
+    expect(h.local().log).toHaveLength(1); // nothing was un- or re-published by the call itself
+    h.call.setNoiseSuppression(false);
+    expect(graph.setDenoise).toHaveBeenCalledTimes(1);
+    expect(setup({}, { storage, denoiserSupported: true }).call.noiseSuppression).toBe(false);
+  });
+
+  it("a suppressor that does not build is unavailable for the page: the browser's noise suppression comes back and later stages skip it", async () => {
+    const requested: MicGraphOptions[] = [];
+    const mics = [new FakeMediaTrack("mic-a"), new FakeMediaTrack("mic-b")];
+    const h = setup({ microphone: wish("mic:a:processed", first(mics, "mic")) }, {
+      denoiserSupported: true,
+      micGraph: async (_track, options) => (requested.push(options), fakeGraph(false)),
+    });
+    const events = vi.fn();
+    h.call.subscribe(events);
+    await h.call.join();
+    expect(h.call.noiseSuppressionAvailable).toBe(false);
+    expect(h.call.browserNoiseSuppression).toBe(true);
+    expect(events).toHaveBeenCalled();
+    h.wishes.microphone = wish("mic:a:processed-ns", mics[1] as FakeMediaTrack);
+    await h.call.sync();
+    expect(requested.map((options) => options.withDenoiser)).toEqual([true, false]);
+  });
+
+  it("where the browser cannot run it, the capture keeps the browser's noise suppression and no suppressor is asked for", async () => {
+    const requested: MicGraphOptions[] = [];
+    const h = setup({ microphone: micWish() }, { micGraph: async (_track, options) => (requested.push(options), fakeGraph()) });
+    await h.call.join();
+    expect(h.call.noiseSuppressionAvailable).toBe(false);
+    expect(h.call.browserNoiseSuppression).toBe(true);
+    expect(requested[0]?.withDenoiser).toBe(false);
   });
 });
 

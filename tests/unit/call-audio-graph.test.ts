@@ -26,6 +26,7 @@ class FakeNode {
   }
   disconnect(): void {
     this.disconnected = true;
+    this.outputs.length = 0;
   }
 }
 
@@ -34,11 +35,16 @@ interface FakeTrack {
   stop(): void;
 }
 
-function fakeAudio(options: { initialState?: "running" | "suspended"; resumesTo?: "running" | "suspended"; throwOn?: string; noTrack?: boolean } = {}) {
+function fakeAudio(
+  options: { initialState?: "running" | "suspended"; resumesTo?: "running" | "suspended"; throwOn?: string; noTrack?: boolean; denoiser?: "ok" | "unavailable" } = {},
+) {
   const state = {
     contexts: [] as FakeContext[],
     track: { stopped: false, stop() { this.stopped = true; } } as FakeTrack,
+    speechTrack: { stopped: false, stop() { this.stopped = true; } } as FakeTrack,
     sources: [] as { tracks: unknown[] }[],
+    denoiser: null as { node: FakeNode; destroyed: boolean } | null,
+    denoiserAsked: 0,
   };
   class FakeContext {
     state: string = options.initialState ?? "running";
@@ -81,16 +87,26 @@ function fakeAudio(options: { initialState?: "running" | "suspended"; resumesTo?
         release: new FakeParam(),
       });
     }
+    /** The graph makes the speech tap first, then the published output. */
     createMediaStreamDestination(): FakeNode & { stream: { getAudioTracks(): FakeTrack[] } } {
-      return Object.assign((this.nodes.destination = new FakeNode("destination")), {
-        stream: { getAudioTracks: () => (options.noTrack ? [] : [state.track]) },
-      });
+      const speech = this.nodes.speech === undefined;
+      const node = new FakeNode(speech ? "speech" : "destination");
+      this.nodes[speech ? "speech" : "destination"] = node;
+      const track = speech ? state.speechTrack : state.track;
+      return Object.assign(node, { stream: { getAudioTracks: () => (options.noTrack ? [] : [track]) } });
     }
   }
   class FakeStream {
     constructor(readonly tracks: unknown[]) {}
   }
-  const env = { AudioContext: FakeContext, MediaStream: FakeStream } as unknown as AudioGraphEnv;
+  const denoiser = async (): Promise<unknown> => {
+    state.denoiserAsked++;
+    if (options.denoiser !== "ok") return null;
+    const built = { node: new FakeNode("denoiser"), destroyed: false };
+    state.denoiser = built;
+    return { node: built.node, destroy: () => (built.destroyed = true) };
+  };
+  const env = { AudioContext: FakeContext, MediaStream: FakeStream, denoiser } as unknown as AudioGraphEnv;
   return { env, state };
 }
 
@@ -113,23 +129,74 @@ describe("microphone gain", () => {
   });
 });
 
+const plain = (gainPercent: number) => ({ gainPercent, withDenoiser: false, denoise: false });
+
 describe("createMicGainGraph", () => {
   it("wires source, gain, limiter and destination, starts at the asked gain and publishes the destination's track", async () => {
     const audio = fakeAudio();
-    const graph = await createMicGainGraph(source, 300, audio.env);
+    const graph = await createMicGainGraph(source, plain(300), audio.env);
     const context = audio.state.contexts[0];
     expect(graph?.track).toBe(audio.state.track);
+    expect(graph?.denoiser).toBe(false);
+    expect(audio.state.denoiserAsked).toBe(0);
     expect(audio.state.sources[0]?.tracks).toEqual([source]);
     const nodes = context?.nodes ?? {};
-    expect(nodes.source?.outputs).toEqual([nodes.gain]);
+    expect(nodes.source?.outputs).toEqual([nodes.gain, nodes.speech]);
     expect(nodes.gain?.outputs).toEqual([nodes.limiter]);
     expect(nodes.limiter?.outputs).toEqual([nodes.destination]);
+    expect(graph?.speech).toBe(audio.state.speechTrack);
     expect(context?.gain.value).toBe(3);
+  });
+
+  it("puts the noise suppressor between the source and the gain, and switches it out and in without a new track", async () => {
+    const audio = fakeAudio({ denoiser: "ok" });
+    const graph = await createMicGainGraph(source, { gainPercent: 100, withDenoiser: true, denoise: true }, audio.env);
+    const nodes = audio.state.contexts[0]?.nodes ?? {};
+    const suppressor = audio.state.denoiser?.node;
+    expect(graph?.denoiser).toBe(true);
+    expect(nodes.source?.outputs).toEqual([suppressor]);
+    // the speech tap reads the cleaned microphone, before the gain (and the mute, which acts on the published track)
+    expect(suppressor?.outputs).toEqual([nodes.gain, nodes.speech]);
+    graph?.setDenoise(false);
+    expect(nodes.source?.outputs).toEqual([nodes.gain, nodes.speech]);
+    graph?.setDenoise(true);
+    expect(nodes.source?.outputs).toEqual([suppressor]);
+    expect(graph?.track).toBe(audio.state.track);
+    graph?.close();
+    expect(audio.state.denoiser?.destroyed).toBe(true);
+    expect(audio.state.speechTrack.stopped).toBe(true);
+  });
+
+  it("builds the suppressor switched out when it is turned off, so turning it on needs no new graph", async () => {
+    const audio = fakeAudio({ denoiser: "ok" });
+    const graph = await createMicGainGraph(source, { gainPercent: 100, withDenoiser: true, denoise: false }, audio.env);
+    const nodes = audio.state.contexts[0]?.nodes ?? {};
+    expect(nodes.source?.outputs).toEqual([nodes.gain, nodes.speech]);
+    graph?.setDenoise(true);
+    expect(nodes.source?.outputs).toEqual([audio.state.denoiser?.node]);
+  });
+
+  it("still carries the microphone, without the suppressor, when the suppressor cannot be built", async () => {
+    const audio = fakeAudio({ denoiser: "unavailable" });
+    const graph = await createMicGainGraph(source, { gainPercent: 100, withDenoiser: true, denoise: true }, audio.env);
+    const nodes = audio.state.contexts[0]?.nodes ?? {};
+    expect(graph?.denoiser).toBe(false);
+    expect(nodes.source?.outputs).toEqual([nodes.gain, nodes.speech]);
+    graph?.setDenoise(true);
+    expect(nodes.source?.outputs).toEqual([nodes.gain, nodes.speech]);
+  });
+
+  it("runs at 48 kHz, the rate of Opus and of the suppressor, and sends one channel", async () => {
+    const audio = fakeAudio();
+    await createMicGainGraph(source, plain(100), audio.env);
+    const context = audio.state.contexts[0];
+    expect(context?.contextOptions).toMatchObject({ sampleRate: 48_000 });
+    expect(context?.nodes.destination).toMatchObject({ channelCount: 1, channelCountMode: "explicit" });
   });
 
   it("changes the gain with a short ramp (no click) and clamps it", async () => {
     const audio = fakeAudio();
-    const graph = await createMicGainGraph(source, 100, audio.env);
+    const graph = await createMicGainGraph(source, plain(100), audio.env);
     graph?.setGain(150);
     graph?.setGain(1e6);
     const targets = audio.state.contexts[0]?.gain.targets ?? [];
@@ -141,7 +208,7 @@ describe("createMicGainGraph", () => {
     const audio = fakeAudio();
     const stop = vi.fn();
     const owned = { stop } as unknown as MediaStreamTrack;
-    const graph = await createMicGainGraph(owned, 100, audio.env);
+    const graph = await createMicGainGraph(owned, plain(100), audio.env);
     graph?.close();
     expect(audio.state.track.stopped).toBe(true);
     expect(audio.state.contexts[0]?.closed).toBe(true);
@@ -150,31 +217,32 @@ describe("createMicGainGraph", () => {
   });
 
   it("returns null without Web Audio", async () => {
-    expect(await createMicGainGraph(source, 100, null)).toBeNull();
+    expect(await createMicGainGraph(source, plain(100), null)).toBeNull();
   });
 
   it("waits for a suspended context to resume, and uses it when it does", async () => {
     const audio = fakeAudio({ initialState: "suspended", resumesTo: "running" });
-    expect(await createMicGainGraph(source, 100, audio.env)).not.toBeNull();
+    expect(await createMicGainGraph(source, plain(100), audio.env)).not.toBeNull();
     expect(audio.state.contexts[0]?.resumed).toBe(1);
   });
 
   it("gives up on a context that stays suspended (it would send silence) and closes it", async () => {
     const audio = fakeAudio({ initialState: "suspended", resumesTo: "suspended" });
-    expect(await createMicGainGraph(source, 100, audio.env, 5)).toBeNull();
+    expect(await createMicGainGraph(source, plain(100), audio.env, 5)).toBeNull();
     expect(audio.state.contexts[0]?.closed).toBe(true);
   });
 
-  it("returns null when the destination has no track, or when anything throws, and leaves no context open", async () => {
-    const noTrack = fakeAudio({ noTrack: true });
-    expect(await createMicGainGraph(source, 100, noTrack.env)).toBeNull();
+  it("returns null when the destination has no track, or when anything throws, and leaves no context or suppressor behind", async () => {
+    const noTrack = fakeAudio({ noTrack: true, denoiser: "ok" });
+    expect(await createMicGainGraph(source, { gainPercent: 100, withDenoiser: true, denoise: true }, noTrack.env)).toBeNull();
     expect(noTrack.state.contexts[0]?.closed).toBe(true);
-    expect(await createMicGainGraph(source, 100, fakeAudio({ throwOn: "ctor" }).env)).toBeNull();
+    expect(noTrack.state.denoiser?.destroyed).toBe(true);
+    expect(await createMicGainGraph(source, plain(100), fakeAudio({ throwOn: "ctor" }).env)).toBeNull();
   });
 
   it("resumes a context the browser suspends later", async () => {
     const audio = fakeAudio();
-    await createMicGainGraph(source, 100, audio.env);
+    await createMicGainGraph(source, plain(100), audio.env);
     const context = audio.state.contexts[0];
     if (!context) throw new Error("no context");
     context.state = "suspended";
@@ -198,7 +266,7 @@ describe("sound settings storage", () => {
   };
 
   it("starts from the defaults when nothing, garbage or no storage is there", () => {
-    const defaults = { micGainPercent: 100, masterVolumePercent: 100, volumes: {} };
+    const defaults = { micGainPercent: 100, noiseSuppression: true, masterVolumePercent: 100, volumes: {} };
     expect(loadPrefs(null)).toEqual(defaults);
     expect(loadPrefs(store(null).storage)).toEqual(defaults);
     expect(loadPrefs(store("{not json").storage)).toEqual(defaults);
@@ -206,14 +274,19 @@ describe("sound settings storage", () => {
   });
 
   it("keeps what is valid and repairs what is not, one field at a time", () => {
-    const saved = JSON.stringify({ micGainPercent: 5000, masterVolumePercent: "loud", volumes: { bea: 400, cy: "x", dan: 20 } });
-    expect(loadPrefs(store(saved).storage)).toEqual({ micGainPercent: 1000, masterVolumePercent: 100, volumes: { bea: 300, dan: 20 } });
+    const saved = JSON.stringify({ micGainPercent: 5000, micGainProcessed: true, noiseSuppression: "yes", masterVolumePercent: "loud", volumes: { bea: 400, cy: "x", dan: 20 } });
+    expect(loadPrefs(store(saved).storage)).toEqual({ micGainPercent: 1000, noiseSuppression: true, masterVolumePercent: 100, volumes: { bea: 300, dan: 20 } });
+  });
+
+  it("drops a mic gain saved while headphones sent the raw microphone (before S-1218), and keeps the listening volumes", () => {
+    const saved = JSON.stringify({ micGainPercent: 800, masterVolumePercent: 150, volumes: { bea: 200 } });
+    expect(loadPrefs(store(saved).storage)).toEqual({ micGainPercent: 100, noiseSuppression: true, masterVolumePercent: 150, volumes: { bea: 200 } });
   });
 
   it("round-trips, and a storage that refuses to write does not break anything", () => {
     const s = store(null);
-    savePrefs(s.storage, { micGainPercent: 220, masterVolumePercent: 90, volumes: { bea: 150 } });
-    expect(loadPrefs(s.storage)).toEqual({ micGainPercent: 220, masterVolumePercent: 90, volumes: { bea: 150 } });
+    savePrefs(s.storage, { micGainPercent: 220, noiseSuppression: false, masterVolumePercent: 90, volumes: { bea: 150 } });
+    expect(loadPrefs(s.storage)).toEqual({ micGainPercent: 220, noiseSuppression: false, masterVolumePercent: 90, volumes: { bea: 150 } });
     expect(() =>
       savePrefs(
         {
@@ -222,7 +295,7 @@ describe("sound settings storage", () => {
             throw new Error("quota");
           },
         },
-        { micGainPercent: 100, masterVolumePercent: 100, volumes: {} },
+        { micGainPercent: 100, noiseSuppression: true, masterVolumePercent: 100, volumes: {} },
       ),
     ).not.toThrow();
   });

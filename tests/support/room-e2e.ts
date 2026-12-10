@@ -44,10 +44,9 @@ export function launchE2EBrowser(): Promise<Browser> {
 }
 
 /**
- * The 10 s sine tones that `launchQuietBrowser` and `launchNormalLevelBrowser` play as the microphone. Chrome's own fake microphone beeps
- * near full scale, which the level policy rightly calls clipping, so a participant who must count as "normal" needs a tone of speech level.
+ * The 10 s sine tone that `launchNormalLevelBrowser` plays as the microphone. Chrome's own fake microphone beeps near full scale, which the
+ * level policy rightly calls clipping, so a participant who must count as "normal" needs a tone of speech level.
  */
-export const QUIET_MIC_PEAK_DB = -40;
 export const NORMAL_MIC_PEAK_DB = -12;
 
 /** A browser of its own for a microphone tone (Chrome flags are per browser, not per context): attached over CDP when `cdpUrl` is set, else launched with a WAV that ffmpeg makes in `dir`. */
@@ -59,14 +58,11 @@ async function launchToneBrowser(dir: string, peakDb: number, cdpUrl: string | u
   return chromium.launch(launchOptions([...FAKE_MEDIA_ARGS, `--use-file-for-fake-audio-capture=${wav}`]));
 }
 
-/** A browser whose microphone the others hear quietly, a -40 dBFS tone (`E2E_QUIET_CDP_URL`: a Chrome with `--use-file-for-fake-audio-capture=<wav>`, see the README). The mic warning is about a voice: `launchQuietVoiceBrowser`. */
-export const launchQuietBrowser = (dir: string): Promise<Browser> => launchToneBrowser(dir, QUIET_MIC_PEAK_DB, process.env.E2E_QUIET_CDP_URL);
-
 /** A browser whose microphone has the level of speech (`E2E_NORMAL_CDP_URL`). */
 export const launchNormalLevelBrowser = (dir: string): Promise<Browser> => launchToneBrowser(dir, NORMAL_MIC_PEAK_DB, process.env.E2E_NORMAL_CDP_URL);
 
 /**
- * Voices for the mic warning (`quiet-mic.spec.ts`, `call-audio.spec.ts`): the synthesized sentence of `tests/smoke/polish.flac` as the
+ * Voices for the mic warning and the call's sound (`quiet-mic.spec.ts`, `call-audio.spec.ts`, `call-sound.spec.ts`): the synthesized sentence of `tests/smoke/polish.flac` as the
  * microphone, scaled to a peak. A tone is no voice: the call's noise suppression removes a steady sine, so only speech tells how the
  * warning treats a person talking. Peaks are of the raw microphone (no auto gain, as the recording is).
  */
@@ -160,7 +156,7 @@ export class RoomHarness {
 
   /**
    * An isolated browser profile (its own storage, so its own participant) with the interface language fixed. `browser` is another
-   * browser than the harness's (a participant whose Chrome flags differ, see `launchQuietBrowser`); `init` scripts run in every page
+   * browser than the harness's (a participant whose Chrome flags differ, see `launchQuietVoiceBrowser`); `init` scripts run in every page
    * before the app does.
    */
   async newContext(lang: Lang = "en", options: SeatOptions = {}): Promise<BrowserContext> {

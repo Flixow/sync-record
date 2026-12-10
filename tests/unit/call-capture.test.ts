@@ -12,14 +12,15 @@ describe("planMic: which microphone the call sends", () => {
     ...(["unset", "yes", "no"] as const).flatMap((headphones) =>
       ([null, false, true] as const).map((recordedProcessed): Case => ({ name: `callOnly, headphones ${headphones}, recorded ${String(recordedProcessed)}`, mode: "callOnly", headphones, recordedProcessed, plan: processed })),
     ),
-    // Headphones confirmed: the clone of the raw recording is safe, whatever the browser did to the recorded track.
-    ...([null, false, true] as const).map((recordedProcessed): Case => ({ name: `recorded, headphones yes, recorded ${String(recordedProcessed)}`, mode: "recorded", headphones: "yes", recordedProcessed, plan: rawClone })),
-    // No headphones: a separate processed capture, unless the browser shared its processing with the recorded track.
-    ...(["unset", "no"] as const).flatMap((headphones): Case[] => [
+    // A recording device, headphones or not: a separate processed capture (S-1218: the raw clone sent a hissing, quiet microphone as it
+    // was), unless the browser shared its processing with the recorded track.
+    ...(["unset", "no", "yes"] as const).flatMap((headphones): Case[] => [
       { name: `recorded, headphones ${headphones}, recorded settings not known yet`, mode: "recorded", headphones, recordedProcessed: null, plan: processed },
       { name: `recorded, headphones ${headphones}, recorded track raw`, mode: "recorded", headphones, recordedProcessed: false, plan: processed },
-      { name: `recorded, headphones ${headphones}, recorded track processed`, mode: "recorded", headphones, recordedProcessed: true, plan: sharedProcessing },
     ]),
+    // Shared processing: the clone is the only capture there is. With headphones it is safe to send; without, it joins muted and says why.
+    { name: "recorded, headphones yes, recorded track processed", mode: "recorded", headphones: "yes", recordedProcessed: true, plan: rawClone },
+    ...(["unset", "no"] as const).map((headphones): Case => ({ name: `recorded, headphones ${headphones}, recorded track processed`, mode: "recorded", headphones, recordedProcessed: true, plan: sharedProcessing })),
   ];
 
   it.each(cases)("$name", ({ mode, headphones, recordedProcessed, plan }) => {
@@ -106,6 +107,7 @@ function asStream(stream: FakeStream): MediaStream {
 
 interface Opened {
   deviceId: string | undefined;
+  noiseSuppression: boolean;
   answer: Deferred<MediaStream>;
 }
 
@@ -114,9 +116,9 @@ function harness() {
   const opened: Opened[] = [];
   const onChange = vi.fn();
   const capture = new CallCapture({
-    open: (deviceId) => {
+    open: (deviceId, noiseSuppression) => {
       const answer = deferred<MediaStream>();
-      opened.push({ deviceId, answer });
+      opened.push({ deviceId, noiseSuppression, answer });
       return answer.promise;
     },
     onChange,
@@ -166,6 +168,25 @@ describe("CallCapture", () => {
     expect(h.opened).toHaveLength(1);
     expect(h.capture.key).toBe(key);
     expect(h.onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("the other browser noise suppression replaces the capture with a new key; the same again does nothing", async () => {
+    const h = harness();
+    h.capture.want("mic-a", false);
+    h.nth(0).answer.resolve(asStream(new FakeStream([new FakeTrack()])));
+    await settle();
+    const first = h.capture.track;
+    expect(h.capture.key).toBe("processed:mic-a:1");
+    h.capture.want("mic-a", true);
+    expect(first?.readyState).toBe("ended");
+    h.nth(1).answer.resolve(asStream(new FakeStream([new FakeTrack()])));
+    await settle();
+    h.capture.want("mic-a", true);
+    expect(h.opened.map((entry) => [entry.deviceId, entry.noiseSuppression])).toEqual([
+      ["mic-a", false],
+      ["mic-a", true],
+    ]);
+    expect(h.capture.key).toBe("processed:mic-a:2");
   });
 
   it("the default device (undefined) is a device like any other, not 'nothing asked for'", async () => {

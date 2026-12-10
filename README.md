@@ -584,20 +584,26 @@ warning. Everybody is still recorded; they just cannot see or hear each other in
   [`deploy/livekit/`](deploy/livekit) and described in [docs/livekit-server.md](docs/livekit-server.md); nothing in it is applied
   by itself. A host that already splits 443 with an nginx `stream` (ssl_preread) is detected (`EXISTING_STREAM_SPLIT`, default `auto`)
   and planned with one root step, no DNS, ACME or nginx change.
-- **Headphones and echo.** The recorded microphone is always raw. Without the headphones toggle ticked the call sends a separate
-  capture of the same device with echo cancellation, noise suppression and auto gain on, so the remote voices do not
-  re-enter the call. Only when the browser applied that processing to the recorded track too (it can share it between two
-  captures of one device) is the call joined muted and the participant told to use headphones; unmuting is one click. A
-  call-only device always uses the processed capture and joins unmuted.
-- **Sound settings.** In the conversation card, "Sound" has a slider for your own microphone (0 to 1000 %, 100 % is no change) and
-  one for everyone you hear plus one per person (0 to 300 %). The microphone slider acts on a Web Audio stage between the call's
-  clone of the microphone and what is published (`source -> gain -> limiter -> destination`, `lib/call-audio-graph.ts`): the
-  others hear it at once, the recorder never sees it and the recorded file is unchanged. It exists because the recorded
-  microphone is raw (no auto gain), so a microphone with a low output arrives quiet at the others and nothing downstream can
-  add level; with headphones confirmed the call sends that raw track. Where the browser cannot build the stage (no Web Audio, a
-  context that stays suspended) the microphone is sent as it is and the slider is disabled with a note. The listening sliders
-  use LiveKit's Web Audio mixing (`webAudioMix`), the only way to go above 100 %, and are kept per display name. All of it is
-  stored in this browser (`localStorage`, key `syncrecord.callAudio.v1`).
+- **Headphones and echo.** The recorded microphone is always raw. The call sends a separate capture of the same device with echo
+  cancellation and auto gain on, with or without headphones, so the remote voices do not re-enter the call and a quiet or
+  hissing microphone arrives levelled and clean (S-1218: with headphones it used to send the raw microphone, hiss and all; see
+  `docs/call-audio.md`). Only when the browser applied that processing to the recorded track too (it can share it between two
+  captures of one device) does the call send the raw microphone instead, joined muted without headphones and told to use them;
+  unmuting is one click. A call-only device always uses the processed capture and joins unmuted.
+- **Noise suppression.** The call removes background noise (a fan, a hissing microphone or preamp) with RNNoise, a small speech
+  network run in an AudioWorklet with WebAssembly (`lib/call-denoiser.ts`, `@sapphi-red/web-noise-suppressor`, served from this
+  origin, nothing leaves the browser). While it runs, the browser's own noise suppression is off for the call's capture: it dulls
+  the voice more and removes less (measured in `docs/call-audio.md`). "Noise suppression" in Sound turns it off; where it cannot
+  run (no AudioWorklet or WebAssembly, a failed load) the browser's own is used and the switch says so. The recording is not touched.
+- **Sound settings.** In the conversation card, "Sound" has the noise suppression switch, a slider for your own microphone (0 to
+  1000 %, 100 % is no change) and one for everyone you hear plus one per person (0 to 300 %). Both microphone controls act on a
+  Web Audio stage between the call's clone of the microphone and what is published (`source -> RNNoise -> gain -> limiter ->
+  destination`, `lib/call-audio-graph.ts`, 48 kHz, one channel): the others hear it at once, the recorder never sees it and the
+  recorded file is unchanged. Where the browser cannot build the stage (no Web Audio, a context that stays suspended) the
+  microphone is sent as it is and the slider is disabled with a note. The listening sliders use LiveKit's Web Audio mixing
+  (`webAudioMix`), the only way to go above 100 %, and are kept per display name. All of it is stored in this browser
+  (`localStorage`, key `syncrecord.callAudio.v1`); a microphone gain saved before S-1218 is dropped once, as it made up for the raw
+  microphone the call no longer sends.
 - **Take bar.** There is no "Start recording" button outside a running take. The host sees **Start take** and **Stop
   take**, who is ready, recording or call only, and how many takes are done. In setup a guest sees "You are ready: your
   recording starts by itself when the host starts a take"; once the microphone is open, the recording
@@ -684,10 +690,10 @@ Consequences you can rely on:
   both. Your own screen is not drawn back to you.
 - The conversation continues between takes. Ending the session (by the host) leaves everyone's call.
 - Camera in the conversation follows "Record my camera": without a recorded camera there is nothing to send.
-- Echo: the recorded microphone is raw on purpose (no echo cancellation), because it is the master recording. Use
-  headphones. Without the headphones toggle ticked the call sends a separate capture of the same device with echo
-  cancellation, noise suppression and auto gain on, so the other side does not hear themselves; the recording is not
-  touched. If the browser shares the processing between the two captures, the call is joined muted and the participant is
+- Echo: the recorded microphone is raw on purpose (no echo cancellation), because it is the master recording. Headphones help
+  the recording. The call sends a separate capture of the same device with echo cancellation and auto gain on (and noise
+  suppression, see above), so the other side does not hear themselves; the recording is not touched. If the browser shares the
+  processing between the two captures, the call sends the raw microphone, joined muted without headphones, and the participant is
   told to use headphones.
 - Not covered here: a participant whose browser cannot record (not Chromium, a phone) takes part in the conversation as
   "call only" and is not recorded: there is no recording setup on that device and no track of theirs in the manifest.
@@ -783,7 +789,7 @@ is the basis. Every participant sees the roster with who is recording which trac
 **Headphones.** Browsers have no headphone API. The pre-join screen and the devices popover have an optional "I am wearing headphones"
 toggle, pre-set from device names (AirPods, Headphones, Headset and similar, re-checked when devices change) with a plain note that
 this is a guess; your own choice always wins. A separate test plays a quiet tone and listens on the microphone to detect speaker
-bleed. Nothing here blocks joining or recording.
+bleed. Nothing here blocks joining or recording, and the call sends the same processed microphone with or without them.
 
 ## Development
 
@@ -837,13 +843,12 @@ above with one more flag and set the variable:
 - `E2E_NORMAL_CDP_URL` (`call-audio.spec.ts`, `call-sound.spec.ts`, `not-recording.spec.ts`): a microphone of speech level,
   `--use-file-for-fake-audio-capture=<wav>` with a sine tone at about -12 dBFS. (Chrome's default fake microphone is full scale,
   which the level policy flags as clipping.)
-- `E2E_QUIET_CDP_URL` (`call-sound.spec.ts`): a sine tone at about -40 dBFS, heard quietly by the others: the quiet microphone is
-  lifted by its owner and a voice is made louder by the listener, measured at the speakers (Web Audio destination), and the
-  recorded file stays quiet.
-- `E2E_QUIET_VOICE_CDP_URL`, `E2E_LAPTOP_VOICE_CDP_URL` and `E2E_SILENT_CDP_URL` (`call-audio.spec.ts`, `quiet-mic.spec.ts`): speech
-  (the sentence of `tests/smoke/polish.flac`) peaking at -52 dBFS (too quiet for the recording) and at -36 dBFS (a built-in laptop
-  microphone at a normal distance, which must not be flagged), and digital silence. The mic warning is about a person speaking,
-  so these are voices: the call's noise suppression removes a steady tone.
+- `E2E_QUIET_VOICE_CDP_URL`, `E2E_LAPTOP_VOICE_CDP_URL` and `E2E_SILENT_CDP_URL` (`call-audio.spec.ts`, `call-sound.spec.ts`,
+  `quiet-mic.spec.ts`): speech (the sentence of `tests/smoke/polish.flac`) peaking at -52 dBFS (too quiet for the recording) and at
+  -36 dBFS (a built-in laptop microphone at a normal distance, which must not be flagged), and digital silence. The mic warning is
+  about a person speaking, so these are voices: the call's noise suppression removes a steady tone. In `call-sound.spec.ts` the quiet
+  voice is lifted by the call's auto gain and by its owner's slider, a voice is made louder by the listener, measured at the speakers
+  (Web Audio destination), and the recorded file stays quiet.
 - `E2E_BUSY_CDP_URL` (`call-upload-policy.spec.ts`): a camera that records with real data rates (about 170 KiB/s of VP9 before S-1160),
   `--use-file-for-fake-video-capture=<y4m>` with video noise. Chrome's own test pattern uploads at about 55 KiB/s and would prove nothing.
 
