@@ -30,17 +30,21 @@ function focusFirstMissing(steps: readonly SetupStep[], openSetup: () => void): 
 export interface TakeBar {
   /** False while the take bar has nothing to say to this person (a device that is not recorded and not the host, an ended session). */
   readonly visible: boolean;
-  /** "Start take" and "Stop take" for the toolbar (the host's). */
+  /** "Start take" and "Stop take" for the dock (the host's). */
   startButton: HTMLButtonElement;
   stopButton: HTMLButtonElement;
   /** "End session" for the host's menu. */
   endButton: HTMLButtonElement;
-  /** Top-left of the stage, host only, no take running: the steady chip "nothing is being recorded" with the name of the start button. */
+  /** The status island, host only, no take running: the steady "nothing is being recorded" with the name of the start button. */
   notRecording: HTMLElement;
-  /** Top-left of the stage: which take runs and for how long, and what this person is doing in it. */
+  /** The status island, host only, no take running, after the host spoke for a while: the amber state with its own "Start take". */
+  speech: HTMLElement;
+  /** The status island: which take runs and for how long, and what this person is doing in it. */
   status: HTMLElement;
-  /** Over the stage: the host's hints before a take and the banner of somebody who is not recording in a running take. */
-  alerts: HTMLElement;
+  /** Notices for the lane of the status island: the warning about a very long take and the host's hints before a take. */
+  hints: { long: HTMLElement; callOnly: HTMLElement; host: HTMLElement };
+  /** Over the stage: the banner of somebody who is not recording in a running take (it asks for a press now). */
+  banner: HTMLElement;
   /** The recording panel: who is ready and the upload after a take. */
   details: HTMLElement;
   update: () => void;
@@ -56,36 +60,50 @@ export function takeBar(room: Room, openSetup: () => void): TakeBar {
   const button = (testId: string, classes: string, onclick: () => void): HTMLButtonElement =>
     h("button", { type: "button", class: classes, "data-testid": testId, onclick });
 
-  const startButton = button("start-take", "btn btn-primary tb-take", () => void room.startTake());
-  const stopButton = button("stop-take", "btn btn-danger tb-take", () => {
+  // Dock items: an icon beside a label; the short label replaces the long one on a phone (CSS). The name is the label that shows: the
+  // other one is `display: none` and leaves the accessible name.
+  const takeFace = (target: HTMLButtonElement, name: "record" | "stop", long: string, short: string): void => {
+    target.append(h("span", { class: "dock-icon" }, icon(name)), h("span", { class: "dock-take-long" }, long), h("span", { class: "dock-take-short" }, short));
+  };
+  const startButton = button("start-take", "dock-take dock-take-start", () => void room.startTake());
+  const stopButton = button("stop-take", "dock-take dock-take-stop", () => {
     if (confirm(t("take.stopConfirm"))) void room.stopTake();
   });
   const endButton = button("end-session", "menu-item menu-danger", () => confirmEndSession(room));
-  startButton.append(icon("record"), h("span", {}, t("take.start")));
-  stopButton.append(icon("stop"), h("span", {}, t("take.stop")));
+  takeFace(startButton, "record", t("take.start"), t("tb.label.takeStart"));
+  takeFace(stopButton, "stop", t("take.stop"), t("tb.label.takeStop"));
   endButton.append(h("span", {}, t("rec.end")));
 
   // The live region carries state changes only ("Take 2 is running"); the timer next to it ticks silently, and it is the only timer.
   const statusLine = h("p", { class: "take-status", role: "status", "data-testid": "take-status" });
-  const timer = h("span", { class: "timer take-timer", "data-testid": "take-timer" });
+  const timer = h("span", { class: "take-timer", "data-testid": "take-timer" });
   const ownLine = h("p", { class: "take-own", role: "status", "data-testid": "take-own" });
-  const status = h("div", { class: "take-chip glass" }, h("div", { class: "take-head" }, statusLine, timer), ownLine);
-  const notRecording = h("p", { class: "not-recording-chip stage-chip glass", role: "status", "data-testid": "not-recording-chip" }, h("span", { class: "ring", "aria-hidden": "true" }), h("span", {}, t("take.idle.chip", { button: t("take.start") })));
+  const status = h("div", { class: "take-chip" }, timer, statusLine, ownLine);
+  // The short state is what the island shows; the rest is read out and is the tooltip, the dock's button is right there.
+  const idleHint = t("take.idle.hint", { button: t("take.start") });
+  const notRecording = h(
+    "p",
+    { class: "not-recording-chip", role: "status", title: idleHint, "data-testid": "not-recording-chip" },
+    h("span", { class: "ring", "aria-hidden": "true" }),
+    h("span", {}, t("take.idle.chip")),
+    h("span", { class: "sr-only" }, ` ${idleHint}`),
+  );
   notRecording.hidden = true;
-  const speechStart = button("speech-banner-start", "btn btn-primary", () => void room.startTake());
+  const speechStart = button("speech-banner-start", "island-cta", () => void room.startTake());
   speechStart.textContent = t("take.start");
-  const speechDismiss = h("button", { type: "button", class: "banner-close", "aria-label": t("common.dismiss"), "data-testid": "speech-banner-dismiss", onclick: () => room.dismissSpeechWarning() }, "×");
+  const speechDismiss = h("button", { type: "button", class: "island-close", "aria-label": t("common.dismiss"), title: t("common.dismiss"), "data-testid": "speech-banner-dismiss", onclick: () => room.dismissSpeechWarning() }, icon("close"));
   const speechBanner = h(
     "div",
-    { class: "banner banner-warn", role: "status", "data-testid": "speech-banner" },
+    { class: "speech-banner", role: "status", "data-testid": "speech-banner" },
+    h("span", { class: "speech-dot", "aria-hidden": "true" }),
     h("strong", {}, t("take.speech.title")),
-    h("p", {}, t("take.speech.body", { button: t("take.start") })),
-    h("div", { class: "row" }, speechStart),
+    h("p", { class: "sr-only" }, t("take.speech.body", { button: t("take.start") })),
+    speechStart,
     speechDismiss,
   );
   speechBanner.hidden = true;
-  const hostHint = h("p", { class: "stage-chip glass", "data-testid": "take-hint" });
-  const callOnlyHint = h("p", { class: "stage-chip glass", "data-testid": "take-call-only" });
+  const hostHint = h("p", { class: "lane-note", "data-testid": "take-hint" });
+  const callOnlyHint = h("p", { class: "lane-note", "data-testid": "take-call-only" });
   const longWarning = h("div", { class: "banner banner-warn", role: "status", "data-testid": "take-long" });
   const takeNone = h("p", { class: "hint" }, t("take.none"));
 
@@ -102,7 +120,7 @@ export function takeBar(room: Room, openSetup: () => void): TakeBar {
     bannerMissing,
     h("div", { class: "row" }, bannerFinish, bannerStart),
   );
-  const alerts = h("div", { class: "stage-alerts" }, longWarning, speechBanner, hostHint, callOnlyHint, takeBanner);
+  takeBanner.hidden = true;
 
   const readiness = h("ul", { class: "plain-list readiness", "aria-label": t("take.ready.group"), "data-testid": "take-readiness" });
   const uploadTitle = h("h3", { role: "status" });
@@ -152,14 +170,18 @@ export function takeBar(room: Room, openSetup: () => void): TakeBar {
     });
     visible = model.visible;
     status.hidden = !model.visible;
-    alerts.hidden = !model.visible;
     details.hidden = !model.visible;
     startButton.hidden = !model.visible;
     stopButton.hidden = !model.visible;
     endButton.hidden = !model.visible;
-    notRecording.hidden = !model.notRecording.chip;
+    // One element in the island at a time: the amber speech state replaces the quiet one while it is up.
     speechBanner.hidden = !model.notRecording.banner;
-    if (!model.visible) return;
+    notRecording.hidden = !model.notRecording.chip || model.notRecording.banner;
+    startButton.dataset.nudge = String(model.notRecording.banner);
+    if (!model.visible) {
+      for (const quiet of [hostHint, callOnlyHint, longWarning, takeBanner]) quiet.hidden = true;
+      return;
+    }
 
     const clock = model.elapsedMs === null ? "" : formatDuration(model.elapsedMs / 1000);
     statusLine.textContent = model.running ? t("take.running", { number: model.runningNumber }) : model.takesDone > 0 ? t("take.done", { count: model.takesDone }) : "";
@@ -188,8 +210,8 @@ export function takeBar(room: Room, openSetup: () => void): TakeBar {
       bannerStart.textContent = room.starting ? t("start.starting") : t("take.banner.start");
       bannerStart.disabled = own.missing.length > 0 || room.starting;
     }
-    ownLine.hidden = own.kind !== "recording" && own.kind !== "waitingForHost";
-    if (own.kind === "recording") ownLine.textContent = t("take.recording");
+    // While this person records, the REC of the island says it; the own line speaks only while a guest waits for the host.
+    ownLine.hidden = own.kind !== "waitingForHost";
     if (own.kind === "waitingForHost") ownLine.textContent = t("take.waitingForHost");
     status.hidden = statusLine.hidden && timer.hidden && ownLine.hidden;
 
@@ -240,8 +262,10 @@ export function takeBar(room: Room, openSetup: () => void): TakeBar {
     stopButton,
     endButton,
     notRecording,
+    speech: speechBanner,
     status,
-    alerts,
+    hints: { long: longWarning, callOnly: callOnlyHint, host: hostHint },
+    banner: takeBanner,
     details,
     update,
   };

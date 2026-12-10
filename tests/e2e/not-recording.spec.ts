@@ -4,9 +4,10 @@ import path from "node:path";
 import { type Browser, expect, test } from "@playwright/test";
 import { RoomHarness, joinCall, launchE2EBrowser, launchNormalLevelBrowser, openMoreMenu, prepareRecorder, removeE2EData, stopTake } from "../support/room-e2e.js";
 
-// "Nothing is being recorded" (ADR 0001, D5): a host who sits ready with no take is told, in a steady chip and, once he has spoken for
-// a while, in a banner with the start button; ending the session without a take asks first. A guest sees none of it. The host's
-// microphone is a steady speech-level tone, and the rule is shortened for the test (the real one is a minute of speech).
+// "Nothing is being recorded" (ADR 0001, D5): a host who sits ready with no take is told, in a steady chip and, once they have spoken for
+// a while, in the amber state of the status island with the start button, which takes the chip's place (S-1127: the two never stack);
+// ending the session without a take asks first. A guest sees none of it. The host's microphone is a steady speech-level tone, and the
+// rule is shortened for the test (the real one is a minute of speech).
 
 let browser: Browser;
 let speechBrowser: Browser;
@@ -15,8 +16,11 @@ let mediaDir: string;
 
 test.setTimeout(240_000);
 
-/** The speech rule of the page for this test: 4 s of speech instead of a minute, and "ready for 1 s" instead of 30 s before the leave warning. */
-const shortRule = (): void => localStorage.setItem("syncrecord.notRecordingRule", JSON.stringify({ speechSeconds: 4, windowSeconds: 20, readyAtLeastMs: 1000 }));
+/**
+ * The speech rule of the page for this test: 12 s of speech instead of a minute, and "ready for 1 s" instead of 30 s before the leave
+ * warning. The chip is only up until the amber state replaces it, so the speech must last longer than joining the call takes under load.
+ */
+const shortRule = (): void => localStorage.setItem("syncrecord.notRecordingRule", JSON.stringify({ speechSeconds: 12, windowSeconds: 20, readyAtLeastMs: 1000 }));
 
 test.beforeAll(async () => {
   browser = await launchE2EBrowser();
@@ -58,6 +62,7 @@ test("a ready host with no take sees the chip, then the banner after speech; its
   const banner = host.getByTestId("speech-banner");
   await expect(banner).toBeVisible({ timeout: 60_000 });
   await expect(banner).toContainText("You are speaking, but nothing is being recorded");
+  await expect(chip).toBeHidden(); // one state in the island at a time: the amber one replaces the chip
 
   // ---- the guest: the lobby text of today, no chip, no banner ----
   await expect(guest.getByTestId("not-recording-chip")).toBeHidden();

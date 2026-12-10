@@ -13,7 +13,7 @@ import { formatBytes, formatDuration, minutesLeft, plannedBytes, PLANNED_HOURS, 
 import { uploadModeLine } from "../lib/upload-view-model.js";
 import { getLang, t } from "../i18n/index.js";
 import { inviteExpiresAtMs, formatInviteExpiry } from "../lib/invite-expiry.js";
-import { callControls } from "./call-toolbar.js";
+import { callControls, dockButton, face } from "./call-toolbar.js";
 import { callStage } from "./call-stage.js";
 import { drawer, type PanelId } from "./drawer.js";
 import { devicePanel } from "./device-panel.js";
@@ -21,6 +21,7 @@ import { icon, type IconName } from "./icons.js";
 import { banner, card, header } from "./layout.js";
 import { lobbyBanner } from "./lobby-banner.js";
 import { callOnlyNotice, membershipCard } from "./membership-view.js";
+import { noticeLane } from "./notice-lane.js";
 import { peoplePanel } from "./people-panel.js";
 import { placeDeviceOptions } from "./select-options.js";
 import { takeBar } from "./take-bar.js";
@@ -37,10 +38,10 @@ const KIND_ORDER: TrackKind[] = ["audio", "camera", "screen"];
 
 /**
  * Builds the room page and returns it with an `update` that mirrors `room`
- * state into the DOM. Somebody who is in the room sees the stage: the conversation, an icon toolbar and a side drawer (people,
- * recording, setup); everything else (the lobby, a removed or ended participant, the results) is a page of cards. Controls (inputs, selects, buttons) are created once and
- * re-attached on every update, so focus, open dropdowns and clicks survive the
- * frequent progress updates.
+ * state into the DOM. Somebody who is in the room sees the stage: the conversation fills the window and every control floats over it
+ * as a glass island (S-1127, direction B: the brand and the session, the status island, the dock, the panel card); everything else
+ * (the lobby, a removed or ended participant, the results) is a page of cards. Controls (inputs, selects, buttons) are created once and
+ * re-attached on every update, so focus, open dropdowns and clicks survive the frequent progress updates.
  */
 export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   // ---- persistent controls --------------------------------------------------
@@ -111,8 +112,12 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const callOffTitle = h("strong", {});
   const callOffBody = h("p", {});
   callOffBanner.append(callOffTitle, callOffBody);
-  const stage = callStage(room, prefs);
-  const controls = callControls(room, prefs, setupBody, [take.endButton]);
+  /** The host's invite link, or null for somebody who has none to give. */
+  const inviteLink = (): string | null => (room.isHost && room.creds.inviteToken ? `${location.origin}/join/${room.sid}#${room.creds.inviteToken}` : null);
+  const stage = callStage(room, prefs, inviteLink);
+  // On a phone the dock has no room for the recording panel; the "more" menu opens it (CSS `menu-narrow`).
+  const narrowRecording = h("button", { type: "button", class: "menu-item menu-narrow", "data-testid": "more-recording", onclick: () => panel.show("recording") }, icon("record"), h("span", {}, t("tb.label.recording")));
+  const controls = callControls(room, prefs, setupBody, [narrowRecording, take.endButton]);
   // A choice of layout or a pin shows at once, without waiting for the next change of the room.
   const unsubscribePrefs = prefs.subscribe(() => {
     stage.update();
@@ -170,8 +175,8 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     },
   }, "×");
   const echoNote = h("div", { class: "banner banner-info", role: "status", "data-testid": "echo-note" }, h("strong", {}, t("echo.note.title")), h("p", {}, t("echo.note.body")), echoDismiss);
-  const uploadLine = h("p", { class: "status-line stage-chip glass", role: "status", "data-testid": "upload-mode" });
-  const notes = h("div", { class: "stack notes" }, micLostEl, micAlertEl, micWarningEl, echoNote, uploadLine);
+  const uploadLine = h("p", { class: "lane-note", role: "status", "data-testid": "upload-mode" });
+  liveStorageSlot.hidden = true;
 
   setChildren(
     recordingBody,
@@ -192,34 +197,81 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   );
 
   // ---- the stage -------------------------------------------------------------
-  // The conversation fills the page; the toolbar is under it and the drawer beside it. The recording state is a chip at the top,
-  // not a card: the REC badge says that this device records, the take chip says which take runs and for how long.
-  const recBadge = h("span", { class: "rec-badge stage-rec glass", "data-testid": "rec-badge" }, h("span", { class: "dot-live" }), t("rec.live"));
+  // Floating glass (S-1127, direction B): the conversation fills the window and every control is an island over it. Top left the
+  // brand with the language and the session; top centre one status island, the take state and the notice lane in one; bottom
+  // centre the dock; the panels are a card on the right. Only what asks for a press now (an error, somebody at the door, the clap,
+  // a take this person is not in) floats above the dock as a card. Nothing over a picture is blurred (docs/liquid-glass.md).
+  const recBadge = h("span", { class: "rec-badge", "data-testid": "rec-badge" }, h("span", { class: "dot-live" }), t("rec.live"));
   recBadge.hidden = true;
-  const stageTop = h("div", { class: "stage-top" }, h("div", { class: "stage-chips" }, recBadge, take.notRecording, take.status), stage.status);
+  // The lane in priority order: the first notice that is up names the chip.
+  const lane = noticeLane([
+    { el: micWarningEl, title: () => t(`lane.mic.${room.micWarning ?? "quiet"}`), tone: "warn", icon: "mic" },
+    stage.notices.mutedByHost,
+    stage.notices.joinedMuted,
+    { el: liveStorageSlot, title: () => t("lane.storage"), tone: "warn", icon: "warn" },
+    { el: take.hints.long, title: () => t("lane.take.long"), tone: "warn", icon: "warn" },
+    { el: take.hints.callOnly, title: () => t("lane.take.callOnly"), tone: "warn", icon: "warn" },
+    { el: take.hints.host, title: () => t("lane.take.hint"), tone: "info", icon: "people" },
+    { el: callOnlyBanner, title: () => t("callOnly.title"), tone: "info", icon: "info" },
+    { el: uploadLine, title: () => t(uploadLine.dataset.mode === "paused" ? "lane.upload.paused" : "lane.upload.trickle"), tone: "info", icon: "upload" },
+    { el: echoNote, title: () => t("echo.note.title"), tone: "info", icon: "headphones" },
+    stage.notices.micRecorded,
+    stage.notices.cameraRecorded,
+    stage.notices.noCamera,
+  ]);
+  const islandTake = h("div", { class: "island-take" }, recBadge, take.status, take.notRecording, take.speech);
+  const island = h("div", { class: "status-island glass", "data-testid": "status-island" }, islandTake, h("span", { class: "island-sep", "aria-hidden": "true" }), lane.el);
+  // Top left: the brand with the language (the page header, moved here while the stage shows) and the session with the invite link.
+  let copiedTimer: number | null = null;
+  const copyName = (copied: boolean): void => {
+    const name = copied ? t("room.invite.copied") : t("session.copyInvite", { id: room.sid.slice(0, 8) });
+    sessionCopy.dataset.copied = String(copied);
+    sessionCopy.title = name;
+    sessionCopy.setAttribute("aria-label", name);
+  };
+  const sessionCopy = h("button", {
+    type: "button",
+    class: "session-copy",
+    "data-testid": "session-copy",
+    onclick: () => {
+      const link = inviteLink();
+      if (link === null) return;
+      void navigator.clipboard.writeText(link).then(() => {
+        copyName(true);
+        if (copiedTimer !== null) window.clearTimeout(copiedTimer);
+        copiedTimer = window.setTimeout(() => copyName(false), 2000);
+      });
+    },
+  }, icon("link"), icon("check"));
+  copyName(false);
+  const sessionChip = h("div", { class: "session-chip glass" });
+  const topLeft = h("div", { class: "stage-topleft" });
   const stageView = h("div", { class: "stage-view" }, callOffBanner, stage.el);
-  // Everything that asks for attention floats above the toolbar and takes no room from the pictures: the host's lobby alert, the
-  // take banner, errors of the conversation, the clap prompt, microphone and storage warnings.
-  const toasts = h("div", { class: "stage-toasts" }, lobbyAlert.el, callOnlyBanner, take.alerts, stage.messages, clapSlot, liveStorageSlot, notes);
-  const stageMain = h("div", { class: "stage-main" }, stageTop, stageView, toasts);
+  // What asks for a press now floats above the dock: the host's lobby alert, a take this person is not in, errors of the conversation,
+  // the clap prompt, a lost microphone.
+  const toasts = h("div", { class: "stage-toasts" }, lobbyAlert.el, take.banner, stage.alerts, clapSlot, micLostEl, micAlertEl);
+  const stageMain = h("div", { class: "stage-main" }, stageView, stage.invite, topLeft, island, toasts, lane.announcer);
 
-  const PANELS: [PanelId, IconName, "panel.people" | "panel.recording"][] = [
-    ["people", "people", "panel.people"],
-    ["recording", "record", "panel.recording"],
+  const PANELS: [PanelId, IconName, "panel.people" | "panel.recording", "tb.label.people" | "tb.label.recording"][] = [
+    ["people", "people", "panel.people", "tb.label.people"],
+    ["recording", "record", "panel.recording", "tb.label.recording"],
   ];
   const panelButtons = new Map<PanelId, { button: HTMLButtonElement; badge: HTMLElement }>();
-  for (const [id, iconName, label] of PANELS) {
+  for (const [id, iconName, label, short] of PANELS) {
     const badge = h("span", { class: "tb-badge" });
     badge.hidden = true;
-    const button = h("button", { type: "button", class: "tb-btn", "data-testid": `panel-${id}`, "aria-label": t(label), title: t(label), "aria-expanded": "false", onclick: () => panel.toggle(id) }, icon(iconName), badge);
+    const button = dockButton(`panel-${id}`, id === "recording" ? "dock-panel dock-wide" : "dock-panel", short, () => panel.toggle(id));
+    face(button, iconName, t(label));
+    button.setAttribute("aria-expanded", "false");
+    button.querySelector(".dock-icon")?.after(badge);
     panelButtons.set(id, { button, badge });
   }
   const toolbar = h(
     "div",
-    { class: "toolbar", role: "toolbar", "aria-label": t("call.toolbar"), "data-testid": "toolbar" },
-    h("div", { class: "tb-group tb-left glass" }, take.startButton, take.stopButton),
+    { class: "toolbar dock glass", role: "toolbar", "aria-label": t("call.toolbar"), "data-testid": "toolbar" },
+    h("div", { class: "dock-take-slot" }, take.startButton, take.stopButton),
     controls.el,
-    h("div", { class: "tb-group tb-right glass", role: "group", "aria-label": t("panel.group") }, ...[...panelButtons.values()].map((item) => item.button)),
+    h("div", { class: "dock-group dock-panels", role: "group", "aria-label": t("panel.group") }, ...[...panelButtons.values()].map((item) => item.button), controls.leave),
   );
   const stageEl = h("section", { class: "stage", "data-testid": "stage", "aria-label": t("call.title") }, stageMain, panel.el, toolbar);
   stageEl.hidden = true;
@@ -229,7 +281,10 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
       item.button.hidden = !available[id];
       item.button.setAttribute("aria-pressed", String(panel.open === id));
       item.button.setAttribute("aria-expanded", String(panel.open === id));
+      panel.setAvailable(id, available[id]);
     }
+    narrowRecording.hidden = !available.recording;
+    stageEl.dataset.panel = String(panel.open !== null);
   }
   panel.onChange(syncPanelButtons);
   const sideCol = h("div", { class: "side-col" });
@@ -308,6 +363,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     );
     const liveStorage = room.liveStorage;
     const hold = room.storageHold;
+    liveStorageSlot.hidden = !(hold || (liveStorage && liveStorage.level !== "ok"));
     setChildren(
       liveStorageSlot,
       hold
@@ -426,7 +482,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     inviteCard.hidden = !room.isHost || !token;
     if (inviteCard.hidden) return;
     inviteHint.textContent = t(room.callAvailable ? "room.invite.hint" : "room.invite.hint.noCall", { max: MAX_PARTICIPANTS });
-    inviteInput.value = `${location.origin}/join/${room.sid}#${token}`;
+    inviteInput.value = inviteLink() ?? "";
     const until = inviteExpiresAtMs(token);
     inviteUntil.hidden = until === null;
     if (until !== null) inviteUntil.textContent = t("room.invite.until", { when: formatInviteExpiry(until, getLang()) });
@@ -520,7 +576,9 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     callOffBanner.hidden = !(inRoom && room.session.loaded && !room.callAvailable && !room.ended);
     callOffTitle.textContent = t("call.off.title");
     callOffBody.textContent = t(room.isHost ? "call.off.host" : "call.off.guest");
-    notes.hidden = !conversation;
+    // The notes of the conversation: outside it (a device that only takes part) there is nothing to say about a recording.
+    if (!conversation) for (const quiet of [micLostEl, micAlertEl, micWarningEl, echoNote, uploadLine]) quiet.hidden = true;
+    if (!(conversation && room.phase === "recording")) liveStorageSlot.hidden = true;
     recordingCard.hidden = !(conversation && room.phase === "recording");
     finishedCard.hidden = !(conversation && room.phase === "finished");
     resultsCard.hidden = !(inRoom && room.isHost && room.ended);
@@ -537,6 +595,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     stageEl.hidden = !onStage;
     roomGrid.hidden = onStage;
     shell.dataset.stage = String(onStage);
+    placeChrome(onStage);
     // The stage and the lobby, removed and left screens are one family with the pre-join screen: the dark scene with glass above it.
     shell.dataset.call = String(onStage || outside || screen === "loading");
     if (onStage) {
@@ -571,6 +630,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     updateLocal();
     updateInvite();
     updateStage(conversation, onStage);
+    lane.update();
     document.title = lobbyAlert.title(`${t("room.session", { id: room.sid.slice(0, 8) })} · ${t("brand.name")}`);
   }
 
@@ -613,8 +673,26 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const heading = h("h1", { class: "page-title", "data-testid": "session-id" }, t("room.session", { id: room.sid.slice(0, 8) }));
   // The page of cards: the lobby and the other screens of somebody who is not in the room, and the results after the session.
   const roomGrid = h("div", { class: "room-grid" }, h("div", { class: "main-col" }, finishedCard, resultsCard, membership.el), sideCol);
-  const shell = h("div", { class: "shell" }, header(), h("main", { class: "page room" }, heading, banners, roomGrid, stageEl));
+  const topbar = header();
+  const main = h("main", { class: "page room" }, heading, banners, roomGrid, stageEl);
+  const shell = h("div", { class: "shell" }, topbar, main);
   const el = shell;
+
+  /**
+   * On the stage the page header and the session heading are no bars: they move into the top left islands over the picture (the
+   * same elements, so the language buttons and the `session-id` heading keep their place in the page's one copy). Off the stage they
+   * go back to the top of the page.
+   */
+  function placeChrome(onStage: boolean): void {
+    if (onStage) {
+      place(sessionChip, [heading, sessionCopy]);
+      place(topLeft, [topbar, sessionChip]);
+      sessionCopy.hidden = inviteLink() === null;
+      return;
+    }
+    if (topbar.parentElement !== shell) shell.prepend(topbar);
+    if (heading.parentElement !== main) main.prepend(heading);
+  }
 
   // Elapsed time, the take timer and the clap prompt refresh once a second.
   const ticker = window.setInterval(() => {
@@ -624,6 +702,8 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
       unsubscribePrefs();
       controls.dispose();
       stage.dispose();
+      lane.dispose();
+      if (copiedTimer !== null) window.clearTimeout(copiedTimer);
       return;
     }
     if (room.phase === "recording") updateRecording();

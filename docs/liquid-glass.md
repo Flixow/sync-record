@@ -8,7 +8,7 @@ Sources read: Apple Newsroom, "Apple introduces a delightful and elegant new sof
 
 | Apple property | How it is reproduced here |
 | --- | --- |
-| Translucent layer above content, a functional layer for controls and navigation (Newsroom, HIG) | Tiles fill the stage; the toolbar capsules, take button, popovers, drawer, notices, REC pill, take chip, presenter bar and name chips are glass above them. The toolbar and the drawer (wide windows) sit beside the pictures, not over them; the other surfaces float over them and use the no-blur variant below. |
+| Translucent layer above content, a functional layer for controls and navigation (Newsroom, HIG) | Pictures fill the stage; the islands, the dock, the panel card, popovers, notices, name chips and the presenter bar are glass above them. Since S-1127 (floating glass, below) every one of them floats over a picture and uses the no-blur variant; the tables in this section are the D16 measurement and are kept as its record. |
 | Blur and luminosity adjustment of the content behind (HIG "regular" variant) | `backdrop-filter: blur() saturate(1.8) brightness(0.72)` (`--glass-filter`), 11.7px, 6px on narrow screens. |
 | Colour informed by the surroundings, light and dark (Newsroom) | A dark glass token set (`--glass-dark-*`) beside the light one. The set is chosen by `data-call`, not by the content behind: the stage is always dark. |
 | Specular highlights, edge light (Newsroom) | A 1px masked gradient ring on `::after` plus an inner top highlight. It is static: the browser has no light source. |
@@ -65,6 +65,26 @@ Setup: 4 participants with a camera each (960x540, 15 fps, procedural scene) and
 The cost is the backdrop blur over playing video, in the GPU process; layout, style and script time did not change. With blur on the name chips and the notices the frame rate was about half of the baseline. The measured build cuts the blur on exactly those surfaces (they stay glass-looking through the tint, sheen and rim) and is within run noise of the baseline (26.0 against 21.9 median fps; the paired windows are 11.8 against 10.9, 25.8 against 23.0, 35.7 against 35.7). After the review the same cut was applied to the other surfaces that can float over a picture (REC pill, take chip, status chips, presenter bar, pin, the narrow drawer); that only removes blur, and the performance run was not repeated. What stays blurred does not sit on a playing picture in a wide window: the toolbar capsules (below the pictures), the drawer (beside them), and the popovers, which are open for a moment. In a narrow window the toolbar is below the pictures too. The blur is 6px on narrow screens and no blur radius is animated.
 
 Not measured: a real GPU, Safari, Firefox, a weak laptop. A GPU rasterises a small blur cheaply, so the software-GL numbers are expected to be the worse case; this is an inference.
+
+## Floating glass (S-1127, direction B)
+
+The call and the pre-join screen were redrawn as floating islands over a full-bleed picture (ADR 0001, D16 amendment). Material rules that changed:
+
+- **No blur inside the stage.** The dock, the panel card, the status island, the top left islands, the lane list, the invite card and the popovers all sit over a playing picture now, so the stage sets `--glass-filter: none` and an 88% dark tint for every glass surface in it. Only the pre-join form blurs: it sits on the dark scene beside the picture, never over it. A measurement script checks every element with a computed `backdrop-filter` against every `<video>` rectangle: zero overlaps in the lobby, alone with notices, two people, a take with notices, the panel open and four people, at 1440x900 and 390x844.
+- **Solid fallbacks.** `prefers-reduced-transparency`, `prefers-contrast: more` and `forced-colors` draw every new surface (islands, lane chip and list, dock, take buttons, panel card and tabs, invite card, pre-join form) solid.
+- **Touch.** Under `pointer: coarse` every chip and small button of the islands is at least 44px (lane chip, the island's "Start take", panel tabs, language buttons, the close buttons, the copy-link button, the dock carets); the dock items are 58px.
+- **Text over pictures.** A script paints every picture (each `<video>`) solid white and then solid black, takes a screenshot, and for every text node over a picture reads the background at five points of each line box and composites the computed text colour over it (WCAG 2.x). A line counts only where the topmost element at its centre column is the text's own, so lines covered by another surface or scrolled out of a panel are skipped. Lowest ratio per state, white picture / black picture:
+
+CONTRAST_TABLE
+
+- **Performance.** The D16 setup could not be rebuilt one to one: on this VPS four pages with playing pictures in one headless browser starve each other (frame rate near 0 on both builds). The run here puts the measured host page alone in one browser (its own fake camera) and the three guests (960x540, 15 fps procedural y4m) in another; one guest shares a screen; a take runs; 1280x800; three 10 s windows per session, two sessions per build, the two builds run interleaved twice on the same day (`cb33881` is the base). rVFC frame rate is bounded by the 15 fps source.
+
+| Build | rVFC fps, median (mean) of 12 windows | Dropped frames, median (max) | GPU process CPU, median | Main thread busy, median (max) |
+| --- | --- | --- | --- | --- |
+| Base `cb33881` (D16 build) | 10.0 (8.5) | 2.7% (6.5%) | 69% | 16.0% (24.5%) |
+| Floating glass | 9.5 (8.9) | 3.4% (9.3%) | 47% | 21.3% (43.4%) |
+
+  The frame rate and dropped frames are within run noise of the base. The GPU process works about a third less: nothing blurs any more, while the base blurs its toolbar, drawer and popovers (beside the pictures, not over them). The main thread is busier by about 5 points at the median, with one 43% window; the change adds a notice lane that watches its notices and more `:has()` rules, and this run does not say which costs it. Not measured: a real GPU, Safari, Firefox, a weak laptop. The numbers are not comparable with the D16 table above (different setup); compare the two rows here.
 
 ## Light pages
 

@@ -8,9 +8,11 @@ import { selectOptions } from "./select-options.js";
  * Camera picture, microphone and camera choice, the level meter and the optional headphones toggle: the device check of the pre-join
  * screen, of the lobby and of the room's devices popover. The page updates the panel many times a second in a call and on every device
  * change, so the controls and their labels are created once and an update only puts in or takes out what changed: a control that is
- * moved or taken out of the page loses focus and closes its open dropdown. The level has its own cheap channel.
+ * moved or taken out of the page loses focus and closes its open dropdown. The level has its own cheap channel. With `previewSlot` the
+ * camera picture goes there (the pre-join screen shows it across the window) and the slot says in `data-preview` whether it has one; else
+ * it is the panel's first part.
  */
-export function devicePanel(source: DeviceSource): { el: HTMLElement; update: () => void; dispose: () => void } {
+export function devicePanel(source: DeviceSource, previewSlot?: HTMLElement): { el: HTMLElement; update: () => void; dispose: () => void } {
   const micSelect = h("select", { id: "mic-select", "data-testid": "mic-select" });
   micSelect.addEventListener("change", () => void source.selectMic(micSelect.value));
   const camSelect = h("select", { id: "cam-select", "data-testid": "cam-select" });
@@ -32,6 +34,7 @@ export function devicePanel(source: DeviceSource): { el: HTMLElement; update: ()
   const noCamera = h("p", { class: "hint" }, t("setup.noCameraFound"));
   const hpCheckLabel = h("label", { class: "check", for: "hp-toggle" }, hpCheck, h("span", {}, t("hp.toggle")));
   const hpGuess = h("p", { class: "hint", "data-testid": "hp-guess" });
+  const hpBox = h("div", { class: "hp-box" }, hpCheckLabel, hpGuess);
 
   const body = h("div", { class: "stack", "data-testid": "device-panel" });
 
@@ -58,6 +61,7 @@ export function devicePanel(source: DeviceSource): { el: HTMLElement; update: ()
     if (source.permission !== "granted") {
       const denied = source.permission === "denied";
       placeChildren(body, [denied ? deniedBanner : allowHint, errorFor(source.deviceError), denied ? null : allowButton].filter((element) => element !== null));
+      showPreview(false);
       return;
     }
     selectOptions(micSelect, source.devices.mics, source.micId, t("setup.mic"));
@@ -66,6 +70,8 @@ export function devicePanel(source: DeviceSource): { el: HTMLElement; update: ()
     hpCheck.checked = source.headphones === "yes";
     if (preview.srcObject !== source.previewCamera) preview.srcObject = source.previewCamera;
     const hasCamera = source.devices.cameras.length > 0;
+    const showing = source.wantCamera && hasCamera;
+    showPreview(showing);
     const guessKey = source.guess.guess === "likely" && !source.headphonesAuto ? "hp.guess.found" : `hp.guess.${source.guess.guess}` as const;
     const guessText = t(guessKey, { device: source.guess.matched ?? "" });
     if (hpGuess.textContent !== guessText) hpGuess.textContent = guessText;
@@ -73,17 +79,24 @@ export function devicePanel(source: DeviceSource): { el: HTMLElement; update: ()
       body,
       [
         errorFor(source.deviceError),
-        source.wantCamera && hasCamera ? preview : null,
+        showing && !previewSlot ? preview : null,
         micLabel,
         micSelect,
         meter,
         camCheckLabel,
         hasCamera ? camLabel : noCamera,
         hasCamera ? camSelect : null,
-        hpCheckLabel,
-        hpGuess,
+        hpBox,
       ].filter((element) => element !== null),
     );
+  }
+
+  /** The picture in the slot of the pre-join screen: put there once and left alone, so the video does not restart on every update. */
+  function showPreview(showing: boolean): void {
+    if (!previewSlot) return;
+    previewSlot.dataset.preview = String(showing);
+    if (showing && preview.parentElement !== previewSlot) previewSlot.prepend(preview);
+    if (!showing && preview.parentElement === previewSlot) preview.remove();
   }
 
   update();

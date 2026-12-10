@@ -4,6 +4,7 @@ import {
   participantByName,
   endSession,
   expectRecordedTracks,
+  expectNotice,
   expectRecording,
   expectVideoFlowing,
   expectConversationCard,
@@ -54,7 +55,7 @@ test("a guest who cannot record joins the conversation only: visible as call onl
   expect(await bartek.evaluate(() => typeof navigator.storage.getDirectory), "the guest's browser has no OPFS").toBe("undefined");
 
   // ---- the page is not refused: the conversation card and the notice, nothing of the recording ----
-  await expect(bartek.getByTestId("call-only-notice")).toBeVisible();
+  await expectNotice(bartek, "call-only-notice");
   await expectConversationCard(bartek); // he joins by himself (pre-join screen); the card is the join button or, once in, the leave button
   for (const hidden of ["unsupported", "call-devices", "take-card", "start-recording", "rec-badge", "people-panel", "local-recordings"]) {
     await expect(bartek.getByTestId(hidden), `${hidden} on a device that is not recorded`).toBeHidden();
@@ -67,11 +68,11 @@ test("a guest who cannot record joins the conversation only: visible as call onl
   await prepareRecorder(host, true);
   await joinCall(host);
   await expect(bartek.getByTestId("call-leave")).toBeVisible({ timeout: 30_000 });
-  await expect(bartek.getByTestId("call-only-notice")).toBeVisible();
+  await expectNotice(bartek, "call-only-notice");
   await expect(bartek.getByTestId("call-grid").locator('[data-testid^="call-tile-camera-"]')).toHaveCount(2);
   await expect(bartek.getByTestId(`call-tile-camera-${pidOf(1, "Hanna")}`)).toHaveAttribute("data-video", "true");
   await expect(host.getByTestId(`call-tile-camera-${bartekId}`)).toHaveAttribute("data-video", "true");
-  await expect(bartek.getByTestId("call-mute")).toHaveAttribute("aria-label", "Mute"); // joined unmuted: there is no recording to protect, so no headphones question
+  await expect(bartek.getByTestId("call-mute")).toHaveAttribute("aria-label", "Microphone: mute"); // joined unmuted: there is no recording to protect, so no headphones question
   await expect(bartek.getByTestId("take-card")).toBeHidden();
   // the call mic of a device that is not recorded is the processed capture
   expect((await liveMicCaptures(bartek)).map((capture) => capture.echoCancellation)).toEqual([true]);
