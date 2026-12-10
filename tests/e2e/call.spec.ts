@@ -50,7 +50,7 @@ test("two participants talk in the conversation next to the recording, which is 
   await prepareRecorder(host);
   await prepareRecorder(guest);
   await expect(host.getByTestId("call-join")).toBeEnabled();
-  await expect(guest.getByTestId("call-leave")).toHaveAttribute("aria-label", "Opuść rozmowę"); // Polish interface
+  await expect(guest.getByTestId("call-leave")).toHaveAttribute("aria-label", "Wyjdź z rozmowy"); // Polish interface
 
   // ---- both are in: two tiles each, the other's camera is decoded video, sound arrives ----
   await joinCall(host);

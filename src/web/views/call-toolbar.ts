@@ -118,12 +118,13 @@ export function callControls(room: Room, prefs: CallPrefs, setupBody: HTMLElemen
   moreButton.setAttribute("aria-haspopup", "dialog");
   moreButton.setAttribute("aria-expanded", "false");
   face(moreButton, "more", t("call.more"));
-  // On a phone the dock has no room for these; the "more" menu opens them instead (hidden on a wide window by CSS).
-  const narrowItem = (testId: string, name: IconName, label: MessageKey, open: () => void): HTMLButtonElement =>
-    h("button", { type: "button", class: "menu-item menu-narrow", "data-testid": testId, onclick: open }, icon(name), h("span", {}, t(label)));
+  // On a phone the dock has no room for these; the "more" menu opens them instead (hidden on a wide window by CSS). Sound and studio
+  // leave the dock already on a mid-size window (`menu-mid`); the devices keep their caret there.
+  const narrowItem = (testId: string, name: IconName, label: MessageKey, open: () => void, mid = false): HTMLButtonElement =>
+    h("button", { type: "button", class: mid ? "menu-item menu-narrow menu-mid" : "menu-item menu-narrow", "data-testid": testId, onclick: open }, icon(name), h("span", {}, t(label)));
   const narrowSetup = narrowItem("more-devices", "setup", "tb.label.devices", () => setupMenu.toggle(moreButton));
-  const narrowAudio = narrowItem("more-sound", "volume", "tb.label.sound", () => audioMenu.toggle(moreButton));
-  const narrowStudio = narrowItem("more-studio", "studio", "tb.label.studio", () => studioMenu.toggle(moreButton));
+  const narrowAudio = narrowItem("more-sound", "volume", "tb.label.sound", () => audioMenu.toggle(moreButton), true);
+  const narrowStudio = narrowItem("more-studio", "studio", "tb.label.studio", () => studioMenu.toggle(moreButton), true);
   const moreMenu = popover(
     t("call.more"),
     h("div", { class: "stack", "data-testid": "more-menu" }, h("div", { class: "menu" }, narrowSetup, narrowAudio, narrowStudio), layoutSection, infoCall, infoShare, infoShareHint, ...moreItems),

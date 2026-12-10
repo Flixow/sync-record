@@ -269,7 +269,7 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, input[ty
 .prejoin-picture[data-preview="true"] .prejoin-nopicture { display: none; }
 .prejoin-stage > .prejoin-form { position: absolute; top: 50%; right: 16px; width: var(--form-w); max-height: calc(100% - 32px); translate: 0 -50%; display: flex; flex-direction: column; gap: 0.6rem; padding: 28px 26px; overflow-y: auto; overscroll-behavior: contain; border-radius: var(--r-drawer); }
 .prejoin-form > * { flex-shrink: 0; }
-.prejoin-eyebrow { margin: 0; color: var(--muted); font-size: 0.8rem; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; }
+.prejoin-eyebrow { margin: 0; color: var(--muted); font-size: 0.8rem; font-weight: 650; letter-spacing: 0.02em; }
 .prejoin-title { margin: 0; font-size: 1.6rem; line-height: 1.2; }
 .prejoin-lead { margin: 0 0 0.5rem; color: var(--muted); }
 .prejoin-form .btn-large { margin-top: 0.6rem; }
@@ -278,8 +278,10 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, input[ty
   .shell[data-prejoin="true"] { height: auto; min-height: 100dvh; overflow: visible; }
   .shell[data-prejoin="true"] > .topbar { top: 10px; left: 10px; }
   .prejoin-stage { position: static; display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px; }
-  .prejoin-picture { position: relative; inset: auto; height: 46dvh; flex: none; }
+  .prejoin-picture { position: relative; inset: auto; height: 34dvh; flex: none; }
   .prejoin-stage > .prejoin-form { position: relative; inset: auto; width: auto; max-height: none; translate: none; margin: 0 8px; padding: 22px 18px; overflow: visible; }
+  /* The form is longer than the rest of the screen: the join button stays in reach at the bottom while it scrolls. */
+  .prejoin-form .btn-large { position: sticky; bottom: 8px; z-index: 1; box-shadow: 0 6px 20px rgb(0 0 0 / 45%); }
 }
 .meter { height: 8px; border-radius: 99px; background: var(--track); overflow: hidden; }
 .meter-fill { height: 100%; width: 0; background: var(--brand); transition: width 80ms linear; }
@@ -623,10 +625,12 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 /* The name label is a glass chip inside the tile's corner, concentric with it (the tile radius minus the inset). */
 .call-caption { position: absolute; z-index: 1; left: 0.5rem; bottom: 0.5rem; width: fit-content; max-width: calc(100% - 1rem); display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; padding: 0.25rem 0.8rem; border-radius: calc(var(--r-tile) - 0.5rem); font-size: 0.85rem; font-weight: 600; }
 /* Edge to edge, the main picture's label and controls keep clear of the islands and the dock. */
-.call-grid[data-side="auto"] > .call-tile[data-role="main"] .call-caption, .call-grid[data-count="1"] > .call-tile .call-caption { left: 20px; bottom: var(--dock-room); border-radius: 999px; }
+/* The full-bleed picture's name chip sits above the dock with its level bar right beside it (the approved B shot keeps the level in the
+   name chip): the bar is not left floating under the top left islands. */
+.call-grid[data-side="auto"] > .call-tile[data-role="main"] .call-caption, .call-grid[data-count="1"] > .call-tile .call-caption { left: 34px; bottom: var(--dock-room); border-radius: 999px; }
 .call-grid[data-side="auto"] > .call-tile[data-role="main"] .call-tile-pin { top: 70px; right: 16px; }
 .call-grid[data-count="1"] > .call-tile .call-tile-pin { display: none; }
-.call-grid[data-side="auto"] > .call-tile[data-role="main"] .call-meter, .call-grid[data-count="1"] > .call-tile .call-meter { top: 70px; left: 20px; }
+.call-grid[data-side="auto"] > .call-tile[data-role="main"] .call-meter, .call-grid[data-count="1"] > .call-tile .call-meter { top: auto; left: 20px; bottom: var(--dock-room); height: 28px; }
 .call-tile[data-role="strip"] .call-caption { left: 0.35rem; bottom: 0.35rem; max-width: calc(100% - 0.7rem); font-size: 0.75rem; padding: 0.15rem 0.55rem; border-radius: calc(var(--r-tile-small) - 0.35rem); }
 .call-caption .tag { background: var(--chip-bg); color: var(--text); }
 .call-caption .call-tag-muted { background: var(--danger-soft); color: var(--danger); }
@@ -674,9 +678,9 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .dock-btn[data-caret="true"] > .dock-icon, .dock-btn[data-caret="true"] > .dock-label, .dock-btn:not([data-caret="true"]) > .dock-caret-icon { display: none; }
 .dock-caret .icon, .dock-caret-icon .icon { width: 16px; height: 16px; }
 .dock-btn[data-attention="true"]::after { content: ""; position: absolute; top: 6px; right: 6px; width: 10px; height: 10px; border-radius: 50%; background: #f59e0b; border: 2px solid var(--glass-dark-solid); }
+/* Leave is the red item at the end of the dock: a red glyph and label on the glass, as in the approved B shot (no pill of its own). */
 .dock-leave { color: #fca5a5; }
-.dock-leave .dock-icon { width: 40px; height: 30px; align-items: center; justify-content: center; border-radius: 999px; background: var(--tint-danger-strong); color: #fff; }
-.dock-leave .dock-icon .icon { width: 20px; height: 20px; }
+.dock-leave .dock-icon { color: #f87171; }
 .dock-leave:hover:not(:disabled) { background: rgb(239 68 68 / 22%); }
 .dock-take { flex: none; display: inline-flex; align-items: center; gap: 8px; height: 58px; padding: 0 18px 0 16px; border: 0; border-radius: 20px; background: linear-gradient(135deg, var(--brand), var(--brand-end)); color: #fff; font: inherit; font-size: 0.9rem; font-weight: 650; white-space: nowrap; cursor: pointer; box-shadow: inset 0 1px 0 rgb(255 255 255 / 30%); transition: box-shadow var(--dur-fast) var(--ease-out); }
 /* Hover is a ring, not a brighter fill: white on a brightened brand or red falls under 4.5:1 (measured 4.09 for the red). */
@@ -724,8 +728,9 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .drawer { position: absolute; z-index: 7; top: 70px; right: 16px; bottom: var(--dock-room); width: min(var(--panel-w), calc(100% - 32px)); display: flex; flex-direction: column; overflow: hidden; border-radius: var(--r-drawer); }
 .drawer-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 10px 10px 10px 12px; border-bottom: 1px solid var(--hairline); }
 .drawer-tabs { display: flex; gap: 2px; padding: 3px; border-radius: 999px; background: rgb(255 255 255 / 8%); }
-.drawer-tab { min-height: 34px; padding: 0 14px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: 0.88rem; font-weight: 600; cursor: pointer; }
-.drawer-tab:hover { color: var(--text); }
+/* Not --muted: on the lighter tab track over a white picture it read 4.47:1. */
+.drawer-tab { min-height: 34px; padding: 0 14px; border: 0; border-radius: 999px; background: transparent; color: #e2e8f0; font: inherit; font-size: 0.88rem; font-weight: 600; cursor: pointer; }
+.drawer-tab:hover { color: #fff; }
 .drawer-tab[aria-pressed="true"] { background: var(--tint-brand); color: #fff; }
 .drawer-close { flex: none; width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--text); cursor: pointer; }
 .drawer-close:hover { background: rgb(255 255 255 / 14%); }
@@ -734,13 +739,45 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
 .drawer .card::before { display: none; }
 .drawer .card > h2 { font-size: 1rem; }
 .drawer .card-secondary .step:first-of-type { margin-top: 0.5rem; }
+/* The room settings are switches (`role="switch"`): the label on the left, the switch on the right, as in the approved panel card. */
+.drawer label.check:has(> input[role="switch"]) { flex-direction: row-reverse; justify-content: space-between; align-items: center; font-weight: 600; }
+.drawer input[type="checkbox"][role="switch"] { appearance: none; width: 40px; height: 24px; margin: 0; border-radius: 999px; background: radial-gradient(circle at 12px 50%, #fff 8px, transparent 9px), rgb(255 255 255 / 24%); cursor: pointer; transition: background-color var(--dur-fast) var(--ease-out); }
+.drawer input[type="checkbox"][role="switch"]:checked { background: radial-gradient(circle at calc(100% - 12px) 50%, #fff 8px, transparent 9px), var(--brand); }
 
 /* A finger needs 44 px: every chip and small button of the islands grows under a coarse pointer. */
 @media (pointer: coarse) {
-  .lane-chip, .island-cta, .drawer-tab, .stage-topleft .lang-btn { min-height: 44px; }
+  .lane-chip, .island-cta, .drawer-tab, .shell[data-call="true"] .lang-btn { min-height: 44px; }
+  .shell[data-call="true"] .lang-btn { min-width: 44px; }
+  .shell[data-call="true"] .topbar .brand { min-height: 44px; }
   .island-close, .session-copy, .drawer-close { width: 44px; height: 44px; }
   .status-island, .session-chip, .stage-topleft .topbar { min-height: 52px; }
   .dock-caret, .dock-btn[data-caret="true"] { width: 44px; }
+  .shell[data-call="true"] label.check { min-height: 44px; align-items: center; }
+  .shell[data-call="true"] label.check > input:not([role="switch"]) { margin-top: 0; }
+}
+
+/* Between the phone and a full window (a tablet, half a screen) the full dock does not fit: sound, studio and the recording panel go to
+   the "more" menu, and below 760 px the take button takes its short label. The amber "nothing is recorded" state keeps its sentence:
+   the lane chip shows its icon and count only while it is up. */
+@media (max-width: 1280px) {
+  .status-island:has(> .island-take .speech-banner:not([hidden])) .lane-title { display: none; }
+  /* Its sentence needs the room: the session chip steps aside while the amber state is up (the invite link is in the People panel). */
+  .stage-main:has(.speech-banner:not([hidden])) { --tl-room: 170px; }
+  .stage-main:has(.speech-banner:not([hidden])) .session-chip { display: none; }
+}
+@media (max-width: 1000px) {
+  .dock-btn.dock-wide { display: none; }
+  .menu-item.menu-mid:not([hidden]) { display: flex; }
+}
+@media (max-width: 760px) {
+  .dock-btn { min-width: 56px; }
+  .dock-take { padding: 0 14px; }
+  .dock-take-long { display: none; }
+  .dock-take-short { display: inline; }
+  /* As on a phone: the dock's take button, ringed amber, is the start button of the amber state. */
+  .island-cta { display: none; }
+  /* The brand island alone ends at about 140px: the amber sentence gets every pixel up to it. */
+  .stage-main:has(.speech-banner:not([hidden])) { --tl-room: 150px; }
 }
 
 /* The phone (390 px): your own picture is a portrait tile in the top right corner, the dock spans the width with short labels, and what has
@@ -761,8 +798,8 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
   .call-grid[data-side="auto"] > .call-tile[data-role="strip"] { aspect-ratio: 9 / 14; border-radius: 16px; }
   .call-grid[data-side="auto"] > .call-tile[data-role="strip"] .call-caption { font-size: 0.7rem; padding: 0.1rem 0.45rem; flex-wrap: nowrap; }
   .call-grid[data-side="auto"] > .call-tile[data-role="strip"] .call-caption .tag { display: none; }
-  .call-grid[data-side="auto"] > .call-tile[data-role="main"] .call-caption, .call-grid[data-count="1"] > .call-tile .call-caption { left: 12px; }
-  .call-grid[data-side="auto"] > .call-tile[data-role="main"] .call-meter, .call-grid[data-count="1"] > .call-tile .call-meter { top: 62px; left: 12px; }
+  .call-grid[data-side="auto"] > .call-tile[data-role="main"] .call-caption, .call-grid[data-count="1"] > .call-tile .call-caption { left: 26px; }
+  .call-grid[data-side="auto"] > .call-tile[data-role="main"] .call-meter, .call-grid[data-count="1"] > .call-tile .call-meter { left: 12px; }
   .call-grid[data-side="auto"] > .call-tile[data-role="main"] .call-tile-pin { top: auto; bottom: calc(var(--dock-room) + 40px); right: 12px; }
   .stage[data-panel="true"] .call-grid[data-side="auto"] { padding-right: 12px; }
   .toolbar.dock { left: 8px; right: 8px; bottom: 10px; width: auto; max-width: none; justify-content: space-between; gap: 0; padding: 4px; border-radius: 24px; }
@@ -770,12 +807,13 @@ html:has(.shell[data-call="true"]) { background: var(--glass-dark-solid); }
   .dock-group { gap: 0; flex: 1 1 auto; justify-content: space-around; }
   .dock-btn { min-width: 0; height: 56px; padding: 0 4px; flex: 1 1 0; font-size: 0.68rem; border-radius: 18px; }
   .dock-btn.dock-wide, .dock-btn.dock-share, .dock-caret, .dock-btn[data-caret="true"] { display: none; }
-  .dock-split, .dock-group > .popover-wrap { flex: 1 1 0; }
+  /* The menus' wrappers give their buttons to the dock row (their popovers are fixed here), so a hidden button leaves no empty slot. */
+  .dock-group > .popover-wrap { display: contents; }
+  .dock-split { flex: 1 1 0; min-width: 0; }
   .dock-split > .dock-btn:first-child { border-radius: 18px; }
-  .dock-take { height: 56px; padding: 0 12px; gap: 6px; border-radius: 18px; font-size: 0.82rem; }
+  .dock-take { flex-direction: column; justify-content: center; height: 56px; min-width: 64px; padding: 0 8px; gap: 3px; border-radius: 18px; font-size: 0.68rem; }
   .dock-take-long { display: none; }
   .dock-take-short { display: inline; }
-  .dock-leave .dock-icon { width: 34px; height: 26px; }
   .menu-item.menu-narrow:not([hidden]) { display: flex; }
   .stage-toasts { left: 8px; right: 8px; }
   .stage-invite { padding: 22px 18px 18px; }
@@ -942,6 +980,7 @@ canvas.timeline { display: block; width: 100%; height: 76px; border: 1px solid v
   .glass, .stage-toasts .banner, .stage-toasts .clap, .stage-view > .banner { border: 1px solid CanvasText; }
   .glass::before, .stage-toasts .banner::before, .stage-toasts .clap::before, .stage-view > .banner::before { background: Canvas; box-shadow: none; }
   .glass::after, .stage-toasts .banner::after, .stage-toasts .clap::after, .stage-view > .banner::after { display: none; }
+  .drawer input[type="checkbox"][role="switch"] { appearance: auto; width: 1.05rem; height: 1.05rem; background: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

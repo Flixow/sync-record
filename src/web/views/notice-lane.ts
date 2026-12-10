@@ -29,8 +29,9 @@ export interface NoticeLane {
  * `hidden`, which the lane watches.
  *
  * Screen readers: the notices sit in a closed list, so the lane has one polite live region of its own. It says the title of a notice
- * once, when the notice comes up; a notice that stays up, or the chip naming another notice after the first one went, is not read
- * out again. The region lives outside `el`, which is hidden while no notice is up.
+ * once, when the notice comes up, and again only when that notice's own title changes ("Za cicho" becomes "Za głośno"); a notice that
+ * stays as it is, or the chip naming another notice after the first one went, is not read out again. The region lives outside `el`,
+ * which is hidden while no notice is up.
  */
 export function noticeLane(notices: readonly LaneNotice[]): NoticeLane {
   const chipIcon = h("span", { class: "lane-icon", "aria-hidden": "true" });
@@ -49,7 +50,8 @@ export function noticeLane(notices: readonly LaneNotice[]): NoticeLane {
   const el = h("div", { class: "lane", hidden: true }, chip, list);
 
   let shownIcon: IconName | null = null;
-  let up = new Set<LaneNotice>();
+  /** The notices that are up, with the title each had when the lane last looked. */
+  let up = new Map<LaneNotice, string>();
 
   const onPress = (event: Event): void => {
     if (event.target instanceof Node && !el.contains(event.target)) setOpen(false);
@@ -88,14 +90,15 @@ export function noticeLane(notices: readonly LaneNotice[]): NoticeLane {
     el.hidden = first === undefined;
     if (first === undefined) {
       setOpen(false);
-      up = new Set();
+      up = new Map();
       return;
     }
-    const fresh = now.filter((notice) => !up.has(notice));
-    const latest = fresh[fresh.length - 1];
-    if (latest) announcer.textContent = latest.title();
-    up = new Set(now);
-    const title = first.title();
+    const titles = new Map(now.map((notice) => [notice, notice.title()]));
+    const changed = now.filter((notice) => up.get(notice) !== titles.get(notice));
+    const latest = changed[changed.length - 1];
+    if (latest) announcer.textContent = titles.get(latest) ?? "";
+    up = titles;
+    const title = titles.get(first) ?? "";
     if (chipTitle.textContent !== title) chipTitle.textContent = title;
     if (shownIcon !== first.icon) {
       shownIcon = first.icon;

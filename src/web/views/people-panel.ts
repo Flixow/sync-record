@@ -69,7 +69,8 @@ export function peoplePanel(room: Room): { el: HTMLElement; update: () => void }
   const leaveButton = h("button", { type: "button", class: "btn btn-small btn-ghost", "data-testid": "leave-session", onclick: () => void leave() }, t("left.leaveSession"));
   const leaveHint = h("p", { class: "hint" }, t("left.leaveHint"));
   const leaveBlock = h("div", { class: "stack" }, leaveButton, leaveHint);
-  const el = card(null, head, settings, waiting, levelWarnings, roster, leaveBlock);
+  // Who is here comes first (S-1127, the approved panel card): the roster, then who waits at the door, then the host's room settings.
+  const el = card(null, head, levelWarnings, roster, waiting, settings, leaveBlock);
   el.dataset.testid = "people-panel";
 
   function leave(): void {

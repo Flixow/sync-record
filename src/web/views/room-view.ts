@@ -79,7 +79,10 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const recordingBody = h("div", { class: "stack" });
   const trackList = h("ul", { class: "plain-list" });
   const clapSlot = h("div");
+  // The browser storage while recording: running low is a notice of the lane; the critical level and a refused write (keep this tab
+  // open) ask for attention now and float above the dock.
   const liveStorageSlot = h("div");
+  const urgentStorageSlot = h("div");
   const finishedBody = h("div", { class: "stack" });
   const resultsList = h("div");
   const localBody = h("ul", { class: "plain-list local-list", "data-testid": "local-recordings" });
@@ -115,8 +118,8 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   /** The host's invite link, or null for somebody who has none to give. */
   const inviteLink = (): string | null => (room.isHost && room.creds.inviteToken ? `${location.origin}/join/${room.sid}#${room.creds.inviteToken}` : null);
   const stage = callStage(room, prefs, inviteLink);
-  // On a phone the dock has no room for the recording panel; the "more" menu opens it (CSS `menu-narrow`).
-  const narrowRecording = h("button", { type: "button", class: "menu-item menu-narrow", "data-testid": "more-recording", onclick: () => panel.show("recording") }, icon("record"), h("span", {}, t("tb.label.recording")));
+  // Without room in the dock for the recording panel (a phone, a mid-size window), the "more" menu opens it (CSS `menu-narrow`, `menu-mid`).
+  const narrowRecording = h("button", { type: "button", class: "menu-item menu-narrow menu-mid", "data-testid": "more-recording", onclick: () => panel.show("recording") }, icon("record"), h("span", {}, t("tb.label.recording")));
   const controls = callControls(room, prefs, setupBody, [narrowRecording, take.endButton]);
   // A choice of layout or a pin shows at once, without waiting for the next change of the room.
   const unsubscribePrefs = prefs.subscribe(() => {
@@ -177,6 +180,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const echoNote = h("div", { class: "banner banner-info", role: "status", "data-testid": "echo-note" }, h("strong", {}, t("echo.note.title")), h("p", {}, t("echo.note.body")), echoDismiss);
   const uploadLine = h("p", { class: "lane-note", role: "status", "data-testid": "upload-mode" });
   liveStorageSlot.hidden = true;
+  urgentStorageSlot.hidden = true;
 
   setChildren(
     recordingBody,
@@ -249,7 +253,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
   const stageView = h("div", { class: "stage-view" }, callOffBanner, stage.el);
   // What asks for a press now floats above the dock: the host's lobby alert, a take this person is not in, errors of the conversation,
   // the clap prompt, a lost microphone.
-  const toasts = h("div", { class: "stage-toasts" }, lobbyAlert.el, take.banner, stage.alerts, clapSlot, micLostEl, micAlertEl);
+  const toasts = h("div", { class: "stage-toasts" }, lobbyAlert.el, take.banner, stage.alerts, clapSlot, urgentStorageSlot, micLostEl, micAlertEl);
   const stageMain = h("div", { class: "stage-main" }, stageView, stage.invite, topLeft, island, toasts, lane.announcer);
 
   const PANELS: [PanelId, IconName, "panel.people" | "panel.recording", "tb.label.people" | "tb.label.recording"][] = [
@@ -363,17 +367,24 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     );
     const liveStorage = room.liveStorage;
     const hold = room.storageHold;
-    liveStorageSlot.hidden = !(hold || (liveStorage && liveStorage.level !== "ok"));
+    const urgent = hold !== null || liveStorage?.level === "critical";
+    const low = !urgent && liveStorage?.level === "low";
+    liveStorageSlot.hidden = !low;
+    urgentStorageSlot.hidden = !urgent;
     setChildren(
       liveStorageSlot,
+      low && liveStorage ? banner("warn", t("st.liveLow", { free: formatBytes(liveStorage.free), minutes: liveStorage.minutes }), "storage-live") : null,
+    );
+    setChildren(
+      urgentStorageSlot,
       hold
         ? banner(
             "error",
             `${hold.full ? t("st.held") : t("st.heldError", { message: hold.message })}${hold.bytes > 0 ? ` ${t("st.heldNow", { held: formatBytes(hold.bytes) })}` : ""}`,
             "storage-held",
           )
-        : liveStorage && liveStorage.level !== "ok"
-          ? banner(liveStorage.level === "critical" ? "error" : "warn", liveStorage.level === "critical" ? t("st.liveCritical", { free: formatBytes(liveStorage.free), minutes: liveStorage.minutes }) : t("st.liveLow", { free: formatBytes(liveStorage.free), minutes: liveStorage.minutes }), "storage-live")
+        : urgent && liveStorage
+          ? banner("error", t("st.liveCritical", { free: formatBytes(liveStorage.free), minutes: liveStorage.minutes }), "storage-live")
           : null,
     );
     setChildren(trackList, ...currentRecordings().map((rec) => trackRow(rec, live.has(rec))));
@@ -578,7 +589,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     callOffBody.textContent = t(room.isHost ? "call.off.host" : "call.off.guest");
     // The notes of the conversation: outside it (a device that only takes part) there is nothing to say about a recording.
     if (!conversation) for (const quiet of [micLostEl, micAlertEl, micWarningEl, echoNote, uploadLine]) quiet.hidden = true;
-    if (!(conversation && room.phase === "recording")) liveStorageSlot.hidden = true;
+    if (!(conversation && room.phase === "recording")) liveStorageSlot.hidden = urgentStorageSlot.hidden = true;
     recordingCard.hidden = !(conversation && room.phase === "recording");
     finishedCard.hidden = !(conversation && room.phase === "finished");
     resultsCard.hidden = !(inRoom && room.isHost && room.ended);
@@ -599,7 +610,7 @@ export function roomView(room: Room): { el: HTMLElement; update: () => void } {
     // The stage and the lobby, removed and left screens are one family with the pre-join screen: the dark scene with glass above it.
     shell.dataset.call = String(onStage || outside || screen === "loading");
     if (onStage) {
-      place(panel.body("people"), [inviteCard, people.el]);
+      place(panel.body("people"), [people.el, inviteCard]);
       place(panel.body("recording"), [take.details, recordingCard, localCard]);
     } else {
       place(sideCol, [inviteCard, people.el, localCard]);
