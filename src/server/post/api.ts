@@ -3,7 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { createGzip } from "node:zlib";
-import { acceptsGzip, GZIP_MIN_BYTES } from "../compress.js";
+import { acceptsEncoding, GZIP_MIN_BYTES } from "../compress.js";
 import { buildCues, toSrt, toTxt, toVtt, validateSrt, validateVtt, type TranscriptFile } from "../../shared/transcript.js";
 import type { PostProduction } from "./index.js";
 import { mixIsStale } from "./conform.js";
@@ -67,7 +67,7 @@ export async function serveProjectFile(req: IncomingMessage, res: ServerResponse
   if (download) headers["content-disposition"] = `attachment; filename="${download.replace(/[^A-Za-z0-9._-]/g, "_")}"`;
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
   // a JSON file read whole (the transcript, megabytes of text) goes out gzipped when the client takes it; ranges stay byte ranges of the file
-  if (!range && type.startsWith("application/json") && info.size >= GZIP_MIN_BYTES && acceptsGzip(req)) {
+  if (!range && type.startsWith("application/json") && info.size >= GZIP_MIN_BYTES && acceptsEncoding(req, "gzip")) {
     delete headers["accept-ranges"];
     res.writeHead(200, { ...headers, "content-encoding": "gzip", vary: "Accept-Encoding" });
     if (req.method === "HEAD") {

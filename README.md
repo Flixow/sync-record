@@ -166,7 +166,7 @@ Everything is read from the environment (see `.env.example`). Nothing is hardcod
 | `LLM_TIMEOUT_MS` | `60000` | Per-request timeout, 1000 to 600000. A timeout counts as a failure: the built-in rules answer instead. |
 | `LLM_PRICE_INPUT_USD_PER_MTOK`, `LLM_PRICE_OUTPUT_USD_PER_MTOK` | the model's price (`claude-opus-5-5`: 5 and 25, an assumption) | What you pay per million input and output tokens, in USD; both or neither. Used only for the estimate the Shorts panel shows before a priced request. A model that is not on the code's price list and has no price set shows its tokens, not a sum (a model on this machine shows that it has no per-call price). |
 | `SHORTS_TIMEOUT_MS` | `120000` | Timeout of the one request that cuts clips (the shorts agent), 1000 to 600000: its prompt holds a whole transcript and Opus may think first. A timeout falls back on the rule-based clips. |
-| `WEB_DIR` | `./dist/web` | Built web client. |
+| `WEB_DIR` | `./dist/web` | Built web client. `npm run build` writes a brotli (`.br`) and a gzip (`.gz`) copy next to every compressible file; the collector sends the one the browser takes (`Accept-Encoding`), hashed `/assets/*` as `immutable` for a year and the page itself as `no-cache`. The landing page loads no JavaScript of the project editor or the call: those are separate chunks, fetched when opened (the join form fetches the call's while the guest picks devices). The stylesheet is still one file for all pages. |
 
 ## Output
 
