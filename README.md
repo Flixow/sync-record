@@ -90,6 +90,8 @@ run `docker compose up --build`. The image listens on 8080, runs as the unprivil
 the `/data` volume (a bind mount must be writable by uid 1000). The Dockerfile builds with the classic builder as well as
 BuildKit. The compose example sets no resource limits; add `mem_limit` (and `memswap_limit`) to the service if the host is shared.
 
+For a clean server with public HTTPS and in-page calls, see the [redeploy runbook](docs/redeploy.md).
+
 **Logs that survive a recreate.** The server writes one JSON line per post-production job start and end (`job_start`,
 `job_end` with the wall time and the time of each stage), per API request that took a second or more to answer
 (`slow_request`) and per 10 s window in which the event loop stalled for 200 ms or more (`event_loop_lag`). Docker's

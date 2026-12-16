@@ -1,0 +1,7 @@
+# Layer over docker-compose.example.yml on a six-vCPU host shared with LiveKit.
+services:
+  collector:
+    cpus: 4
+    mem_limit: 4g
+    memswap_limit: 4g
+    oom_score_adj: 800
