@@ -153,7 +153,7 @@ Cards 2, 4, 6 and 8 do not apply in the existing stream split mode (above): the 
 ### Card 8 (optional, off by default): Relay on port 443 for networks that block everything else
 
 - **What:** browsers are told by LiveKit to use the relay on port **443** whatever we configure (a fixed behaviour of LiveKit
-  1.13, verified with the real binary). Our relay listens on 5349, so only hand-configured clients can use it. To serve it on 443
+  1.13 and 1.14, verified with the real binaries). Our relay listens on 5349, so only hand-configured clients can use it. To serve it on 443
   too, nginx would route by name: relay name to LiveKit, everything else to the existing sites.
 - **Why:** the last 5-10 % of restrictive networks (corporate, hotels) that allow only 443.
 - **Risk: high for the existing sites.** This inserts a layer in front of **every** site that listens on 443: each site's `listen`
@@ -254,6 +254,16 @@ so the two never meet.
   fail. Fix the cause (port 80, DNS), run `certbot renew`.
 - Test with the staging CA first: `ACME_CA=https://acme-staging-v02.api.letsencrypt.org/directory` in `.env`.
 
+## Media encryption
+
+Every browser agrees on its media keys with the server in a DTLS handshake, one per peer connection. LiveKit forwards media between
+these connections, so each one is encrypted on its own and the server handles the media in the clear.
+
+From 1.14.0 LiveKit speaks DTLS 1.3 and prefers the hybrid key exchange X25519MLKEM768. There is no setting for it. A browser that
+does not offer the group gets X25519 as before; Chromium offers it by default from version 149. Which group a connection really uses
+is visible only on the wire, in the `key_share` of the ServerHello: `getStats()` reports the DTLS version and the ciphers, not the
+group.
+
 ## Firewall and ports
 
 **This card changes nothing.** What to read as root (unknown today):
@@ -286,7 +296,7 @@ ufw allow from 172.16.0.0/12 to 141.94.31.211 port 443 proto tcp   # collector c
 
 ## Optional: TURN/TLS on 443 (card 8)
 
-Verified with the real `livekit-server` 1.13.11: whatever `turn.tls_port` is, the client is told `turns:<turn host>:443`. Port 5349
+Verified with the real `livekit-server` 1.13.11 and 1.14.1: whatever `turn.tls_port` is, the client is told `turns:<turn host>:443`. Port 5349
 works for a client that is configured to use it (the proof tests it), but browsers will try 443. To serve it, nginx's `stream`
 module splits 443 by SNI (`nginx/stream-turn443.conf.tmpl`, rendered when `TURN_ON_443=yes`):
 
@@ -389,6 +399,16 @@ many relay lines mean restrictive networks, not a server fault. Metrics are loop
 Upgrade: read the release notes, change `VERSION` and both checksums in `scripts/fetch-livekit-server.sh` (the e2e suite runs the
 same version), compare `livekit.yaml.tmpl` against `config-sample.yaml` of that tag, run `npm run test:deploy`, then replace the
 binary on the VPS between sessions and restart `livekit`.
+
+What the swap does (measured with 1.13.11 and 1.14.1, server and browsers on one machine):
+
+- LiveKit ends on SIGTERM only when everybody has left. With nobody connected `systemctl restart livekit` takes about a second.
+  During a call the restart waits: the call goes on, people can still join, and after the unit's stop timeout (90 s by default)
+  systemd kills the process. The browsers then connect again by themselves, with about a second without sound. After a crash the
+  unit's `RestartSec` comes on top and the gap was about eleven seconds.
+- Keep the previous binary: the way back is the same swap in the other direction. Do not add a key to `livekit.yaml` that only the
+  new version knows while you may still go back: LiveKit does not start with a key it does not know (`field ... not found in type
+  config...`).
 
 | To undo | Do | Effect |
 | --- | --- | --- |
