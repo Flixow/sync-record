@@ -20,7 +20,7 @@ Export the approved Git revision with `git archive` into a new empty `~/syncreco
 
 ## In-page calls: bootstrap before using the installer
 
-The collector and RTC have **different HTTPS front doors**. For recording alone, omit this section and all three collector `LIVEKIT_*` settings. Use [the installer](../deploy/livekit/install.sh) from the pinned source tree, never the older `~/livekit-setup-src`. It assumes a native unit already exists. The [binary fetcher](../scripts/fetch-livekit-server.sh) pins LiveKit 1.13.11 for Linux; the old running binary's version was not independently verified.
+The collector and RTC have **different HTTPS front doors**. For recording alone, omit this section and all three collector `LIVEKIT_*` settings. Use [the installer](../deploy/livekit/install.sh) from the pinned source tree, never the older `~/livekit-setup-src`. It assumes a native unit already exists. The [binary fetcher](../scripts/fetch-livekit-server.sh) pins LiveKit 1.14.1 for Linux; the old running binary's version was not independently verified.
 
 ### Shared server: preserve the existing ingress
 

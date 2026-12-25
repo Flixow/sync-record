@@ -127,7 +127,7 @@ case "$1" in
 esac
 EOF
 shim "$work/bin" livekit-server << 'EOF'
-echo "livekit-server version ${FAKE_LK_VERSION:-1.13.11}"
+echo "livekit-server version ${FAKE_LK_VERSION:-1.14.1}"
 EOF
 # only the pretend-root runs (root-steps.sh) may see these
 shim "$root_shims" install << 'EOF'
@@ -189,7 +189,7 @@ run_install
 assert_rc "dry run with the untouched .env.example fails on what is missing" "$rc" 1
 assert_has "the plan finds the native livekit.service and its state" "$out" "livekit.service is active, user livekit, reads its config from $LIVEKIT_CONF_DIR/livekit.yaml"
 assert_has "it says the service is replaced in place, not reinstalled" "$out" "replaced in place (config + drop-in + restart), not reinstalled"
-assert_has "it reads the installed LiveKit version" "$out" "livekit-server 1.13.11 (the tested version)"
+assert_has "it reads the installed LiveKit version" "$out" "livekit-server 1.14.1 (the tested version)"
 assert_has "the unreadable /etc/livekit config is named as unknown and replaced whole" "$out" "is not readable by"
 assert_has "it finds nginx" "$out" "nginx version: nginx/1.28.0"
 assert_has "it reads the readable nginx config and picks the include dir" "$out" "snippets go to $s/nginx/conf.d"
@@ -290,7 +290,7 @@ scenario oldversion
 configure
 export FAKE_LK_VERSION=1.9.0
 run_install
-assert_has "a different installed version is warned about" "$out" "installed LiveKit is 1.9.0, the version tested here is 1.13.11"
+assert_has "a different installed version is warned about" "$out" "installed LiveKit is 1.9.0, the version tested here is 1.14.1"
 
 scenario taken
 configure

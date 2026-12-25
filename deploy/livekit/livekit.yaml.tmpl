@@ -1,7 +1,7 @@
 # LiveKit server configuration for SyncRecord, for the native livekit.service. TEMPLATE: install.sh renders it into
 # <setup dir>/bundle/livekit.yaml and root-steps.sh installs it as ${LIVEKIT_CONFIG}. It holds no secret: the API key pair
 # comes from LIVEKIT_KEYS (an EnvironmentFile of the unit, installed root:livekit 0640 next to this file).
-# Reference: https://github.com/livekit/livekit/blob/v1.13.11/config-sample.yaml
+# Reference: https://github.com/livekit/livekit/blob/v1.14.1/config-sample.yaml
 
 # Signalling (HTTP + WebSocket) is reachable only through nginx on ${PUBLIC_IP}:443; nothing else may talk to it directly.
 port: 7880
