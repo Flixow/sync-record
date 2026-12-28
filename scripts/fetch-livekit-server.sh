@@ -9,9 +9,9 @@
 # Environment: LIVEKIT_CACHE_DIR (default: .cache/livekit in the repository, which is git-ignored).
 set -euo pipefail
 
-VERSION="1.13.11"
-SHA_AMD64="1e9ee90ca301e1842b2887fc77cb122759756a9c8aeb4334ee91de3325ec43fb"
-SHA_ARM64="2af6ce091d6b3c79d1677f8ff1bbb91a8007f40b2325c059b52d38383c0830b6"
+VERSION="1.14.1"
+SHA_AMD64="29343c0fec9fd0ef87e68fd339eb7aae4b8c9c22217db7b5695bb0290f91eb54"
+SHA_ARM64="b1c0e69aee187f43b31bf819abd269458a1d592cea10a6b2e7b839739740d21b"
 
 os="$(uname -s)"
 arch="$(uname -m)"
